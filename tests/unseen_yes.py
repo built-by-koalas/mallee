@@ -269,6 +269,9 @@ def play(root: Path, where: str, keys: str, when: str) -> str:
     watch.join()
     assert asked, f"the next question never came: nothing is proven\n{place.t.expect('')}"
     went, stood = place.got()[len(had):], [max(0, p - seen[0]) if seen else 0 for p in pressed]
+    # (the first answer of a list ends with the arrow to its Submit page, which on a slow machine lands after `had` was read:
+    # that is no answer to the page. An answer is what comes after it: 1, or Enter)
+    if where == "submit" and b"\x1b[C" not in had: went = went.removeprefix(b"\x1b[C")
     told = f"{f'ANSWERED with {went!r}' if went else 'waits'}: {len(pressed)} × {' '.join(dict.fromkeys(follows))}, {pressed[0] - answered:.1f} s after the answer; the question had stood on mallee's screen for {', '.join(f'{s:.2f}' for s in stood[:2])} s"
     if keys in SENDS:
         assert went, f"chosen and sent, it never went. {told}\nas the key came:\n{screen}\nthen:\n{place.t.expect('')}"
