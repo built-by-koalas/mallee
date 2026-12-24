@@ -267,6 +267,8 @@ impl UsagePage {
         self.children = None;
         self.load(false);
         self.load_children();
+        // (after midnight today is not counted yet: the next tick reads, not one 15 s on)
+        self.last_read = None;
     }
 
     fn set_by(&mut self, by: By) {
@@ -590,7 +592,11 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     } else if page.count_running {
         Line::styled("counting…", home_key())
     } else if let Some(ans) = &page.answer {
-        Line::styled(updated(ans.as_of, page.now), HOME_META)
+        // (not all of its days are counted: no age alone, which would pass the zeros off as read)
+        match ans.counted {
+            Some(n) => Line::styled(format!("Counting, {n} of 30 days"), home_key()),
+            None => Line::styled(updated(ans.as_of, page.now), HOME_META),
+        }
     } else {
         Line::styled("counting…", home_key())
     };
