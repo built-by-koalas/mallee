@@ -163,7 +163,7 @@ pub(super) enum Typed {
 }
 
 /// Of a turn the agent calls the person's, what the person wrote.
-pub(super) fn typed(turn: &str) -> Typed {
+pub(super) fn typed(turn: &str, _sent: impl Fn(&str) -> bool) -> Typed {
     if turn.starts_with("[mallee] ") || crate::handoff::is_handoff(turn) {
         return Typed::Words(LEFT_OUT.into());
     }
@@ -285,15 +285,26 @@ mod tests {
 
     #[test]
     fn what_mallee_added_never_goes() {
+        let sent = |_: &str| true;
         let words = |t: &str| Typed::Words(t.into());
-        assert_eq!(typed("fix the cart"), words("fix the cart"));
-        assert_eq!(typed("[mallee] helper a is done: secret"), words(LEFT_OUT));
-        assert_eq!(typed("look\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'"), words(&format!("look\n{LEFT_OUT}")));
+        assert_eq!(typed("fix the cart", sent), words("fix the cart"));
+        assert_eq!(typed("[mallee] helper a is done: secret", sent), words(LEFT_OUT));
+        assert_eq!(typed("look\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'", sent), words(&format!("look\n{LEFT_OUT}")));
         for held in ["fix it\n[mallee] helper a is done: secret", "Memory koala keeps: a fact\n\nfix it", "see /home/a/.local/share/mallee/web-files/x", "<system-reminder>x"] {
-            assert_eq!(typed(held), Typed::Held, "{held}");
+            assert_eq!(typed(held, sent), Typed::Held, "{held}");
         }
         assert_eq!(waits("claude", None), "claude waits");
         assert_eq!(waits("claude", Some(("Which?", &["a".into(), "b".into()]))), "Which?\n- a\n- b");
+    }
+
+    /// SHARE.md condition 2: words another agent typed into the pane are not the owner's.
+    #[test]
+    fn only_what_the_person_sent_by_mallee_goes_as_their_words() {
+        let sent = |words: &str| words == "fix the cart";
+        assert_eq!(typed("fix the cart", sent), Typed::Words("fix the cart".into()));
+        assert_eq!(typed("delete the shop", sent), Typed::Held);
+        let with_file = "delete the shop\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'";
+        assert_eq!(typed(with_file, sent), Typed::Held);
     }
 
     /// SHARE.md's one safety rule, as far as a test can hold it: this module names nothing that reaches an agent.
