@@ -4840,56 +4840,63 @@ fn title(app: &App, frame: &mut Frame, x: u16, w: u16) {
     let mut room = app.tab_action_space(w, &labels);
     let branch = app.canvas_on() && !app.session.branch.is_empty();
     let wt = app.world.as_ref().and_then(|m| m.here(&app.session.root.to_string_lossy()));
-    let on = wt.filter(|wt| !wt.machine.is_empty() && wt.machine != "local").map_or_else(String::new, |wt| format!("@{}", wt.machine));
-    // a canvas says the name the person gave the worktree, and its branch where they gave none
-    let canvas_name = format!("{}{on}", wt.and_then(|wt| wt.label.as_deref()).unwrap_or(&app.session.branch));
+    // the worktree by the name the person gave it, else its folder's, and the machine where it is another one: in both layouts
+    let name = wt.map(|wt| {
+        let on = if !wt.machine.is_empty() && wt.machine != "local" { format!("@{}", wt.machine) } else { String::new() };
+        format!("{}{on}", wt.label.as_deref().unwrap_or(&wt.name))
+    });
+    let name = name.as_deref().unwrap_or(&app.session.branch);
     let show_subs = !side_open(app, frame.area().width);
     // the sidebar says it where it is open
     let focus = if left_open(app, frame.area().width) { None } else { app.in_focus() };
-    let mut item = |text: String, style: Style, action: Hit| {
+    let mut item = |text: String, style: Style, action: Hit, after: &str| {
         if room < 6 { return; }
         let text = if matches!(action, Hit::Machines) && branch {
-            let space = (room as usize).saturating_sub((shown(&canvas_name) + 7).min(21));
+            let space = (room as usize).saturating_sub((shown(name) + 7).min(21));
             let summary = text.split_once(" · ").map_or(&*text, |(_, state)| state);
             if shown(&text) <= space { text }
             else if shown(summary) <= space { summary.to_owned() }
             else if space >= 7 { "Remotes".into() }
             else { return; }
         } else { cut(&text, room as usize) };
-        let len = Span::raw(&text).width() as u16;
+        let mut line = Line::styled(text, style);
+        // `after` in grey before the ▾, where all of it has room
+        if !after.is_empty() && line.width() + shown(after) + 1 <= room as usize {
+            let words = line.to_string();
+            line = Line::from(vec![Span::styled(words.trim_end_matches(" ▾").to_owned(), style), Span::styled(format!(" {after}"), grey()), Span::styled(" ▾", style)]);
+        }
+        let len = line.width() as u16;
         edge -= len;
-        put(frame, edge, 0, len, Line::styled(text, style));
+        put(frame, edge, 0, len, line);
         hit(app, edge, 0, len, 1, action);
         edge = edge.saturating_sub(3);
         room = room.saturating_sub(len + 3);
     };
     if !matches!(app.overlay, Overlay::None | Overlay::Modes | Overlay::Split(_) | Overlay::Palette | Overlay::Ribbon) {
-        item(app.keys.hint("esc", "back"), grey(), Hit::Back);
+        item(app.keys.hint("esc", "back"), grey(), Hit::Back, "");
     }
     if let Some(only) = focus {
-        item(format!("⑂ {} ×", only.name), grey(), Hit::Leader('f'));
+        item(format!("⑂ {} ×", only.name), grey(), Hit::Leader('f'), "");
     }
     let subs = app.session.tabs.get(1..).unwrap_or_default();
     if !subs.is_empty() && show_subs {
         let asks = subs.iter().filter(|t| t.state == "asks").count();
         if asks > 0 {
-            item(format!("{asks} waiting"), Style::new().fg(Color::Yellow).bold(), Hit::Subs);
+            item(format!("{asks} waiting"), Style::new().fg(Color::Yellow).bold(), Hit::Subs, "");
         } else {
             let working = subs.iter().filter(|t| t.state == "working").count();
-            item(format!("{working}/{} active", subs.len()), grey(), Hit::Subs);
+            item(format!("{working}/{} active", subs.len()), grey(), Hit::Subs, "");
         }
     }
     if (branch || w >= 72) && let Some(m) = &app.world
         && let Some(status) = machine_status(&m.standing.machines, app.checking_machines) {
-        item(status, HOME_META, Hit::Machines);
+        item(status, HOME_META, Hit::Machines, "");
     }
     if branch {
-        item(format!("⑂ {canvas_name} ▾"), home_key(), Hit::Leader('w'));
-    } else if let Some(wt) = wt {
-        let name = wt.label.as_deref().unwrap_or(&wt.name);
-        item(format!("{name}{on} ▾"), grey(), Hit::Leader('w'));
-    } else if !app.session.branch.is_empty() {
-        item(format!("{} ▾", app.session.branch), grey(), Hit::Leader('w'));
+        let after = if wt.is_some_and(|wt| wt.label.as_deref().unwrap_or(&wt.name) != app.session.branch) { &*app.session.branch } else { "" };
+        item(format!("⑂ {name} ▾"), home_key(), Hit::Leader('w'), after);
+    } else if !name.is_empty() {
+        item(format!("{name} ▾"), grey(), Hit::Leader('w'), "");
     }
     let end = app.tab_line(frame, x, edge.saturating_sub(x), labels);
     // the folder has the end of the line in koala's home
