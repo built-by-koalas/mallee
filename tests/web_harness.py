@@ -55,6 +55,11 @@ class Server:
         return f"http://{self.host}{path}{end}"
 
 
+# The view this run is for: "canvas" (where nobody chose) or "chat" (tui.toml says so). Unset: not looked at.
+MODE = os.environ.get("MALLEE_TEST_MODE", "")
+MODES_SEEN: list[str] = []
+
+
 class Mallee(Server):
     """`mallee web` in a home of its own. Its agents end by their own tmux socket."""
 
@@ -63,6 +68,10 @@ class Mallee(Server):
         self.root = root
         self.home, self.repo, self.box = phone_home.prepare(root)
         self.env = {**tui_terminal.environment(self.home), **(env or {})}
+        if MODE == "chat":   # (the key stands before the first table)
+            layout = self.home / "config/mallee/tui.toml"
+            layout.parent.mkdir(parents=True, exist_ok=True)
+            layout.write_text('mode = "chat"\n' + (layout.read_text() if layout.exists() else ""))
         super().__init__("", self.code)
         self.start()
 
@@ -409,6 +418,10 @@ def window(browser: Browser, server: Server, path: str = "/", size: tuple[int, i
     try:
         loads(w.page, server, server.url(path))
         yield w
+        if MODE and w.page.url.startswith(f"http://{server.host}/") and w.page.locator("nav, main").count():
+            canvas = w.page.evaluate("document.documentElement.hasAttribute('data-canvas')")
+            assert canvas == (MODE == "canvas"), f"the page is in {'Canvas' if canvas else 'Chat'}, and the run is for {MODE}"
+            MODES_SEEN.append(MODE)
         assert not w.wrong, "\n".join(w.wrong)
     except (AssertionError, Error) as e:
         seen = [*w.wrong, *w.traffic(), *came[-12:]]   # (before the picture: WebKit's own style for it is refused by the content policy)
@@ -483,7 +496,9 @@ def main(scenes: dict[str, Scene]) -> None:
                     told.append({"browser": engine, "version": browser.version, "scene": name, "why": "", "not_played": str(e)})
                     continue
                 except Exception as e: why = f"{type(e).__name__}: {e}"
-                print(f"{'FAIL' if why else 'PASS'}  {engine:<8} {name}  {time.monotonic() - began:.1f} s{chr(10) + why if why else ''}", flush=True)
+                seen = f"  [{MODE}]" if MODE and MODES_SEEN else ""
+                MODES_SEEN.clear()
+                print(f"{'FAIL' if why else 'PASS'}  {engine:<8} {name}  {time.monotonic() - began:.1f} s{seen}{chr(10) + why if why else ''}", flush=True)
                 told.append({"browser": engine, "version": browser.version, "scene": name, "why": why})
             browser.close()
     (pictures() / f"told-{time.time_ns()}.json").write_text(json.dumps(told, indent=1))
