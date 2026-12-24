@@ -389,6 +389,9 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
         // claude's plan over its question, in the words of its call: its file can be another by now. Only drawn, for the
         // question is known by what its screen says
         let plan = app.session.plan_question().flatten().map(|plan| crate::types::Asks { text: format!("{}\n\n{}", plan.trim(), a.text), ..a.clone() });
+        // a request too long for its question, over a protocol: all of it, read by PgDn. Only drawn
+        // ponytail: wrapped again at each frame, so cut at 200k characters
+        let plan = app.session.state.whole.as_ref().map(|all| crate::types::Asks { text: format!("{}\n\n{}", mallee_driver::wire::clean(all, 200_000), a.text), ..a.clone() }).or(plan);
         let mut rows = question_body(&app.question, plan.as_ref().unwrap_or(a), app.session.own_key(), w, notes, room);
         let text = question_text(&rows);
         if plan.is_some() {

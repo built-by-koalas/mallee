@@ -49,6 +49,9 @@ pub struct WindowState {
     /// why a question of a thread on its protocol closed with nobody's answer: its agent failed or ended
     #[serde(skip)]
     pub closed: String,
+    /// all of a request whose question holds only its start: it can be read, and only refused
+    #[serde(skip)]
+    pub whole: Option<String>,
 }
 
 #[derive(Deserialize, Default, Debug, Clone)]

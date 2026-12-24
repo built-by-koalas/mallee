@@ -627,6 +627,11 @@ fn takes_over(old: &str, new: &str, id: &str) {
     mux::tag(new, "replaced", &format!("{old} {} {id}", mux::pid(old).unwrap_or_default()));
 }
 
+/// MALLEE_ACP_TRY, as this mallee has it, for the agent's start: grok over its protocol asks for it.
+fn acp_try() -> Vec<(String, String)> {
+    std::env::var("MALLEE_ACP_TRY").ok().map(|v| ("MALLEE_ACP_TRY".to_string(), v)).into_iter().collect()
+}
+
 /// What goes along as a thread moves between its protocol and a terminal of its own.
 const MOVES: [&str; 14] = ["task", "since", "model", "effort", "mode", "worktree", "base", "ssh", "machine", "branch", "forked", "sent", "boards", "replied"];
 
@@ -669,7 +674,7 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let labels = moved(&p.id);
     let of = |k: &str| labels.iter().find(|l| l.0 == k).map_or_else(String::new, |l| l.1.clone());
     let argv = crate::agents::argv(&p.agent, &of("model"), &of("effort"), &[]);
-    let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, resume: Some(id.clone()), ..Default::default() };
+    let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, mode: of("mode"), resume: Some(id.clone()), env: acp_try(), ..Default::default() };
     let old_pid = mux::pid(&p.id).unwrap_or_default();
     mux::close(&p.id);
     let pane = mux::open_wired(root, &p.parent, &p.name, start, who)
@@ -1623,7 +1628,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     // over its protocol, with no terminal, where tui.toml names it (`protocol`)
-    let wired = !headless && machine.is_empty() && mode != "plan" && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent);
+    let wired = !headless && machine.is_empty() && mode != "plan" && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent)
+        // (grok over ACP is off until its mode is shown to hold: its screen, unless a person asks for the try)
+        && (agent != "grok" || !acp_try().is_empty());
     let headless = headless || wired;
     crate::trace("sub args");
     model = held_model(root, &lead_of(&me()), agent, &model)?;
@@ -1777,7 +1784,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 cwd: local.into(), agent: agent.into(), model: model.clone(), effort: effort.clone(), mode: mode.clone(), task: task.clone(), argv: argv.clone(),
                 // (claude and codex take memory in through mallee's hook)
                 rules: if matches!(agent.as_str(), "claude" | "codex") { String::new() } else { memory.clone() },
-                env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { Vec::new() },
+                env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { acp_try() },
                 ..Default::default()
             };
             mux::open_wired(root, &parent, &name, start, who)?

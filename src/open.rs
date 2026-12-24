@@ -141,11 +141,12 @@ impl Opened {
             let question = now.as_ref().is_some_and(|q| !q.permission);
             asks["kind"] = json!(if question { "question" } else { "permission" });
             asks["no_plan"] = json!(now.as_ref().is_some_and(|q| !q.plan));
-            // cut short, it is not allowed from here: only refused
-            let whole = now.is_some() && !a.text.ends_with('…');
+            // not all of it shown, it is not allowed from here: its protocol gives no yes then, and the rest can be opened
+            let whole = now.as_ref().is_some_and(|q| q.whole.is_none() && (q.once.is_some() || !q.permission));
             asks["whole"] = json!(whole && asks["request"].is_string());
+            if let Some(all) = now.as_ref().and_then(|q| q.whole.as_deref()) { asks["full"] = json!(mallee_driver::wire::clean(all, 200_000)); }
             if let Some(q) = now.filter(|_| !question) {
-                if let Some(n) = q.once.filter(|_| whole) { asks["once"] = json!(n + 1); }
+                if let Some(n) = q.once { asks["once"] = json!(n + 1); }
                 if let Some(n) = q.deny { asks["deny"] = json!(n + 1); }
             }
             return;

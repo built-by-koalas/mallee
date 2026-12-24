@@ -766,13 +766,14 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
     let (mut asked, mut closed) = (false, String::new());
     while target.lock().unwrap().epoch == t.epoch {
         heard.hear(&t.pane);
-        let asks = sub::wire_pending(&dir).map(|q| types::Asks { prompt: Some(q.id), ..q.asks });
+        let (asks, whole) = sub::wire_pending(&dir).map_or((None, None), |q| (Some(types::Asks { prompt: Some(q.id), ..q.asks }), q.whole));
         // a request that went with its agent or its turn says why: nobody answered it
         if asks.is_some() { closed.clear(); }
         else if asked && let Some(why) = crate::wired::failure(&t.pane) { closed = format!("The question closed unanswered: {why}"); }
         asked = asks.is_some();
         let state = WindowState {
             closed: closed.clone(),
+            whole,
             working: mux::tagged(&t.pane, "state") == "busy",
             limit: None,
             interrupted: false,
@@ -868,7 +869,7 @@ fn screens(target: Arc<Mutex<Target>>, tx: Sender<Msg>, interactive: bool) {
         let limit = crate::acts::menu_says(&t.pane, &t.agent, || seen.clone());
         let state = WindowState { working: working && limit.is_none(), limit, interrupted, background, asks, live: live::read(&t.agent, &seen), mode: mux::mode_now(&t.agent, &seen).unwrap_or_default(), sign_in: live::sign_in(&seen), works_on: asks_but_works(&t.agent, &seen),
             // (not `acts::shows_work` of all: the call that claude's turn broke off at stands there for good)
-            draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone(), closed: String::new() };
+            draws_work: t.agent == "pi" && crate::koala::pi_works(&seen), moved_on: moved_on.clone(), closed: String::new(), whole: None };
         if tx.send(Msg::State(t.epoch, state)).is_err() {
             return;
         }

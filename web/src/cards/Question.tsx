@@ -299,6 +299,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
           {/* (in the inbox our own words stand in the row; the agent's stay here, where it is measured that all was seen) */}
           <h2 id="q-title" class={inbox && ours(q) ? "hidden" : undefined} ref={heading} tabIndex={-1}><Exact of={title(q)} /></h2>
           {under !== "" && <p class="q-text"><Exact of={under} /></p>}
+          {q.full !== undefined && <details class="q-command"><summary>Show all of it</summary><pre tabIndex={0} aria-label="The whole request"><bdo dir="ltr"><Exact of={q.full} /></bdo></pre></details>}
           {q.kind === "permission" && <p class="q-where">On <Exact of={q.machine} />, in <bdo dir="ltr"><Exact of={q.cwd} /></bdo></p>}
           {q.plan && plan && on && <Lines key={version} lines={lines} of={on} can={!none && !d.flies} at={line} setAt={(at) => { setUnsaid(false); setWrites(at === undefined || version === undefined ? undefined : { version, at }); }} change={say} />}
           {q.command !== undefined && (
