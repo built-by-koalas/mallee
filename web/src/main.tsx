@@ -270,6 +270,7 @@ class Page implements Does {
     // One that was just started, or came back: it wasn't there a moment ago, and now it is.
     if (open?.refused?.code === "gone" && !had && find(this.world.threads, open.thread)) this.open(open.thread, false);
     if (open && was !== undefined && open.thread !== was) this.desk.rename(was, open.thread);
+    this.desk.follow(this.world.threads ?? []);
     if (open && line.event === "opened" && !open.asked && !this.glanced) {
       const older = find(this.world.threads, open.thread)?.was;
       if (older !== undefined) this.desk.wasCalled(older, open.thread);

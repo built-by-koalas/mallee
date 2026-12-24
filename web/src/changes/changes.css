@@ -347,3 +347,12 @@
     padding: 4px 16px 8px;
   }
 }
+
+/* A changed picture: before beside after, one over the other where there isn't room. */
+.ch-pics { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; min-height: 64px; padding: 8px 12px 12px; font-size: var(--ui); line-height: var(--ui-l); color: var(--t3); }
+.ch-pics p { margin: 0; }
+/* (side by side already in the pane beside a talk: to compare them is what they are here for) */
+.ch-pic { flex: 1 1 240px; min-width: 0; margin: 0; display: grid; gap: 8px; justify-items: start; }
+.ch-pic figcaption { font-size: var(--small); line-height: var(--small-l); font-variant-numeric: tabular-nums; }
+/* (a tall one is seen whole; behind a see-through one a middle grey, on which black and white can both be seen) */
+.ch-pic canvas { max-width: 100%; max-height: 70vh; background: repeating-conic-gradient(#808388 0 25%, #8c8f94 0 50%) 0 0 / 16px 16px; border-radius: var(--r1); }

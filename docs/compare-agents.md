@@ -11,7 +11,7 @@ mallee sub start claude,codex --name search "why does an empty search return eve
 mallee sub wait search-claude search-codex
 ```
 
-Each gets the same task, in its own conversation. `wait` prints what each said. For code changes, give each its own worktree so they don't edit the same files:
+Each gets the same task, in its own thread. `wait` prints what each said. For code changes, give each its own worktree so they don't edit the same files:
 
 ```sh
 mallee sub start claude --worktree empty-search-claude "make an empty search return nothing, and test it"
@@ -20,9 +20,9 @@ mallee sub start codex --worktree empty-search-codex "make an empty search retur
 
 Then review each worktree with **Ctrl+R** and keep the better one.
 
-## Switch agent or model for one conversation
+## Switch agent or model for one thread
 
-Press **Ctrl+P**, or **Tab** with an empty prompt: agent, model and effort. **↑** **↓** go from row to row, **←** **→** choose; type to find a model, a command, a conversation or a file. A line says what will happen before you press Enter.
+Press **Ctrl+P**, or **Tab** with an empty prompt: agent, model and effort. **↑** **↓** go from row to row, **←** **→** choose; type to find a model, a command, a thread or a file. A line says what will happen before you press Enter.
 
 ![The model picker](screens/models.png)
 

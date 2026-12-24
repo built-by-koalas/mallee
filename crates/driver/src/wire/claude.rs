@@ -1,6 +1,8 @@
 //! claude's stream-json (headless.rs) behind the verbs.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use serde_json::{Value, json};
 
@@ -62,7 +64,7 @@ impl Wire for Claude {
         })
     }
 
-    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, String> {
+    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
         headless::answer(dir, id, expected, said)
     }
 
@@ -113,15 +115,25 @@ impl Wire for Claude {
 
 /// A request of a kind that is not a question or a leave to use a tool: refused, once.
 fn refuse_unknown(dir: &Path) {
-    let asked = read(&dir.join("out.jsonl"), 0).0;
+    // only what is new since the last look (a new mallee looks from the start, and finds it answered)
+    static LOOKED: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+    let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+    let from = looked.entry(dir.to_owned()).or_default();
+    let (asked, to) = read(&dir.join("out.jsonl"), *from);
     let unknown = |e: &&Value| e["type"] == "control_request" && e["request"]["subtype"] != "can_use_tool";
-    if !asked.iter().any(|e| unknown(&e)) { return; }
+    if !asked.iter().any(|e| unknown(&e)) {
+        *from = to;
+        return;
+    }
     let Ok(mut f) = lock(dir) else { return };
     let told = read(&dir.join("in.jsonl"), 0).0;
     for e in asked.iter().filter(unknown) {
         if told.iter().any(|t| t["type"] == "control_response" && t["response"]["request_id"] == e["request_id"]) { continue; }
-        let _ = write(&mut f, &json!({"type": "control_response", "response": {"subtype": "error", "request_id": e["request_id"], "error": "mallee does not do this"}}));
+        let refused = write(&mut f, &json!({"type": "control_response", "response": {"subtype": "error", "request_id": e["request_id"], "error": "mallee does not do this"}}));
+        // looked at again, if it could not be said
+        if refused.is_err() { return; }
     }
+    *from = to;
 }
 
 const WORDS: usize = 1 << 20;

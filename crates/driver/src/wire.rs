@@ -152,6 +152,34 @@ pub enum Event {
     Ended { failed: Option<String> },
 }
 
+/// Why an answer didn't go.
+#[derive(Debug, PartialEq)]
+pub enum Unanswered {
+    /// the request is closed: its turn ended or was stopped, its agent died, or it was answered
+    Gone,
+    /// what it asks reads differently from what was shown
+    Changed,
+    Refused(String),
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Unanswered::Gone => "It no longer waits",
+            Unanswered::Changed => "The question changed. Check the new choices before answering.",
+            Unanswered::Refused(why) => why,
+        })
+    }
+}
+
+impl From<String> for Unanswered {
+    fn from(why: String) -> Self { Unanswered::Refused(why) }
+}
+
+impl From<&str> for Unanswered {
+    fn from(why: &str) -> Self { Unanswered::Refused(why.into()) }
+}
+
 /// A dialect. Every verb reads and writes the stream folder only, so any mallee can call it.
 pub trait Wire: Sync {
     fn name(&self) -> &'static str;
@@ -166,7 +194,7 @@ pub trait Wire: Sync {
     fn pending(&self, dir: &Path) -> Option<Request>;
     /// Answers request `id` if it is still open and reads as `expected`; `said` is an option's words
     /// (several joined by ", ") or the person's own. What went, to say.
-    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, String>;
+    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, Unanswered>;
     /// `None`: the dialect can't tell, its hooks do (claude).
     fn state(&self, dir: &Path) -> Option<State>;
     /// The agent's id of the session: how it is taken up again, here or in its own terminal.
@@ -263,7 +291,10 @@ pub fn hold(dir: &Path, argv: &[String], cwd: &Path, env: &[(String, String)]) -
         sh.current_dir(d);
     }
     use std::os::unix::process::CommandExt;
-    let mut child = sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
+    // held by the shell and `tail` (their stdin) for as long as they are there
+    let held = std::fs::File::create(dir.join("held")).and_then(|f| f.lock().map(|()| f)).map_err(|e| e.to_string())?;
+    let mut child = sh.stdin(held).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
+    drop(sh);
     let id = child.id();
     // reaped when it ends, or its group would seem to be there for as long as this mallee
     std::thread::spawn(move || child.wait());
@@ -273,9 +304,23 @@ pub fn hold(dir: &Path, argv: &[String], cwd: &Path, env: &[(String, String)]) -
 
 /// Whether what `hold` started is there.
 pub fn alive(dir: &Path) -> bool {
-    !dir.join("exit").exists() && std::fs::read_to_string(dir.join("pid")).is_ok_and(|pid| {
+    if ended(dir) { return false; }
+    // its lock is held: no process need be started to ask
+    if dir.join("held").exists() { return true; }
+    std::fs::read_to_string(dir.join("pid")).is_ok_and(|pid| {
         Command::new("kill").args(["-0", "--", &format!("-{}", pid.trim())]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
     })
+}
+
+/// Whether what was started there is surely over: it said so, or nothing holds its `held` (killed, or the computer
+/// restarted: its process id may be another's by now). A folder `hold` didn't make has no `held`.
+pub(crate) fn ended(dir: &Path) -> bool {
+    dir.join("exit").exists() || std::fs::File::open(dir.join("held")).is_ok_and(|f| f.try_lock_shared().is_ok())
+}
+
+/// Ended with no word of it: its holder was killed, or the computer restarted. Its conversation is all that is left.
+pub fn lost(dir: &Path) -> bool {
+    !dir.join("exit").exists() && ended(dir)
 }
 
 /// in.jsonl, locked against every other mallee while this is held: what is checked under it

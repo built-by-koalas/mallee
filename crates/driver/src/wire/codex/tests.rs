@@ -61,7 +61,7 @@ fn a_thread_is_started_told_asked_and_taken_up() {
     assert_eq!(Codex.state(&dir), Some(State::Waiting));
     assert_eq!(r.asks.text, "Allow it? Ran make shop\\u{1b}[2J\nin: /w\nwhy: to build");
     assert_eq!((r.asks.options.len(), r.once, r.always, r.deny), (3, Some(0), Some(1), Some(2)));
-    assert_eq!(Codex.answer(&dir, "99", &r.asks, "Yes").unwrap_err(), "It no longer waits");
+    assert_eq!(Codex.answer(&dir, "99", &r.asks, "Yes").unwrap_err().to_string(), "It no longer waits");
     assert!(Codex.answer(&dir, &r.id, &r.asks, "go on then").is_err());
     Codex.answer(&dir, &r.id, &r.asks, "No").unwrap();
     assert!(Codex.answer(&dir, &r.id, &r.asks, "Yes").is_err());
@@ -191,5 +191,5 @@ fn a_request_does_not_outlive_its_turn_or_its_agent() {
     Codex.start(&s).unwrap();
     until(|| matches!(Codex.state(&s.dir), Some(State::Failed(_))).then_some(()));
     assert!(Codex.pending(&s.dir).is_none());
-    assert_eq!(Codex.answer(&s.dir, "13", &Asks::default(), "Yes").unwrap_err(), "It no longer waits");
+    assert_eq!(Codex.answer(&s.dir, "13", &Asks::default(), "Yes").unwrap_err(), crate::wire::Unanswered::Gone);
 }

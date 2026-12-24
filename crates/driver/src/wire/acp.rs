@@ -29,8 +29,11 @@ const WORDS: usize = 1 << 20;
 struct Seen {
     told: u64,
     heard: u64,
-    /// ids of the requests we made that have no answer yet, with their method
-    open: Vec<(u64, String)>,
+    /// ids of the requests we made that have no answer yet, with their method and the mode asked for
+    open: Vec<(u64, String, Option<String>)>,
+    /// the config options and the mode, as it last said them
+    config: Option<Value>,
+    mode: Option<String>,
     /// the numbers of its requests that in.jsonl answers
     answered: Vec<u64>,
     /// its requests of this turn, by number
@@ -66,7 +69,7 @@ fn seen(dir: &Path) -> Seen {
                     (s.cancelled, s.failed) = (false, None);
                     s.prompts.extend(id.as_u64());
                 }
-                if let Some(id) = id.as_u64() { s.open.push((id, method.into())); }
+                if let Some(id) = id.as_u64() { s.open.push((id, method.into(), l["params"]["modeId"].as_str().map(String::from))); }
             }
             (Some("session/cancel"), None) => s.cancelled = true,
             (None, Some(_)) => s.answered.extend(l["result"]["_meta"]["mallee"].as_u64().or(l["error"]["data"]["mallee"].as_u64())),
@@ -86,6 +89,8 @@ fn seen(dir: &Path) -> Seen {
                 let u = &l["params"]["update"];
                 match u["sessionUpdate"].as_str() {
                     Some("agent_message_chunk") if s.saying.len() < WORDS => s.saying += u["content"]["text"].as_str().unwrap_or(""),
+                    Some("config_option_update") => s.config = Some(u["configOptions"].clone()),
+                    Some("current_mode_update") => s.mode = u["currentModeId"].as_str().map(String::from),
                     Some("tool_call" | "tool_call_update") => {
                         let kept = s.tools.entry(u["toolCallId"].as_str().unwrap_or("").into()).or_insert_with(|| json!({}));
                         merge(kept, u);
@@ -94,11 +99,14 @@ fn seen(dir: &Path) -> Seen {
                 }
             }
             (None, Some(id)) => {
-                let Some(i) = s.open.iter().position(|(ours, _)| Some(*ours) == id.as_u64()) else { continue };
-                let (_, method) = s.open.remove(i);
+                let Some(i) = s.open.iter().position(|(ours, ..)| Some(*ours) == id.as_u64()) else { continue };
+                let (_, method, mode) = s.open.remove(i);
+                if let Some(o) = l["result"].get("configOptions") { s.config = Some(o.clone()); }
+                if method == MODES && l.get("error").is_none() { s.mode = mode; }
                 if method == "session/prompt" {
                     s.said = std::mem::take(&mut s.saying);
                     s.asked.clear();
+                    s.tools.clear();
                     s.failed = ended(&l);
                 }
             }
@@ -111,7 +119,8 @@ fn seen(dir: &Path) -> Seen {
 /// What an update names stands over what was kept.
 fn merge(kept: &mut Value, new: &Value) {
     for (k, v) in new.as_object().into_iter().flatten() {
-        if !v.is_null() { kept[k] = v.clone(); }
+        // (what a tool gave back is never asked about, and can be large)
+        if !v.is_null() && k != "rawOutput" { kept[k] = v.clone(); }
     }
 }
 
@@ -130,7 +139,7 @@ fn ended(answer: &Value) -> Option<String> {
 }
 
 fn busy(s: &Seen) -> bool {
-    s.open.iter().any(|(_, m)| m == "session/prompt")
+    s.open.iter().any(|(_, m, _)| m == "session/prompt")
 }
 
 /// Its open requests; what can't be answered by the person is answered here: an unknown kind
@@ -522,14 +531,14 @@ impl Wire for Acp {
         open.first().filter(|_| alive(dir)).map(|(n, r)| request(*n, r, &seen(dir).tools))
     }
 
-    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, String> {
+    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let open = open_requests(dir, &mut f);
-        let at = open.iter().position(|(n, _)| n.to_string() == id).filter(|_| alive(dir)).ok_or("It no longer waits")?;
+        let at = open.iter().position(|(n, _)| n.to_string() == id).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
         let (n, r) = &open[at];
         let now = request(*n, r, &seen(dir).tools);
         if at != 0 || now.asks != *expected {
-            return Err("The question changed. Check the new choices before answering.".into());
+            return Err(super::Unanswered::Changed);
         }
         if !now.asks.options.iter().any(|o| o == said) { return Err("This takes one of its choices".into()); }
         let (label, option, _) = options(r).into_iter().find(|o| o.0 == said).ok_or("This takes one of its choices")?;
@@ -553,19 +562,10 @@ impl Wire for Acp {
     }
 
     fn settings(&self, dir: &Path) -> Vec<Setting> {
-        let mut now = kept(dir, "session.json");
-        // what it has said of them since, the last standing
-        for l in read(&dir.join("out.jsonl"), 0).0 {
-            let u = &l["params"]["update"];
-            match u["sessionUpdate"].as_str() {
-                Some("config_option_update") => now["configOptions"] = u["configOptions"].clone(),
-                Some("current_mode_update") => now["modes"]["currentModeId"] = u["currentModeId"].clone(),
-                _ => {}
-            }
-            if let Some(o) = l["result"].get("configOptions") {
-                now["configOptions"] = o.clone();
-            }
-        }
+        // what it began with, then what it has said since
+        let (mut now, s) = (kept(dir, "session.json"), seen(dir));
+        if let Some(config) = s.config { now["configOptions"] = config; }
+        if let Some(mode) = s.mode { now["modes"]["currentModeId"] = json!(mode); }
         settings_of(&now)
     }
 
@@ -577,10 +577,7 @@ impl Wire for Acp {
             return Err(format!("{} has no such choice", s.name));
         }
         if setting == MODES {
-            call(dir, MODES, json!({"sessionId": session, "modeId": value}))?;
-            let mut now = kept(dir, "session.json");
-            now["modes"]["currentModeId"] = json!(value);
-            return keep(dir, "session.json", &now.to_string());
+            return call(dir, MODES, json!({"sessionId": session, "modeId": value})).map(drop);
         }
         call(dir, "session/set_config_option", json!({"sessionId": session, "configId": setting, "value": value}))?;
         Ok(())

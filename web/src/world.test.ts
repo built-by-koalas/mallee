@@ -10,7 +10,7 @@ const stateOf = (thread: string, more: object = {}): object => ({ event: "state"
 const texts = (w: World): string[] | undefined => w.open?.entries?.map((e) => e.turn.text);
 const opened = (thread: string): World => after(ask({}, thread), { event: "opened", thread });
 
-test("a conversation is shown once all of it is here, and then changes by number", () => {
+test("a thread is shown once all of it is here, and then changes by number", () => {
   let w = after(opened("a"), { event: "reset", count: 3 }, turn(1, "old", true), turn(1, "a"));
   assert.equal(texts(w), undefined);
   w = after(w, turn(2, "b"));

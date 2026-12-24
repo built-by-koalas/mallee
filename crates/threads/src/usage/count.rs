@@ -302,8 +302,9 @@ fn ended(dir: &Path) -> Option<Ended> { serde_json::from_slice(&std::fs::read(di
 
 /// How many of these days are whole (None: all), and as of when. `done`: by the count that runs.
 fn whole(ended: Option<&Ended>, done: u32, days: u32, now: i64, offset: &impl Fn(i64) -> i64) -> (Option<u32>, i64) {
-    // (one that ended before these days began has nothing of them)
-    let (before, at) = ended.filter(|e| e.1 >= starts(days, now, offset)).map_or((0, now), |(since, at, _)| ((clock_day(now, offset) - clock_day(*since, offset) + 1).clamp(0, i64::from(days)) as u32, *at));
+    // (one that ended before these days began has nothing of them, and still says when anything was last counted)
+    let last = ended.map_or(now, |e| e.1);
+    let (before, at) = ended.filter(|e| e.1 >= starts(days, now, offset)).map_or((0, last), |(since, at, _)| ((clock_day(now, offset) - clock_day(*since, offset) + 1).clamp(0, i64::from(days)) as u32, *at));
     let counted = done.max(before);
     ((counted < days).then_some(counted), if done > before { now } else { at })
 }
@@ -914,8 +915,8 @@ mod tests {
         count(&dir, vec![], 30, NOW - 3600, &utc).unwrap();
         count(&dir, vec![], 1, NOW, &utc).unwrap();
         assert_eq!(so_far(0, 30), (None, NOW));
-        // tomorrow nothing of that day is counted yet
-        assert_eq!(whole(ended(&dir).as_ref(), 0, 1, NOW + DAY, &utc), (Some(0), NOW + DAY));
+        // tomorrow nothing of that day is counted yet, and what there is was last counted today
+        assert_eq!(whole(ended(&dir).as_ref(), 0, 1, NOW + DAY, &utc), (Some(0), NOW));
         count(&dir, vec![], 1, NOW + 3 * DAY, &utc).unwrap();
         assert_eq!(whole(ended(&dir).as_ref(), 0, 30, NOW + 3 * DAY, &utc).0, Some(1));
     }
@@ -1102,5 +1103,192 @@ mod tests {
         assert!(plan_times(&Own::default(), &rates).is_empty());
         let three = Own { plans: BTreeMap::from([("claude".to_string(), 50.16)]), ..Default::default() };
         assert_eq!(plan_times(&three, &rates)[0].times, "about 3");
+    }
+
+    /// The agents' home variables are process-wide: give the end-to-end count a process of its own.
+    #[cfg(unix)]
+    #[test]
+    fn made_up_logs_of_every_agent_match_hand_sums() {
+        let shop = Home::new("six-agents");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "usage::count::tests::made_up_logs_in_an_isolated_home", "--test-threads=1"])
+            .env("MALLEE_USAGE_SHOP", &shop.0)
+            .env("HOME", shop.0.join("home"))
+            .env("XDG_CONFIG_HOME", shop.0.join("config"))
+            .env("XDG_CACHE_HOME", shop.0.join("cache"))
+            .env("XDG_DATA_HOME", shop.0.join("data"))
+            .env("CLAUDE_CONFIG_DIR", shop.0.join("claude"))
+            .env("CODEX_HOME", shop.0.join("codex"))
+            .env("PI_CODING_AGENT_DIR", shop.0.join("pi"))
+            .env("GROK_HOME", shop.0.join("grok"))
+            .env("PATH", shop.0.join("bin"))
+            .output().unwrap();
+        assert!(out.status.success(), "stdout:\n{}\nstderr:\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        // (a renamed inner test would run nothing and still succeed)
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "stdout:\n{}", String::from_utf8_lossy(&out.stdout));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run in its own environment by made_up_logs_of_every_agent_match_hand_sums"]
+    fn made_up_logs_in_an_isolated_home() {
+        use crate::usage::OwnPrice;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = PathBuf::from(std::env::var_os("MALLEE_USAGE_SHOP").unwrap());
+        let (shop, bakery) = (root.join("shop"), root.join("bakery"));
+        for project in [&shop, &bakery] { std::fs::create_dir_all(project.join(".git")).unwrap(); }
+        let (shop, bakery) = (shop.to_string_lossy().into_owned(), bakery.to_string_lossy().into_owned());
+        let write = |path: &Path, text: String| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let lines = |entries: &[Value]| entries.iter().map(|e| format!("{e}\n")).collect::<String>();
+        let at = |ago: i64| rfc3339(NOW - ago);
+        let claude = |id: &str, at: String, input, read, written, long, output| json!({"type": "assistant", "timestamp": at, "cwd": shop,
+            "message": {"id": id, "model": "claude-opus-5-6", "usage": {"input_tokens": input, "cache_read_input_tokens": read,
+            "cache_creation_input_tokens": written, "cache_creation": {"ephemeral_1h_input_tokens": long}, "output_tokens": output}}});
+        let utc_midnight = NOW.div_euclid(DAY) * DAY;
+        // At +05:30 these are 23:50 on 22 December and 00:20 on 23 December.
+        let first = claude("c1", rfc3339(utc_midnight - 20_400), 1000, 2000, 300, 100, 50);
+        let second = claude("c2", rfc3339(utc_midnight - 18_600), 2000, 1000, 100, 0, 25);
+        let third = claude("c3", at(60), 500, 0, 0, 0, 10).to_string();
+        let split = third.len() - 20;
+        let claude_file = root.join("claude/projects/shop/claude-thread.jsonl");
+        write(&claude_file, lines(&[first, second]) + &third[..split]);
+
+        let codex = [
+            json!({"type": "session_meta", "timestamp": at(900), "payload": {"id": "codex-thread", "cwd": shop}}),
+            json!({"type": "turn_context", "timestamp": at(800), "payload": {"model": "gpt-6.2-sol"}}),
+            json!({"type": "token_usage_record", "timestamp": at(300), "payload": {"response_id": "cx1", "model": "gpt-6.2-sol",
+                "usage": {"input_tokens": 1300, "cached_input_tokens": 200, "cache_write_input_tokens": 100, "output_tokens": 40, "total_tokens": 1340}}}),
+        ];
+        write(&root.join("codex/sessions/2026/12/23/rollout-codex-thread.jsonl"), lines(&codex));
+
+        let pi = |id: &str, ago, model: &str, input, read, output, usd| json!({"type": "message", "id": id, "timestamp": at(ago),
+            "message": {"role": "assistant", "provider": if model == "gpt-5.4-mini" { "openai-codex" } else { "shop" }, "model": model,
+            "usage": {"input": input, "cacheRead": read, "cacheWrite": 0, "output": output, "cost": {"total": usd}}}});
+        let pi_head = json!({"type": "session", "id": "pi-thread", "timestamp": at(900), "cwd": shop});
+        write(&root.join("pi/sessions/pi-thread.jsonl"), lines(&[pi_head, pi("p1", 400, "gpt-5.4-mini", 500, 100, 20, 0.012), pi("p2", 350, "no-price", 300, 0, 30, 0.003)]));
+
+        let agy = json!({"created_at": at(500), "model": "shop/brand-new", "input_tokens": 1000, "cache_read_tokens": 200, "output_tokens": 100});
+        write(&root.join("home/.gemini/antigravity-cli/brain/agy-thread/.system_generated/logs/transcript_full.jsonl"), lines(&[agy]));
+        write(&root.join("home/.gemini/antigravity-cli/history.jsonl"), format!("{}\n", json!({"conversationId": "agy-thread", "workspace": bakery})));
+
+        let grok = json!({"turns": [{"turnId": "g1", "endedAt": at(550), "primaryModelId": "grok-4.7", "inputTokens": 1200,
+            "cachedReadTokens": 200, "cacheCreationTokens": 0, "outputTokens": 50, "totalTokens": 1250, "modelCalls": 1}]});
+        write(&root.join("grok/agent-host/sessions/grok-thread/usage.json"), grok.to_string());
+        write(&root.join("grok/agent-host/sessions/grok-thread/meta.json"), json!({"workspacePaths": [bakery]}).to_string());
+
+        let session = json!({"data": [{"id": "oc-thread", "location": {"directory": shop}, "time": {"created": (NOW - 1000) * 1000,
+            "updated": (NOW - 450) * 1000, "busy": (NOW - 500) * 1000, "idle": (NOW - 450) * 1000},
+            "model": {"providerID": "openai", "id": "gpt-6-luna"}}], "cursor": {"next": ""}});
+        let export = json!({"info": {"id": "oc-thread"}, "messages": [{"id": "o1", "type": "assistant", "time": {"created": (NOW - 450) * 1000},
+            "model": {"providerID": "openai", "id": "gpt-6-luna"}, "cost": 0.09,
+            "tokens": {"input": 800, "output": 30, "reasoning": 10, "cache": {"read": 100, "write": 20}}}]});
+        write(&root.join("bin/opencode"), format!("#!/bin/sh\ncase \"$1 $2\" in\n  'api GET') /bin/cat <<'EOF'\n{session}\nEOF\n;;\n  'session export') /bin/cat <<'EOF'\n{export}\nEOF\n;;\n  *) exit 2;;\nesac\n"));
+        std::fs::set_permissions(root.join("bin/opencode"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        write(&root.join("data/opencode/opencode.db"), String::new());
+
+        let own = Own { prices: vec![OwnPrice { model: "shop/brand-new".into(), input: 2.0, cached: 0.25, cache_write: 4.0, output: 12.0 }], ..Default::default() };
+        let zone = |_: i64| 5 * 3600 + 1800;
+        let discover = || {
+            let mut all = sources(NOW);
+            assert_eq!(all.iter().map(|s| s.agent).collect::<BTreeSet<_>>(), crate::AGENTS.iter().copied().collect());
+            for (i, source) in all.iter_mut().enumerate() { source.written = NOW - i as i64; }
+            all
+        };
+        // told() reads kept(): count there, in this isolated cache, so the answer is of these logs.
+        let kept = kept();
+        count(&kept, discover(), 2, NOW, &zone).unwrap();
+        let sum_by = |by: &[By]| sum(&kept, 2, by, &own, NOW, &zone).unwrap().used;
+        let n = |u: &Used| (u.input, u.cache_read, u.cache_write, u.output, u.replies);
+        let dollars = |actual: Option<f64>, expected: f64| {
+            let actual = actual.unwrap();
+            assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+        };
+
+        // Hand sums: claude .0072 + .0092; codex .002 + .00002 + .00025 + .0004;
+        // pi .000375 + .0000075 + .00009; opencode .00008 + .000001 + .0000025 + .00002;
+        // agy's own price .002 + .00005 + .0012; grok .002 + .0001 + .0003.
+        let agents = sum_by(&[By::Agent]);
+        let expected = [
+            ("claude", (3000, 3000, 400, 75, 2), 0.0164),
+            ("codex", (1000, 200, 100, 40, 1), 0.00267),
+            ("pi", (800, 100, 0, 50, 2), 0.0004725),
+            ("opencode", (800, 100, 20, 40, 1), 0.0001035),
+            ("agy", (1000, 200, 0, 100, 1), 0.00325),
+            ("grok", (1000, 200, 0, 50, 1), 0.0024),
+        ];
+        assert_eq!(agents.len(), expected.len());
+        for (agent, numbers, usd) in expected {
+            let row = agents.iter().find(|u| u.agent.as_deref() == Some(agent)).unwrap();
+            assert_eq!(n(row), numbers, "{agent}");
+            assert!(row.at_api_rates.is_some(), "{agent}: {row:?}");
+            dollars(row.at_api_rates, usd);
+        }
+
+        let models = sum_by(&[By::Model]);
+        let expected_models = [
+            ("claude-opus-5-6", (3000, 3000, 400, 75, 2), Some(0.0164)),
+            ("gpt-6.2-sol", (1000, 200, 100, 40, 1), Some(0.00267)),
+            ("openai-codex/gpt-5.4-mini", (500, 100, 0, 20, 1), Some(0.0004725)),
+            ("shop/no-price", (300, 0, 0, 30, 1), None),
+            ("openai/gpt-6-luna", (800, 100, 20, 40, 1), Some(0.0001035)),
+            ("shop/brand-new", (1000, 200, 0, 100, 1), Some(0.00325)),
+            ("grok-4.7", (1000, 200, 0, 50, 1), Some(0.0024)),
+        ];
+        assert_eq!(models.len(), expected_models.len());
+        for (model, numbers, usd) in expected_models {
+            let row = models.iter().find(|u| u.model.as_deref() == Some(model)).unwrap();
+            assert_eq!(n(row), numbers, "{model}");
+            if let Some(usd) = usd { dollars(row.at_api_rates, usd); } else { assert_eq!(row.at_api_rates, None); }
+        }
+        let unknown = models.iter().find(|u| u.model.as_deref() == Some("shop/no-price")).unwrap();
+        assert_eq!(unknown.no_price_for, ["shop/no-price"]);
+
+        // shop = claude + codex + pi + opencode; bakery = agy + grok.
+        let projects = sum_by(&[By::Project]);
+        for (project, numbers, usd) in [("shop", (5600, 3400, 520, 205, 6), 0.019646), ("bakery", (2000, 400, 0, 150, 2), 0.00565)] {
+            let row = projects.iter().find(|u| u.project.as_deref() == Some(project)).unwrap();
+            assert_eq!(n(row), numbers, "{project}");
+            dollars(row.at_api_rates, usd);
+        }
+        assert_eq!(projects.len(), 2);
+
+        // 22 December has only claude's first reply; every other complete reply is on 23 December here.
+        let days = sum_by(&[By::Day]);
+        for (day, numbers, usd) in [("2026-12-22", (1000, 2000, 300, 50, 1), 0.0072), ("2026-12-23", (6600, 1800, 220, 305, 7), 0.018096)] {
+            let row = days.iter().find(|u| u.day.as_deref() == Some(day)).unwrap();
+            assert_eq!(n(row), numbers, "{day}");
+            dollars(row.at_api_rates, usd);
+        }
+        assert_eq!(days.len(), 2);
+
+        let answer = told(2, &[By::Agent], &own, NOW, NOW, &zone, None).unwrap();
+        dollars(answer.at_api_rates, 0.025296);
+        assert_eq!(answer.no_price_for, ["shop/no-price"]);
+        assert_eq!(answer.without.as_deref(), Some("Without shop/no-price: no price known."));
+        assert_eq!(answer.own_prices.as_deref(), Some("Your own price for shop/brand-new."));
+        for (agent, usd, replies) in [("opencode", 0.09, 1), ("pi", 0.015, 2)] {
+            let cost = answer.own_cost.iter().find(|c| c.from == agent).unwrap();
+            dollars(Some(cost.usd), usd);
+            assert_eq!(cost.replies, replies);
+        }
+
+        // Finish the line still being written: only that reply is added; none already kept moves or repeats.
+        std::fs::OpenOptions::new().append(true).open(&claude_file).unwrap().write_all(format!("{}\n", &third[split..]).as_bytes()).unwrap();
+        count(&kept, discover(), 2, NOW, &zone).unwrap();
+        let after = sum_by(&[By::Agent]);
+        let changed = after.iter().find(|u| u.agent.as_deref() == Some("claude")).unwrap();
+        assert_eq!(n(changed), (3500, 3000, 400, 85, 3));
+        dollars(changed.at_api_rates, 0.0186);
+        for before in agents.iter().filter(|u| u.agent.as_deref() != Some("claude")) {
+            assert_eq!(after.iter().find(|u| u.agent == before.agent), Some(before));
+        }
+        let answer = told(2, &[By::Agent], &own, NOW, NOW, &zone, None).unwrap();
+        dollars(answer.at_api_rates, 0.027496);
+        let days = sum_by(&[By::Day]);
+        dollars(days.iter().find(|u| u.day.as_deref() == Some("2026-12-23")).unwrap().at_api_rates, 0.020296);
     }
 }

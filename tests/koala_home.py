@@ -72,7 +72,7 @@ done
 
     def back():
         t.keys("Escape")
-        return t.expect("Resume conversation")
+        return t.expect("Resume thread")
 
     def page(screen):
         """The conversation's column under its tabs, without the sidebar beside it, and where that column starts."""
@@ -153,7 +153,7 @@ done
         assert screen.lstrip("\n").startswith("  ~/shop.linked") and "\n  ❯" in screen, whole
         # koala's agent under the field, with its model where there is room
         assert "✳ koala" in screen.splitlines()[-1] and screen.count("haiku 5.5") == (cols > 46), whole
-        actions = ["Resume conversation", "New worktree", "Switch project", "Find commands"]
+        actions = ["Resume thread", "New worktree", "Switch project", "Find commands"]
         lines = [next(line for line in screen.splitlines() if a in line) for a in actions]
         assert len(set(lines)) == 4 and len({line.index(a) for a, line in zip(actions, lines)}) == 1, lines
         assert all(line.endswith(key) for line, key in zip(lines, ["Ctrl+Z then L", "Ctrl+Z then N", "Ctrl+Z then P", "Ctrl+K"])), lines
@@ -161,9 +161,9 @@ done
         cx, cy, visible = map(int, cursor.split())
         assert visible and cx == left + 4 and rows - 6 <= cy and whole.splitlines()[cy][left:].startswith("  ❯") and "─" not in screen, whole
         t.keys("Down")
-        t.expect("› Resume conversation")
+        t.expect("› Resume thread")
         t.keys("Up")
-        t.expect("Resume conversation", absent="› Resume")
+        t.expect("Resume thread", absent="› Resume")
         t.keys("Down", "Down", "Enter")
         assert "fix/tabs" in t.expect("New worktree  ·  shop.linked")
         back()
@@ -183,7 +183,7 @@ done
     t.expect("Terminal", absent="⏎ open")
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
     t.keys("exit", "Enter")
-    t.expect("Resume conversation")
+    t.expect("Resume thread")
     t.keys("C-q", "c")
     t.expect("⏎ open")
     # the six agents, then the terminal; from the first one up is the last, and back
@@ -193,7 +193,7 @@ done
     t.expect("Terminal", absent="⏎ open")
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
     t.keys("exit", "Enter")
-    t.expect("Resume conversation")
+    t.expect("Resume thread")
     t.keys("C-q", "c")
     t.expect("⏎ open")
     t.keys("Down")
@@ -202,7 +202,7 @@ done
     assert info("#{@mallee_tab}") == "codex · shop.linked"
     assert info("#{session_windows} #{window_index} #{pane_current_path}") == f"2 1 {checkout}"
     # beside the tabs the branch has the room there is; the machines are named from a wider window on
-    assert "fix/tabs" in t.expect("New conversation").splitlines()[2]
+    assert "fix/tabs" in t.expect("work on?").splitlines()[2]
     resize(100, 24)
     assert "fix/tabs" in t.expect("3 of 3 responding").splitlines()[2]
     t.keys("keep this draft", "C-q", ":", "layout")
@@ -212,7 +212,7 @@ done
     t.keys("Escape")
     t.expect("keep this draft")
     t.keys("C-u", "/quit", "Enter")
-    t.expect("Resume conversation")
+    t.expect("Resume thread")
     print("PASS  narrow + New tab and Ctrl+Q then C create and focus terminal and agent tabs in the checkout")
 
     resize(186, 45)
@@ -222,7 +222,7 @@ done
     screen = t.expect("next line")
     assert "x" + "a" * 120 in screen and "Ctrl+Q then :" in screen, screen
     t.click("Find commands")
-    t.expect("a command, a conversation or a file")
+    t.expect("a command, a thread or a file")
     assert "next line" in back()
     t.keys("C-u", "C-u")
     t.expect("What should koala work on?")
@@ -263,7 +263,7 @@ done
     else:
         raise AssertionError(host("list-panes", "-F", "#{pane_current_path}"))
     t.keys("exit", "Enter")
-    t.expect("Resume conversation")
+    t.expect("Resume thread")
     print("PASS  ⌃Z lists the servers and opens Shell inside the linked checkout")
 
     (config / "keys.toml").write_text("prefix='ctrl-b'\n[workspace]\nprojects='i'\n[panes]\nnew-tab='t'\n[terminal]\nctrl-y='ctrl-z'\nctrl-r='none'\n")
@@ -273,7 +273,7 @@ done
     t.expect("Projects   ·")
     back()
     t.keys("Down", "Enter")
-    t.expect("find a conversation")
+    t.expect("find a thread")
     back()
     (checkout / "linked-only.md").write_text("review this")
     t.keys("C-y")
@@ -286,7 +286,7 @@ done
     t.click("fix/tabs")
     assert "fix/tabs" in t.expect("Worktrees")
     t.keys("q")
-    t.expect("Resume conversation")
+    t.expect("Resume thread")
     print("PASS  remapped shortcuts, resume, clickable checkout and Review with its shortcut disabled")
 
     (home / "offline").touch()
@@ -358,7 +358,7 @@ done
     assert git("rev-parse", "more-tests") == git("rev-parse", "fix/tabs") != git("rev-parse", "main")
     t.keys("Escape")
     t.expect("~/shop.more-tests")
-    t.expect("Resume conversation")
+    t.expect("Resume thread")
     assert info("#{@mallee_checkout}") == str(home / "shop.more-tests")
     t.keys("C-y", "w")
     t.expect("Worktrees")
@@ -367,7 +367,7 @@ done
     assert info("#{pane_current_path}") == str(home / "shop.more-tests")
     print("PASS  a new checkout branches from the displayed linked checkout and Escape brings it back to Mallee")
 
-    # Two conversations in the same checkout need different names even with the same agent.
+    # Two threads in the same checkout need different names even with the same agent.
     history = home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(checkout))
     history.mkdir(parents=True, exist_ok=True)
     (home / "bin/claude").write_text('''#!/bin/sh
@@ -409,7 +409,7 @@ exec sleep 60
     t.keys("draft in hand")
     t.expect("draft in hand")
     mine, windows, running = info("#{pane_id}"), info("#{session_windows}"), agents()
-    for key, shows in (("p", "Projects   ·"), ("m", "responding"), ("o", "find a conversation")):
+    for key, shows in (("p", "Projects   ·"), ("m", "responding"), ("o", "find a thread")):
         t.click("+ New tab")
         t.expect("Somewhere else")
         t.keys(key)
@@ -424,7 +424,7 @@ exec sleep 60
     t.click("+ New tab")
     t.expect("Somewhere else")
     t.keys("o")
-    t.expect("find a conversation")
+    t.expect("find a thread")
     t.keys("Review")
     # in the list too, not only on its tab
     for _ in range(100):
@@ -463,10 +463,10 @@ exec sleep 60
     other.click("Not checked")
     other.expect("Could not identify the project history")
     other.keys("Escape")
-    other.expect("Resume conversation")
+    other.expect("Resume thread")
     assert "plain" not in (home / "calls").read_text()[len(before):]
     here = Terminal(home, "here", cwd=repo, args=("--here",))
-    assert "Resume conversation" not in here.expect("claude · shop")
+    assert "Resume thread" not in here.expect("claude · shop")
     print("PASS  skipped project validation never reports offline and --here still opens the folder")
 
     # Check the header against the folder recorded by the agent process.

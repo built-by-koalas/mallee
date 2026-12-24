@@ -119,7 +119,7 @@ function News({ text }: { text: string }) {
 const Writing = ({ text }: { text: string }) => <div data-writing><Markdown text={usePaced(text)} /></div>;
 
 const Nothing = ({ kept }: { kept: boolean }) =>
-  kept ? <Empty title="Nothing said yet" /> : <Empty title="This conversation is on another machine">Open it there to read it. This window shows only what its agent does.</Empty>;
+  kept ? <Empty title="Nothing said yet" /> : <Empty title="This thread is on another machine">Open it there to read it. This window shows only what its agent does.</Empty>;
 
 /** What the agent does now, under the conversation. */
 function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: number; live: boolean }) {
@@ -366,7 +366,7 @@ function Log({ view, all, own, asks, draw, children }: {
         ref={box}
         tabIndex={0}
         role="region"
-        aria-label="Conversation"
+        aria-label="Thread"
         onScroll={(e) => {
           const { scrollTop, clientHeight } = e.currentTarget;
           // Up is always somebody's wish, however little; down to near the end is one to follow it again.
@@ -396,7 +396,7 @@ function Log({ view, all, own, asks, draw, children }: {
         ? <Tip words="To the latest" side="left"><button type="button" class="end sign down" onClick={toEnd}><Icon of="send" /></button></Tip>
         : <button class="end" onClick={toEnd}>{asks === undefined ? "↓ To the latest" : `◆ ${asks} asks you something`}</button>)}
       {/* Its card says so itself, but not while the end isn't drawn. */}
-      <p class="hidden" role="status">{asks !== undefined && to < all.length ? `${asks} asks you something, at the end of the conversation.` : ""}</p>
+      <p class="hidden" role="status">{asks !== undefined && to < all.length ? `${asks} asks you something, at the end of the thread.` : ""}</p>
     </div>
   );
 }

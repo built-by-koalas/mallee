@@ -100,7 +100,7 @@ fn closed_by_the_turns_end_it_no_longer_waits() {
     until("rest", || (w.state(&dir) == Some(State::Resting)).then_some(()));
     assert!(w.pending(&dir).is_none());
     let old = wire::Request { id: "1".into(), ..Default::default() };
-    assert!(w.answer(&dir, &old.id, &old.asks, "Yes").unwrap_err().contains("no longer waits"));
+    assert!(w.answer(&dir, &old.id, &old.asks, "Yes").unwrap_err() == wire::Unanswered::Gone);
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn closed_by_the_agents_death_it_no_longer_waits() {
     let (dir, w) = st.told("die");
     until("failure", || matches!(w.state(&dir), Some(State::Failed(_))).then_some(()));
     assert!(w.pending(&dir).is_none());
-    assert!(w.answer(&dir, "1", &Default::default(), "Yes").unwrap_err().contains("no longer waits"));
+    assert!(w.answer(&dir, "1", &Default::default(), "Yes").unwrap_err() == wire::Unanswered::Gone);
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn closed_by_a_stop_it_no_longer_waits() {
     let (dir, w) = st.told("ask");
     let r = until("the question", || w.pending(&dir));
     w.stop_turn(&dir).unwrap();
-    assert!(w.answer(&dir, &r.id, &r.asks, "Yes").unwrap_err().contains("no longer waits"));
+    assert!(w.answer(&dir, &r.id, &r.asks, "Yes").unwrap_err() == wire::Unanswered::Gone);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_used_id_again_is_a_new_question_and_the_old_one_closed() {
     w.answer(&dir, &first.id, &first.asks, "No").unwrap();
     let second = until("the second", || w.pending(&dir));
     assert!(second.id != first.id && second.asks.text.contains("rm -rf"));
-    assert!(w.answer(&dir, &first.id, &first.asks, "No").unwrap_err().contains("no longer waits"));
+    assert!(w.answer(&dir, &first.id, &first.asks, "No").unwrap_err() == wire::Unanswered::Gone);
     w.answer(&dir, &second.id, &second.asks, "No").unwrap();
     until("rest", || (w.state(&dir) == Some(State::Resting)).then_some(()));
 }
@@ -236,4 +236,41 @@ fn after_a_change_of_mode_its_terminal_has_the_new_one_or_is_refused() {
     wire::of("opencode").unwrap().start(&s).unwrap();
     set(&s.dir, "build");
     assert!(plan(&s.dir).is_err());
+}
+
+#[test]
+fn the_last_mode_set_wins_before_any_turn_and_no_turn_sends_an_old_one() {
+    let st = Stage::new("lastmode");
+    let mut s = st.spec("opencode", "ask");
+    s.task = String::new();
+    let w = wire::of("opencode").unwrap();
+    w.start(&s).unwrap();
+    let mode = w.settings(&s.dir).into_iter().find(|x| x.kind == wire::Kind::Mode).unwrap();
+    let plan = || w.terminal(&s.dir, "opencode", "x").map(|a| a.join(" ").contains("\"default_agent\":\"plan\""));
+    w.set(&s.dir, &mode.id, "plan").unwrap();
+    assert_eq!((plan(), w.mode(&s.dir)), (Ok(true), Ok("plan".into())));
+    let told = || std::fs::read_to_string(s.dir.join("in.jsonl")).unwrap();
+    let before = told().len();
+    w.tell(&s.dir, "hold", &[]).unwrap();
+    assert!(!told()[before..].contains("mode"), "{}", &told()[before..]);
+    assert_eq!(w.mode(&s.dir), Ok("plan".into()));
+}
+
+#[test]
+fn one_whose_holder_was_killed_is_lost_whatever_has_its_id_now() {
+    let dir = std::env::temp_dir().join(format!("mallee-musts-lost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pid = wire::hold(&dir, &["sleep".into(), "30".into()], Path::new("/"), &[]).unwrap();
+    assert!(wire::alive(&dir) && !wire::lost(&dir));
+    std::process::Command::new("kill").args(["-9", "--", &format!("-{pid}")]).status().unwrap();
+    for _ in 0..200 {
+        if !wire::alive(&dir) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!wire::alive(&dir) && wire::lost(&dir));
+    // its id in another's hands, as after a restart: this test's own group
+    let group = std::process::Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().unwrap();
+    std::fs::write(dir.join("pid"), String::from_utf8_lossy(&group.stdout).trim()).unwrap();
+    assert!(!wire::alive(&dir));
+    std::fs::remove_dir_all(dir).unwrap();
 }

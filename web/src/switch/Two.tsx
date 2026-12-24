@@ -26,7 +26,7 @@ export function Two({ cut, agents, keeping, stopping, error, onKeep, onStop }: T
   const untold = cut.sides.some((s) => s.untold);
   return (
     <section class="sw-two" aria-labelledby="sw-two" onKeyDown={(e) => e.key === "Enter" && e.repeat && e.preventDefault()}>
-      <div role="status"><h2 id="sw-two">{untold ? "The hand-over was cut off. Which agent stays?" : "Two agents have this conversation"}</h2></div>
+      <div role="status"><h2 id="sw-two">{untold ? "The hand-over was cut off. Which agent stays?" : "Two agents have this thread"}</h2></div>
       <p>{untold ? "The one you don’t keep is closed." : "mallee ended in the middle of a switch. Choose which one stays; the other is closed."} Until then nothing is sent to either, and your words stay here.</p>
       <ul>
         {cut.sides.map((one, i) => {
@@ -38,7 +38,7 @@ export function Two({ cut, agents, keeping, stopping, error, onKeep, onStop }: T
               <div>
                 <b>{name}</b> <span>{i === 0 ? untold ? "from before the hand-over" : "from before the switch" : "the new one"}</span>
                 <small>{one.works ? "working" : "not working"} · {lastDid(one, new Date())}</small>
-                {one.untold && <small class="wait">It doesn’t know this conversation yet.</small>}
+                {one.untold && <small class="wait">It doesn’t know this thread yet.</small>}
                 {not !== undefined && <small class="wait">{not}</small>}
               </div>
               <button type="button" class="b" disabled={stopping} onClick={() => onStop(one)}>Stop</button>
@@ -48,7 +48,7 @@ export function Two({ cut, agents, keeping, stopping, error, onKeep, onStop }: T
         })}
       </ul>
       {error !== undefined && <p class="bad" role="alert">{error}</p>}
-      <p class="sw-also">{untold ? "Keeping the new one closes the other, which knows the conversation." : "The one you keep may not know what was said to the other."} Messages that wait stay until you send them.</p>
+      <p class="sw-also">{untold ? "Keeping the new one closes the other, which knows the thread." : "The one you keep may not know what was said to the other."} Messages that wait stay until you send them.</p>
     </section>
   );
 }

@@ -2,7 +2,7 @@
 
 Mallee runs your coding agents in the terminal. You talk to **koala**, the main orchestrator. It runs Claude Code, Codex and the other agents for you, each task in its own Git worktree, and you review what they changed without leaving the terminal.
 
-![koala's home in mallee: the sidebar with the shop project on the left; on the right mallee's koala, the actions Resume conversation, New worktree, Switch project and Find commands, and the message box for koala](screens/home.png)
+![koala's home in mallee: the sidebar with the shop project on the left; on the right mallee's koala, the actions Resume thread, New worktree, Switch project and Find commands, and the message box for koala](screens/home.png)
 
 ## Start here
 
@@ -19,15 +19,15 @@ Step by step, with screenshots:
 - **[Compare two agents](compare-agents.md)**: the same task to Claude and Codex.
 - **[Stacked changes](stacked-changes.md)**: one big change as small layers, each its own pull request.
 - **[Review a pull request](review-a-pull-request.md)**: a teammate's PR, with an agent's findings.
-- **[Keep a dev server running](dev-servers.md)**: servers and tests that outlive the conversation.
-- **[Pick up where you left off](pick-up-later.md)**: old conversations, search, memory.
+- **[Keep a dev server running](dev-servers.md)**: servers and tests that outlive the thread.
+- **[Pick up where you left off](pick-up-later.md)**: old threads, search, memory.
 - **[Work on a server](work-on-a-server.md)**: agents on a bigger machine, driven from your laptop.
 
 ## Find your way
 
 | I want to… | Read |
 | --- | --- |
-| Talk to agents, answer their questions, find old conversations | [Conversations](conversations.md) |
+| Talk to agents, answer their questions, find old threads | [Threads](conversations.md) |
 | Work on several things at once | [Worktrees and stacks](worktrees.md) |
 | Read and send back what changed | [Review](review.md) |
 | Run tests or a dev server and watch them | [Jobs and popups](jobs.md) |
@@ -39,5 +39,5 @@ Step by step, with screenshots:
 
 ## Two keys to remember
 
-- **Ctrl+K** on an empty prompt finds any command or conversation.
+- **Ctrl+K** on an empty prompt finds any command or thread.
 - **F1** searches every shortcut.

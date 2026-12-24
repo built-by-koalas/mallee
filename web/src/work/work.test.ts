@@ -9,7 +9,7 @@ const turn = (n: number, of: Partial<Turn>): Entry => ({
   turn: { n, kind: "tool", at: "", text: "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...of },
 });
 
-test("the last command and the last plan of a conversation", () => {
+test("the last command and the last plan of a thread", () => {
   const entries = [turn(1, { text: "Ran ls" }), turn(2, { plan: "1. Dig" }), turn(3, { text: "Ran npm t…", note: "npm test" }), turn(4, { text: "Read a.ts" })];
   assert.equal(lastCommand(entries)?.command, "npm test");
   assert.equal(lastPlan(entries), "1. Dig");
