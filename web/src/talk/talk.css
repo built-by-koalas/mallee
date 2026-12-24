@@ -1,16 +1,18 @@
 /* The talk: the box keeps the words' edge. */
-.steps .inside > * { margin-top: 10px; }
+.steps .inside > * { margin-top: 8px; }
 /* one width, --talk, and one edge, also beside the files and on a phone */
-.log .column { max-width: calc(var(--talk, 720px) + 80px); }
-div.dock { max-width: calc(var(--talk, 720px) + 40px); }
+.log .column { max-width: calc(var(--talk) + 80px); }
+div.dock { max-width: calc(var(--talk) + 40px); }
 @media (max-width: 700px) { div.dock { padding-inline: 16px; } }
 /* (your sign stands 40 px left of the words) */
 .beside:not(.alone) .beside-talk .column, .beside:not(.alone) .beside-talk div.dock { padding-inline: 40px; }
 
-/* The two layouts' switch, in the head. */
-.layouts { display: inline-flex; flex: none; gap: 2px; font-size: 13px; }
-.layouts button { padding: 3px 8px; border-radius: 6px; color: var(--t3); }
-.layouts button[aria-pressed="true"] { background: var(--sel); color: var(--t1); }
+/* The two layouts' switch, in the head: two signs, the chosen one lit. */
+.layouts { display: inline-flex; flex: none; gap: 4px; }
+.layouts button { border-radius: var(--r1); }
+.layouts button:hover { background: var(--hov); }
+.layouts button[aria-pressed="true"] { background: var(--sel); }
+.layouts button[aria-pressed="true"] .icon { stroke: var(--t1); }
 /* on a phone the head is full: the switch is in the thread's … menu */
 .mn .layout-row { display: none; }
 @media (max-width: 700px) {
@@ -18,79 +20,141 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
   .mn .layout-row { display: flex; }
 }
 
-/* Canvas reads like a page: your words a quiet band at the right, no round signs, the next line under the last reply. */
-/* A document the two write: your words stand on the same left edge as all else, a step heavier, each the heading of what
-   follows; your sign is in the margin. */
-:root[data-canvas] .person { display: flex; flex-direction: column; align-items: flex-start; margin-top: 32px; }
-:root[data-canvas] .column > .person:first-child { margin-top: 0; }
-:root[data-canvas] .person .prose { align-self: stretch; max-width: none; padding: 0; border-radius: 0; background: none; font-weight: 600; }
-:root[data-canvas] .person .added { order: 1; margin: 8px 0 0; justify-content: flex-start; }
-:root[data-canvas] .person > .note, :root[data-canvas] .person > .unfold { order: 2; }
-:root[data-canvas] .person.folded > .prose { max-height: 81px; overflow: hidden; }
-.person .unfold { display: none; }
-:root[data-canvas] .person .unfold { display: block; margin-top: 4px; }
-:root[data-canvas] .person > .avatar, :root[data-canvas] .margin-sign { display: grid; place-items: center; position: absolute; left: -32px; top: 3px; width: 20px; height: 20px; border: 1px solid var(--line2); border-radius: 50%; background: none; color: var(--t3); }
-:root[data-canvas] .person > .avatar .icon { width: 11px; height: 11px; stroke: currentColor; stroke-width: 1.8; }
-.margin-sign { display: none; }
-:root[data-canvas] .marker { position: relative; text-align: left; }
-/* what a turn took is said at a pointing, at focus, or when asked for in the … menu */
-@media (hover: hover), (max-width: 700px) {
-  :root[data-canvas]:not([data-feet]) .turn-foot { opacity: 0; }
-  :root[data-canvas] .prose:hover .turn-foot, :root[data-canvas] .prose:focus-within .turn-foot, :root[data-canvas] p.turn-foot:hover { opacity: 1; }
-}
+/* ---- Canvas: a document the two write. ----
+   All of it stands on ONE left edge: your words, each the heading of what follows; the agent's; its cards; the line you
+   write in. One rhythm: 8 from a heading to its words, 16 between paragraphs and blocks, 32 between parts, 4 in a list,
+   and nothing else. What is hidden takes no room. */
 :root[data-canvas] .log { display: flex; flex-direction: column; flex: 0 1 auto; }
-:root[data-canvas] .log > .scroll { flex: 0 1 auto; height: auto; min-height: 0; }
-:root[data-canvas] .log .column { padding-bottom: 6px; }
-/* One writes in the page: the words and the line under them have one width and one padding, so one left edge whatever
-   stands beside them; no box, and your sign in the margin. */
-:root[data-canvas] .log .column, :root[data-canvas] div.dock { max-width: calc(var(--talk, 720px) + 80px); padding-inline: 40px; }
-:root[data-canvas] .log > .scroll { scrollbar-gutter: stable; }
-:root[data-canvas] div.dock { flex: 1 0 auto; display: flex; flex-direction: column; width: calc(100% - var(--sb, 0px)); margin-inline: max(0px, calc((100% - var(--sb, 0px) - var(--talk, 720px) - 80px) / 2)) auto; }
-:root[data-canvas] .dock .box { flex: 1; display: flex; flex-direction: column; padding: 8px 0 0; border: 0; background: none; }
-.line-sign { display: none; }
-:root[data-canvas] .dock .box > .line-sign { display: grid; place-items: center; order: 1; flex: none; width: 20px; height: 20px; margin: 3px 0 -23px -32px; border: 1px solid var(--line2); border-radius: 50%; color: var(--t3); }
-.line-sign .icon { width: 11px; height: 11px; }
-:root[data-canvas] .dock .box > textarea { order: 2; font-size: 17px; line-height: 27px; font-weight: 600; caret-color: var(--tint); }
-/* The controls are one thin bar at the foot: + at the left, what runs and Send or Stop at the right. */
-:root[data-canvas] .dock .under { order: 3; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
-:root[data-canvas] .dock .under > * { order: 2; }
-:root[data-canvas] .dock .under > :first-child { order: 0; }
-:root[data-canvas] .dock .under > .hint { order: 1; }
+:root[data-canvas] .log > .scroll { flex: 0 1 auto; height: auto; min-height: 0; scrollbar-gutter: stable; }
+:root[data-canvas] .log .column, :root[data-canvas] div.dock { max-width: calc(var(--talk) + 80px); padding-inline: 40px; }
+/* (a page begins below its upper edge: a talk of one line stands as calmly as a long one) */
+:root[data-canvas] .log .column { padding-block: min(12vh, 128px) 0; font-size: var(--read); line-height: var(--read-l); }
+:root[data-canvas] .column > *, :root[data-canvas] .column > .rest > * { margin-block: 0 16px; }
+:root[data-canvas] .column > :last-child:is(.rest) > :last-child:not(.hidden) { margin-bottom: 0; }
+:root[data-canvas] .column .prose { position: relative; }
+:root[data-canvas] .column .prose > * + * { margin-top: 4px; }
+/* (a line left empty: with the 4 above and under it, 16) */
+:root[data-canvas] .column .prose .gap { height: 8px; }
+:root[data-canvas] .column .prose .mark { width: 16px; min-width: 16px; }
+:root[data-canvas] .column .prose .item { gap: 4px; }
+
+/* Your words, a heading. (16 stand under what is above it already.) */
+:root[data-canvas] .column .person { position: relative; display: flex; flex-direction: column; align-items: flex-start; margin-block: 32px 8px; color: var(--t1); }
+:root[data-canvas] .column > * + .person, :root[data-canvas] .column > .rest > .person { margin-top: 32px; }
+:root[data-canvas] .column > .person:first-child { margin-top: 0; }
+:root[data-canvas] .person .prose { align-self: stretch; max-width: none; padding: 0; border-radius: 0; background: none; font-weight: 600; text-wrap: pretty; }
+:root[data-canvas] .person .added { order: 1; margin: 8px 0 0; justify-content: flex-start; }
+:root[data-canvas] .person > .note, :root[data-canvas] .person > .unfold { order: 2; margin-top: 4px; font-weight: 400; }
+:root[data-canvas] .person.folded > .prose { max-height: calc(3 * var(--read-l)); overflow: hidden; mask-image: linear-gradient(#000 calc(100% - var(--read-l)), transparent); }
+.person .unfold { display: none; }
+:root[data-canvas] .person .unfold { display: block; }
+
+/* The margin holds one shape, a chevron: at the line one writes in, and pointed at, at the heading whose part it folds.
+   Folded, it stays. */
+.margin-sign, .line-sign { display: none; }
+:root[data-canvas] .person > .avatar, :root[data-canvas] .margin-sign { position: absolute; left: -28px; top: 3px; }
+:root[data-canvas] :is(.person > .avatar, .margin-sign, .dock .box > .line-sign) { display: grid; place-items: center; width: 20px; height: 20px; border-radius: var(--r1); background: none; }
+:root[data-canvas] :is(.person > .avatar, .line-sign) .icon { width: 16px; height: 16px; stroke: var(--t3); stroke-width: 2; }
+:root[data-canvas] .person > .avatar .icon:first-child { display: none; }
+:root[data-canvas] .person > button.avatar[aria-expanded="true"] .icon { rotate: 90deg; }
+:root[data-canvas] .person > button.avatar:hover .icon { stroke: var(--t1); }
+@media (hover: hover) {
+  :root[data-canvas] .person:not(:hover) > button.avatar[aria-expanded="true"]:not(:focus-visible) { opacity: 0; }
+  /* (the way from the words to the sign is part of the heading) */
+  :root[data-canvas] .person > button.avatar::after { content: ""; position: absolute; inset: -3px -8px -3px -4px; }
+}
+@media (pointer: coarse) { :root[data-canvas] .person > button.avatar::after { content: ""; position: absolute; inset: -12px; } }
+:root[data-canvas] .marker { position: relative; text-align: left; }
+
+/* What a part took stands at the end of its heading's line, over nothing, pointed at or asked for in the … menu. */
+.person .turn-foot { display: none; }
+:root[data-canvas] .person .turn-foot { display: block; position: absolute; top: 0; right: 0; padding-left: 16px; background: var(--bg); box-shadow: -12px 0 12px var(--bg); line-height: var(--read-l); font-weight: 400; pointer-events: none; }
+:root[data-canvas]:not([data-feet]) .person:not(:hover, :focus-within) .turn-foot { visibility: hidden; }
+/* A reply's Copy stands in the right margin, as your sign does in the left one. */
+:root[data-canvas] .prose > .turn-end { position: absolute; top: 3px; right: -36px; margin: 0; }
+:root[data-canvas] .prose > .turn-end .turn-foot { display: none; }
+@media (hover: hover) { :root[data-canvas] .column > .prose:hover::after { content: ""; position: absolute; top: 0; left: 100%; width: 40px; height: var(--read-l); } }
+:root[data-canvas] .prose > .turn-end { z-index: 1; }
+
+/* The work between two pieces of words: a sentence, only quieter. */
+:root[data-canvas] .column .steps, :root[data-canvas] .column :is(.now, .helpers, .marker, .note) { font-size: inherit; line-height: inherit; }
+:root[data-canvas] .column .steps .inside { padding-left: 0; border-left: 0; }
+:root[data-canvas] .column .steps .inside > * { margin-top: 8px; }
+:root[data-canvas] .column .now { margin-top: 0; }
+:root[data-canvas] .column .ending { margin-top: 0; padding-top: 0; border-top: 0; font-size: inherit; line-height: inherit; }
+
+/* A question or a plan stands in the document, its words on the one edge and nothing boxed that isn't quoted. */
+:root[data-canvas] .column .q { margin-block: 32px 0; padding-top: 0; border-top: 0; color: var(--t1); }
+:root[data-canvas] .q-option { margin-inline: -12px; }
+
+/* One writes in the page: the line has the words' width and edge, whatever stands beside them. On Send it is the next
+   heading, so it stands where that will. */
+:root[data-canvas] div.dock { flex: 1 0 auto; display: flex; flex-direction: column; width: calc(100% - var(--sb, 0px)); margin-inline: max(0px, calc((100% - var(--sb, 0px) - var(--talk) - 80px) / 2)) auto; padding-bottom: 12px; }
+:root[data-canvas] .dock .box { flex: 1; display: flex; flex-direction: column; padding: 32px 0 0; border: 0; background: none; }
+:root[data-canvas] .dock .box > .line-sign { order: 1; flex: none; margin: 3px 0 -23px -28px; }
+:root[data-canvas] .dock .box:focus-within > .line-sign .icon { stroke: var(--tint-t); }
+:root[data-canvas] .dock .box > textarea { order: 2; font-weight: 600; caret-color: var(--tint); }
+/* (regular and pale: these are nobody's words yet) */
+:root[data-canvas] .dock .box > textarea::placeholder { font-weight: 400; }
+:root[data-canvas] .dock .box > textarea:placeholder-shown { font-weight: 400; }
+/* While something is asked the answer is the way on: the line steps back, and what stood in it stays. */
+:root[data-canvas] .dock[data-asks] .line-sign { visibility: hidden; }
+:root[data-canvas] .dock[data-asks] textarea:placeholder-shown { font-size: var(--ui); }
+/* Scrolled up, the line is docked: words pass under its edge. */
+:root[data-canvas] .log:has(.end) { box-shadow: 0 1px var(--line); }
+:root[data-canvas] .log:has(.end) + .dock .box { padding-top: 12px; }
+/* The controls are one thin bar at the foot, no line above it: the room does that. */
+:root[data-canvas] .dock .under { order: 3; margin-top: auto; padding-top: 16px; }
 /* (what opens from the bar opens just above it) */
-:root[data-canvas] .dock .box > :is(.sw, .onbox) { bottom: 46px; }
+:root[data-canvas] .dock .box > :is(.sw, .onbox) { bottom: 40px; }
 @media (max-width: 700px) {
   :root[data-canvas] .log .column, :root[data-canvas] div.dock { padding-inline: 16px; }
+  :root[data-canvas] .log .column { padding-top: 24px; }
   :root[data-canvas] .dock .box > .line-sign { display: none; }
-  /* no margin there: the sign stands in front of the words */
-  :root[data-canvas] .person { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 8px; }
-  :root[data-canvas] .person > * { grid-column: 2; }
-  :root[data-canvas] .person > .avatar { position: static; grid-column: 1; grid-row: 1; margin-top: 3px; }
+  /* no margin there: the sign stands behind the words */
+  :root[data-canvas] .column .person { display: grid; grid-template-columns: minmax(0, 1fr) 20px; column-gap: 8px; }
+  :root[data-canvas] .person > * { grid-column: 1; }
+  :root[data-canvas] .person > .avatar { position: relative; left: 0; grid-column: 2; grid-row: 1; }
+  :root[data-canvas] .person .turn-foot { position: static; padding: 0; box-shadow: none; line-height: var(--small-l); }
+  :root[data-canvas]:not([data-feet]) .person .turn-foot { display: none; }
+  :root[data-canvas] .prose > .turn-end { right: 0; }
+  :root[data-canvas] .dock .box > :is(.sw, .onbox) { bottom: 56px; }
 }
-/* Reading: the words a little larger and further apart; code and cards stay close. */
-:root[data-canvas] .column > .prose, :root[data-canvas] .column .person > .prose { font-size: 17px; line-height: 27px; }
-:root[data-canvas] .column > .prose > * + * { margin-top: 8px; }
-:root[data-canvas] .column > .prose > .item + .item { margin-top: 3px; }
-:root[data-canvas] .column > .prose .gap { height: 8px; }
-:root[data-canvas] .column .prose pre { font-size: 14px; line-height: 20px; }
-:root[data-canvas] .column > * { margin-bottom: 18px; }
+/* Nothing said yet: the page begins where its first words will stand. */
+:root[data-canvas] .scroll > .me-empty { display: block; height: auto; max-width: calc(var(--talk) + 80px); margin: 0 auto; padding: min(12vh, 128px) 40px 0; }
+:root[data-canvas] .scroll > .me-empty .me-empty-inner { max-width: none; text-align: left; }
+:root[data-canvas] .scroll > .me-empty .me-title { color: var(--t3); font-size: var(--read); line-height: var(--read-l); font-weight: 400; }
+
+/* ---- Both layouts ---- */
+/* The bar under the words: what runs, how freely, and the one thing to press. */
+.under { font-size: var(--ui); line-height: var(--ui-l); gap: 4px; }
+.under .hint { order: -1; font-size: var(--small); }
+.runs { min-height: 28px; padding: 0 8px; border-radius: var(--r1); color: var(--t3); }
+button.runs:hover, button.runs[aria-expanded="true"] { background: var(--hov); color: var(--t1); }
+.runs .icon { width: 12px; height: 12px; stroke: currentColor; }
+.under .mode { padding: 0; border: 0; color: var(--t3); }
+.under .mode-tap { min-height: 28px; padding: 0 8px; border-radius: var(--r1); }
+.under .mode-tap:hover { background: var(--hov); }
+.under .mode-tap:hover .mode { background: none; }
 
 /* The foot of a turn, apart from the reply, as in the terminal. */
-.turn-foot { color: var(--t3); font-size: 12px; white-space: pre-wrap; }
+.turn-foot { color: var(--t3); font-size: var(--small); line-height: var(--small-l); white-space: pre-wrap; }
 /* What tui.toml hides for this layout. */
 :root[data-no-thoughts] .steps[data-kind="thought"], :root[data-no-tools] .column .steps:not([data-kind]), :root[data-no-tools] .column .mc-card, :root[data-no-stats] .turn-foot { display: none; }
 
 /* A step's card: its head is the button where there is something to open. */
-.tool .mc-head { width: 100%; text-align: left; border-bottom: 0; }
-.tool .mc-head[aria-expanded="true"] { border-bottom: 1px solid var(--line); }
+.tool .mc-head { width: 100%; text-align: left; }
+.tool button.mc-head:hover { background: var(--hov); }
 .tool .mc-body pre { margin: 0; padding: 0 12px; max-height: 320px; overflow: auto; }
 .steps .inside .tool { margin-bottom: 0; }
 
 /* What a known test runner said, above its output; the failed ones first. */
-.tool-tests { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; line-height: 20px; }
-.tool-tests ul { margin: 2px 0 0; font-family: var(--mono); color: var(--t1); overflow-wrap: anywhere; }
+.tool-tests { padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: var(--ui); line-height: var(--ui-l); }
+.tool-tests ul { margin: 4px 0 0; font-family: var(--mono); font-size: var(--ui); color: var(--t1); overflow-wrap: anywhere; }
 
 /* A reply's foot and its Copy, one line; the Copy only under the pointer or the focus, on a phone from the … menu. */
-.turn-end { align-items: baseline; }
+.turn-end { align-items: center; height: 20px; }
+.turn-end .sign { min-width: 24px; min-height: 20px; border-radius: var(--r1); }
 @media (hover: hover) {
   .turn-end button:not(:focus-visible, [data-told]) { opacity: 0; }
   .prose:hover .turn-end button { opacity: 1; }
@@ -98,27 +162,34 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 @media (hover: none) and (max-width: 700px) { .turn-end button:not([data-told]) { display: none; } }
 
 /* A thought inside an opened work line. */
-.steps .inside .thought { color: var(--t2); }
+.steps .inside .thought { color: var(--t3); }
+
+/* Code, with its Copy in a room of its own at the right: it hides none of the code. */
+.column .prose .pre { flex-direction: row; align-items: flex-start; border-radius: var(--r2); background: var(--code); }
+.column .prose .pre pre { flex: 1; min-width: 0; border: 0; background: none; font-size: var(--ui); line-height: var(--ui-l); }
+.column .prose .pre .mc-copy { margin: 4px; }
+@media (hover: hover) {
+  .prose .pre .mc-copy:not(:focus-visible, [data-told]) { opacity: 0; }
+  .prose .pre:hover .mc-copy { opacity: 1; }
+}
+
+/* A state shown as its sign; its word is on hover and is its name. */
+.mc-state { flex: none; color: var(--tint-t); font: 11px/var(--ui-l) var(--signs); }
+.mc-state.asks { color: var(--wait); }
 
 /* Canvas's marks at the right edge, one per message of yours, and under them the way to the latest. */
-.ticks { position: absolute; top: 50%; right: calc(var(--sb, 0px) + 6px); translate: 0 -50%; display: flex; flex-direction: column; align-items: flex-end; max-height: calc(100% - 96px); overflow: hidden; }
-.ticks button { display: flex; align-items: center; justify-content: flex-end; flex: 0 1 10px; min-height: 4px; width: 28px; }
-.ticks button::after { content: ""; width: 10px; height: 2px; border-radius: 1px; background: var(--line2); }
-.ticks button:hover::after, .ticks button:focus-visible::after { background: var(--t2); }
-.ticks button[aria-current]::after { width: 14px; background: var(--t1); }
+.ticks { position: absolute; top: 50%; right: calc(var(--sb, 0px) + 8px); translate: 0 -50%; display: flex; flex-direction: column; align-items: flex-end; max-height: calc(100% - 96px); overflow: hidden; }
+.ticks button { display: flex; align-items: center; justify-content: flex-end; flex: 0 1 12px; min-height: 4px; width: 28px; }
+.ticks button::after { content: ""; width: 12px; height: 2px; border-radius: 1px; background: var(--line); }
+.ticks button:hover::after, .ticks button:focus-visible::after { background: var(--t1); }
+.ticks button[aria-current]::after { background: var(--t3); }
 @media (max-width: 700px) { .ticks { display: none; } }
-.end.down { left: auto; right: calc(var(--sb, 0px) + 6px); bottom: 8px; translate: none; padding: 0; }
+.end.down { left: auto; right: calc(var(--sb, 0px) + 8px); bottom: 8px; translate: none; padding: 0; border-radius: 50%; }
 .end.down .icon { rotate: 180deg; }
-/* A state shown as its sign; its word is on hover and is its name. */
-.mc-state { flex: none; color: var(--t3); }
 
 /* Paste is enough (a drop still lands): no + by the line, in either layout. */
 .dock .attach { display: none; }
-/* A heading's sign folds its part: pointed at, it shows which way; folded, it stays shown. */
-:root[data-canvas] .person > button.avatar .icon + .icon, :root[data-canvas] .person > button.avatar:is(:hover, :focus-visible, [aria-expanded="false"]) .icon:first-child { display: none; }
-:root[data-canvas] .person > button.avatar:is(:hover, :focus-visible, [aria-expanded="false"]) .icon + .icon { display: block; }
-:root[data-canvas] .person > button.avatar[aria-expanded="true"] .icon + .icon { rotate: 90deg; }
-@media (pointer: coarse) { :root[data-canvas] .person > button.avatar::after { content: ""; position: absolute; inset: -12px; } }
-/* A question or a plan stands in the document: its words on the one edge. */
-:root[data-canvas] .q-option { margin-inline: -12px; }
-@media (min-width: 701px) { :root[data-canvas] .column .pl { margin-left: -40px; } }
+/* What opens in place says so by one chevron, on the words' middle. */
+.fold-sign { display: inline-grid; place-items: center; flex: none; align-self: center; }
+.fold-sign .icon { width: 12px; height: 12px; stroke: currentColor; stroke-width: 2; }
+[aria-expanded="true"] > .fold-sign .icon { rotate: 90deg; }

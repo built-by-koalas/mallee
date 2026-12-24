@@ -3,6 +3,8 @@
 import { useEffect, useState } from "preact/hooks";
 import type { LayoutTold, ThreadId } from "../wire.ts";
 import { local } from "../store.ts";
+import { Icon } from "../Marks.tsx";
+import { Tip } from "../ui/Tip.tsx";
 import { goesToLine, turns, type Pressed } from "./keys.ts";
 import type { Rules } from "./work.ts";
 
@@ -27,9 +29,10 @@ function mark(on: boolean): void {
 // (Canvas from the first frame, unless Chat was chosen here)
 mark(local.get("mallee-mode") !== "chat");
 
-// How wide a scrollbar is here (0 where it floats over the words): the writing line leaves the same room as the talk does.
+// The room a scrollbar is kept here (none where it floats over the words), asked as the talk asks for it: the writing
+// line leaves the same.
 const probe = document.body.appendChild(document.createElement("div"));
-probe.style.cssText = "position:absolute;overflow:scroll;width:50px;height:50px";
+probe.style.cssText = "position:absolute;overflow:auto;scrollbar-width:thin;scrollbar-gutter:stable;width:50px;height:50px";
 root.style.setProperty("--sb", `${probe.offsetWidth - probe.clientWidth}px`);
 probe.remove();
 
@@ -50,7 +53,7 @@ export function toLine(): void {
   if (canvas() && !matchMedia("(pointer: coarse)").matches) document.querySelector<HTMLElement>(".dock textarea")?.focus({ preventScroll: true });
 }
 
-const mac = /Mac|iP(hone|ad)/.test(navigator.platform);
+export const mac = /Mac|iP(hone|ad)/.test(navigator.platform);
 const pressed = (e: KeyboardEvent): Pressed => ({ code: e.code, key: e.key, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, shift: e.shiftKey, composing: e.isComposing });
 
 addEventListener("keydown", (e) => {
@@ -91,9 +94,9 @@ export function useRules(): Rules | undefined {
 export function Mode(_: { thread: ThreadId }) {
   useHears();
   const on = canvas();
-  const choice = (name: string, is: boolean) => (
+  const choice = (name: "Canvas" | "Chat", is: boolean) => (
     // (the keyboard stays where it is at a press of the mouse)
-    <button type="button" aria-pressed={on === is} onPointerDown={(e) => e.preventDefault()} onClick={() => turnTo(is)}>{name}</button>
+    <Tip words={name} side="bottom"><button type="button" class="sign" aria-pressed={on === is} onPointerDown={(e) => e.preventDefault()} onClick={() => turnTo(is)}><Icon of={is ? "canvas" : "chat"} /></button></Tip>
   );
   return <span class="layouts" role="group" aria-label="Layout">{choice("Canvas", true)}{choice("Chat", false)}</span>;
 }

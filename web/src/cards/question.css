@@ -1,34 +1,34 @@
 /* The question card: /tmp/mac-design/web, "ask-*". */
-.q { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 15px; line-height: 20px; }
-.q-by { display: flex; align-items: center; gap: 7px; color: var(--t3); font-size: 12px; }
-.q-by b { color: var(--wait); font-weight: 500; }
+.q { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); font-size: var(--read); line-height: var(--read-l); }
+.q-by { display: flex; align-items: center; gap: 8px; color: var(--t3); font-size: var(--small); line-height: var(--small-l); }
+.q-by b { color: var(--wait); font-weight: 400; }
 .q-step { margin-left: auto; }
-.q h2 { margin: 5px 0 10px; font-size: 17px; line-height: 24px; font-weight: 600; text-wrap: pretty; }
+.q h2 { margin: 4px 0 8px; font-size: var(--read); line-height: var(--read-l); font-weight: 600; text-wrap: pretty; }
 .q h2:focus-visible { outline-offset: 2px; }
 .q:focus { outline: 0; }
-.q-text, .q-where { margin: -4px 0 12px; font-size: 14px; }
+.q-text, .q-where { margin: -4px 0 12px; font-size: var(--ui); line-height: var(--ui-l); }
 .q-text { white-space: pre-wrap; }
-.q-where, .q-why { color: var(--t2); }
-.q-why { margin-bottom: 12px; font-size: 14px; }
+.q-where, .q-why { color: var(--t3); }
+.q-why { margin-bottom: 12px; font-size: var(--ui); line-height: var(--ui-l); }
 .q-why summary { margin-top: 8px; color: var(--tint-t); cursor: pointer; }
 .q-why details p { margin-top: 6px; }
-.q-sign { margin: 0 1px; padding: 0 3px; border: 1px solid var(--fail); border-radius: 3px; color: var(--fail); font: 11px/14px var(--mono); }
+.q-sign { margin: 0 1px; padding: 0 3px; border: 1px solid var(--fail); border-radius: var(--r1); color: var(--fail); font: var(--small)/var(--small-l) var(--mono); }
 
 .q bdo { unicode-bidi: bidi-override; }
-.q-command { margin-bottom: 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); overflow: hidden; }
-.q-command pre { padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.q-command { margin-bottom: 12px; border-radius: var(--r2); background: var(--code); overflow: hidden; }
+.q-command pre { padding: 8px 12px; font-size: var(--ui); line-height: var(--ui-l); white-space: pre-wrap; overflow-wrap: anywhere; }
 .q-folded pre { max-height: 148px; overflow: hidden; mask-image: linear-gradient(#000 60%, transparent); }
-.q-command button { display: block; width: 100%; padding: 7px; border-top: 1px solid var(--line); color: var(--tint-t); font-size: 13px; font-weight: 500; }
+.q-command button { display: block; width: 100%; padding: 7px; border-top: 1px solid var(--line); color: var(--tint-t); font-size: var(--ui); font-weight: 400; }
 .q-command button:hover { background: var(--hov); }
-.q-file { padding: 10px 14px; border-bottom: 1px solid var(--line); font: 13px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.q-part { padding: 8px 14px 0; color: var(--t2); font-size: 13px; font-weight: 500; }
+.q-file { padding: 8px 12px; border-bottom: 1px solid var(--line); font: var(--ui)/var(--ui-l) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.q-part { padding: 8px 12px 0; color: var(--t3); font-size: var(--ui); font-weight: 400; }
 .q-only { color: var(--t1); }
 .q-blank { color: var(--t3); }
-.q-nothing { padding: 4px 14px 10px; color: var(--t3); font-size: 13px; font-style: italic; }
+.q-nothing { padding: 4px 12px 8px; color: var(--t3); font-size: var(--ui); font-style: italic; }
 
 .q-options { min-width: 0; margin: 0; padding: 0 0 12px; border: 0; }
-.q-option { position: relative; display: flex; align-items: baseline; gap: 12px; min-height: 38px; padding: 8px 12px; border: 1px solid transparent; border-radius: 8px; cursor: pointer; }
-.q-option + .q-option { margin-top: 2px; }
+.q-option { position: relative; display: flex; align-items: baseline; gap: 12px; min-height: 36px; padding: 4px 12px; border: 1px solid transparent; border-radius: var(--r2); cursor: pointer; }
+.q-option + .q-option { margin-top: 4px; }
 .q-option:hover { background: var(--hov); }
 .q-option:has(input:checked) { border-color: var(--tint); background: var(--tint-s); }
 .q-option:has(input:focus-visible), .q-option:has(textarea:focus-visible) { outline: 2px solid var(--tint); outline-offset: 2px; }
@@ -37,31 +37,32 @@
 .q-shut:hover { background: none; }
 .q-option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .q-pick { align-self: stretch; display: flex; align-items: baseline; cursor: inherit; }
-.q-num { flex: none; width: 12px; color: var(--t3); font-size: 12px; }
+.q-num { flex: none; width: 12px; color: var(--t3); font-size: var(--small); }
 .q-option:has(input:checked) .q-num { color: var(--tint-t); font-weight: 600; }
-.q-tick { flex: none; align-self: center; display: grid; place-items: center; width: 15px; height: 15px; border: 1.5px solid var(--t3); border-radius: 4px; color: var(--on-pri); font-size: 11px; line-height: 1; }
+.q-tick { flex: none; align-self: center; display: grid; place-items: center; width: 15px; height: 15px; border: 1.5px solid var(--t3); border-radius: var(--r1); color: var(--on-pri); font-size: var(--small); line-height: 1; }
 .q-option:has(input:checked) .q-tick { border-color: var(--tint-t); background: var(--tint-t); }
 .q-label { min-width: 0; white-space: pre-wrap; }
-.q-note { margin-left: auto; padding-left: 16px; color: var(--t3); font-size: 13px; text-align: right; }
+/* (beside its answer, not at the far edge: the eye needs no ruler) */
+.q-note { color: var(--t3); font-size: var(--ui); }
 .q-own { flex: 1; min-width: 0; max-height: 200px; padding: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; resize: none; field-sizing: content; }
 .q-own::placeholder { color: var(--t3); opacity: 1; }
 
-.q-send { display: flex; align-items: center; gap: 12px; color: var(--t3); font-size: 13px; }
+.q-send { display: flex; align-items: center; gap: 12px; color: var(--t3); font-size: var(--ui); }
 /* One size, whatever it says: a press doesn't count where Send has just moved or grown. */
-.q-send button { flex: none; width: 116px; min-height: 30px; border-radius: 7px; background: var(--tint-t); color: var(--on-pri); font-weight: 600; }
+.q-send button { flex: none; width: 116px; min-height: 30px; border-radius: var(--r2); background: var(--tint-t); color: var(--on-pri); font-weight: 600; }
 .q-send .q-comments { width: auto; min-width: 116px; padding: 0 14px; }
 .q-send button[aria-disabled="true"] { background: var(--sel); color: var(--t3); cursor: default; }
 .q-send button:focus-visible { outline-offset: 2px; }
-.q-noted { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; padding: 9px 12px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); font-size: 13px; line-height: 19px; }
-.q-sent { color: var(--t2); font-size: 14px; }
+.q-noted { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--code); font-size: var(--ui); line-height: var(--ui-l); }
+.q-sent { color: var(--t3); font-size: var(--ui); }
 .q-sent span { color: var(--tint-t); }
-.q-sent b { color: var(--t1); font-weight: 500; }
-.q-over { margin-top: 20px; padding: 10px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); color: var(--t2); font-size: 14px; line-height: 20px; }
+.q-sent b { color: var(--t1); font-weight: 400; }
+.q-over { margin-top: 20px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--code); color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
 .q-over .plain { margin: 8px 0 0; }
 .q-kept { margin-top: 4px; color: var(--t1); white-space: pre-wrap; }
 
 @media (max-width: 720px) {
-  .q-option { flex-wrap: wrap; row-gap: 2px; min-height: 46px; padding: 12px; }
+  .q-option { flex-wrap: wrap; row-gap: 0; min-height: 44px; padding: 8px 12px; }
   .q-label { flex: 1; }
   .q-note { width: 100%; margin: 0; padding: 0 0 0 24px; text-align: left; }
   .q-send { flex-direction: column; align-items: stretch; text-align: center; }

@@ -1,9 +1,9 @@
-.bk { margin: 0 0 18px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--pop); text-align: left; }
-.column .bk h2 { margin: 0 0 8px; font-size: 14px; }
-.bk p { margin: 6px 0 0; color: var(--t2); font-size: 13px; }
+.bk { margin: 0 0 18px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); text-align: left; }
+.column .bk h2 { margin: 0 0 8px; font-size: var(--ui); }
+.bk p { margin: 6px 0 0; color: var(--t3); font-size: var(--ui); }
 .bk-rows { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); gap: 4px 14px; margin: 0; padding: 0; list-style: none; }
 .bk-rows li { display: contents; }
-.bk-rows small { overflow-wrap: anywhere; color: var(--t2); }
+.bk-rows small { overflow-wrap: anywhere; color: var(--t3); }
 .bk-go { display: flex; gap: 8px; margin-top: 12px; }
 @media (max-width: 700px) {
   .bk-rows { display: block; }

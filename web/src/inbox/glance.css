@@ -1,6 +1,6 @@
 /* The start page. Its rows are the Inbox's. */
 .gl-more { display: inline-block; padding: 8px 0; }
-.gl-calm { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 16vh; color: var(--t2); text-align: center; }
+.gl-calm { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 16vh; color: var(--t3); text-align: center; }
 .gl-scroll { flex: 1; min-height: 0; overflow: hidden auto; }
 .at-home { padding-top: 14vh; }
 .at-home .in-section { margin: 24px 0 0; }
@@ -8,21 +8,21 @@
 /* (no padding at the sides: a row begins and ends on the column's edges, as the heading and the field do) */
 .at-home .in-link { min-height: 44px; gap: 8px; padding: 4px 0; }
 .at-home .in-time { font-variant-numeric: tabular-nums; }
-.at-home .in-headline { font-size: 14px; line-height: 19px; }
+.at-home .in-headline { font-size: var(--ui); line-height: var(--ui-l); }
 .at-home .gl-calm { padding-top: 24px; }
 @media (max-width: 720px) {
   .gl-scroll { flex: none; overflow: visible; }
   .at-home { padding-top: 6px; }
 }
 /* (what waits is what calls; the rest is there to be seen) */
-.gl-quiet .in-headline { color: var(--t2); font-weight: 400; }
+.gl-quiet .in-headline { color: var(--t3); font-weight: 400; }
 .gl-nav { display: flex; }
 .gl-nav > .row { flex: 1 1 0; justify-content: center; }
 .gl-nav > .row .name { flex: none; }
 .gl-nav > .row kbd { display: none; }
 /* (in the list's own frame its greyed headings are not the start page's) */
-.side .at-home h2 { padding: 0; color: var(--t1); font-size: 22px; line-height: 28px; }
-.side .at-home .in-section h2 { padding-bottom: 6px; color: var(--t3); font-size: 13px; line-height: 18px; }
+.side .at-home h2 { padding: 0; color: var(--t1); font-size: var(--title); line-height: var(--read-l); }
+.side .at-home .in-section h2 { padding-bottom: 6px; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
 @media (max-width: 720px) {
   .at-home .picks { display: flex; flex-wrap: nowrap; overflow-x: auto; }
   .at-home .picks > .pick { flex: none; }

@@ -56,8 +56,8 @@
 }
 
 .ws-col h2 {
-  font-size: 22px;
-  line-height: 28px;
+  font-size: var(--title);
+  line-height: var(--read-l);
   font-weight: 600;
   margin: 16px 0 6px;
   color: var(--t1);
@@ -65,9 +65,9 @@
 }
 
 .ws-lead {
-  font-size: 15px;
-  line-height: 22px;
-  color: var(--t2);
+  font-size: var(--read);
+  line-height: var(--ui-l);
+  color: var(--t3);
   max-width: 560px;
   text-wrap: pretty;
 }
@@ -95,8 +95,8 @@
 .ws-no {
   width: 22px;
   height: 22px;
-  border-radius: 11px;
-  font: 600 12px/22px var(--sans);
+  border-radius: var(--r2);
+  font: 600 var(--small)/var(--small-l) var(--sans);
   text-align: center;
   flex: none;
   background: var(--tint-s);
@@ -118,16 +118,16 @@
 }
 
 .ws-do h3 {
-  font-size: 15px;
-  line-height: 22px;
-  font-weight: 500;
+  font-size: var(--read);
+  line-height: var(--ui-l);
+  font-weight: 400;
   color: inherit;
 }
 
 .ws-do p {
-  font-size: 13px;
-  line-height: 19px;
-  color: var(--t2);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
+  color: var(--t3);
   text-wrap: pretty;
 }
 
@@ -162,18 +162,18 @@
 }
 
 .ws-pick strong {
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .ws-pick small {
-  font-size: 13px;
+  font-size: var(--ui);
   color: var(--t3);
 }
 
 .ws-pick a.ws-ext {
   white-space: nowrap;
   color: var(--tint-t);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .ws-pick a.ws-ext:hover {
@@ -182,10 +182,10 @@
 }
 
 .ws-pick code {
-  font: 12.5px/20px var(--mono);
+  font: var(--ui)/var(--ui-l) var(--mono);
   background: var(--code);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--r1);
   color: var(--t1);
 }
 
@@ -197,11 +197,11 @@
   gap: 7px;
   min-height: 30px;
   padding: 0 12px;
-  border-radius: 7px;
+  border-radius: var(--r1);
   background: var(--sel);
   color: var(--t1);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--ui);
+  font-weight: 400;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -234,8 +234,8 @@
   height: auto;
   padding: 2px 6px;
   color: var(--tint-t);
-  font-weight: 500;
-  border-radius: 4px;
+  font-weight: 400;
+  border-radius: var(--r1);
   flex: none;
 }
 
@@ -253,7 +253,7 @@
 
 .ws-b.quiet {
   background: none;
-  color: var(--t2);
+  color: var(--t3);
 }
 
 .ws-b.quiet:hover {
@@ -270,8 +270,8 @@
 
 /* Folder chooser dialog */
 .ws-dlg {
-  border: 1px solid var(--line2);
-  border-radius: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
   background: var(--pop);
   color: var(--t1);
   padding: 0;
@@ -290,8 +290,8 @@
 }
 
 .ws-dlg h2 {
-  font-size: 16px;
-  line-height: 22px;
+  font-size: var(--read);
+  line-height: var(--ui-l);
   font-weight: 600;
   padding: 16px 18px 2px;
 }
@@ -301,13 +301,13 @@
   align-items: center;
   gap: 6px;
   padding: 4px 12px 10px 18px;
-  color: var(--t2);
+  color: var(--t3);
 }
 
 .ws-path button {
   padding: 3px 6px;
-  border-radius: 5px;
-  color: var(--t2);
+  border-radius: var(--r1);
+  color: var(--t3);
   cursor: pointer;
 }
 
@@ -330,7 +330,7 @@
 }
 
 .ws-tag {
-  font-size: 12px;
+  font-size: var(--small);
   color: var(--t3);
   flex: none;
 }
@@ -383,22 +383,22 @@
 
 .ws-dlg li.ws-empty-row {
   padding: 14px 18px;
-  font-size: 13px;
-  color: var(--t2);
+  font-size: var(--ui);
+  color: var(--t3);
 }
 
 .ws-err {
   color: var(--delt);
   padding: 9px 18px 0;
-  font-size: 13px;
-  line-height: 19px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
 }
 
 .ws-note {
-  color: var(--t2);
+  color: var(--t3);
   padding: 9px 18px 0;
-  font-size: 13px;
-  line-height: 19px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
 }
 
 .ws-up .icon {
@@ -414,8 +414,8 @@
 }
 
 .ws-dlg footer .ws-cut {
-  color: var(--t2);
-  font-size: 13px;
+  color: var(--t3);
+  font-size: var(--ui);
 }
 
 /* Loading rows: invisible for 150 ms, then still (no shimmer) */
@@ -434,8 +434,8 @@
 .ws-sk {
   display: block;
   height: 10px;
-  border-radius: 5px;
-  background: var(--line2);
+  border-radius: var(--r1);
+  background: var(--line);
 }
 
 .ws-sk.w1 { width: 58%; }

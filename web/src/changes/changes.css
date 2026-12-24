@@ -4,9 +4,9 @@
   align-items: center;
   gap: 5px;
   padding: 4px 8px;
-  border-radius: 6px;
-  color: var(--t2);
-  font-size: 13px;
+  border-radius: var(--r1);
+  color: var(--t3);
+  font-size: var(--ui);
 }
 
 .ch-close:hover {
@@ -50,9 +50,9 @@
 
 .ch-note {
   margin: 0 0 18px;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--t2);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
+  color: var(--t3);
 }
 
 .ch-findings {
@@ -61,24 +61,24 @@
   padding: 8px 20px;
   border-top: 1px solid var(--line);
   background: var(--pop);
-  color: var(--t2);
-  font-size: 13px;
-  line-height: 19px;
+  color: var(--t3);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
 }
 
 .ch-band {
   padding: 8px 16px;
-  border-top: 1px solid var(--line2);
+  border-top: 1px solid var(--line);
   background: var(--pop);
-  color: var(--t2);
-  font-size: 13px;
-  line-height: 19px;
+  color: var(--t3);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
 }
 
 .ch-card {
   margin-bottom: 12px;
-  border: 1px solid var(--line2);
-  border-radius: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r2);
   background: var(--code);
   /* (not hidden: the head stays at the top while the lines pass) */
   overflow: clip;
@@ -98,9 +98,9 @@
   align-items: center;
   gap: 8px;
   border-bottom: 1px solid var(--line);
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--t2);
+  font-size: var(--small);
+  line-height: var(--small-l);
+  color: var(--t3);
   min-width: 0;
 }
 
@@ -110,44 +110,44 @@
   margin: 0;
   min-width: 0;
   white-space: nowrap;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--small);
+  font-weight: 400;
 }
 
 .ch-card-title:focus-visible {
   outline: 2px solid var(--tint);
   outline-offset: 2px;
-  border-radius: 3px;
+  border-radius: var(--r1);
 }
 
 /* The folder gives way before the name does. */
 .ch-path-dir { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--t3); }
 .ch-path-base { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--t1); }
-.ch-sign { flex: none; border-radius: 6px; }
+.ch-sign { flex: none; border-radius: var(--r1); }
 .ch-sign:hover { background: var(--hov); }
 .ch-sign[aria-pressed="true"] { background: var(--sel); }
 .ch-sign[aria-pressed="true"] .icon { stroke: var(--tint-t); }
 .ch-sign[aria-expanded="true"] .icon { transform: rotate(90deg); }
 /* A line is pointed at by its number. */
 .ch-says .mc-num:not(:empty) { position: relative; cursor: pointer; }
-.ch-says .mc-row:hover .mc-num:not(:empty)::before { content: "+"; position: absolute; left: 0; color: var(--tint-t); font-weight: 700; }
-.ch-say { display: flex; align-items: end; gap: 8px; padding: 8px 12px; border-block: 1px solid var(--line2); background: var(--pop); font-family: var(--sans); line-height: 16px; white-space: normal; }
+.ch-says .mc-row:hover .mc-num:not(:empty)::before { content: "+"; position: absolute; left: 0; color: var(--tint-t); font-weight: 600; }
+.ch-say { display: flex; align-items: end; gap: 8px; padding: 8px 12px; border-block: 1px solid var(--line); background: var(--pop); font-family: var(--sans); line-height: var(--small-l); white-space: normal; }
 /* Under its line: as wide as the card is, however far the lines are scrolled. */
 .ch-under { position: sticky; left: 0; width: 100cqw; }
 .ch-two > .ch-under { grid-column: 1 / -1; border-left: 0; }
 .ch-card .ch-about { background-image: linear-gradient(color-mix(in srgb, var(--tint-t) 18%, transparent), color-mix(in srgb, var(--tint-t) 18%, transparent)); box-shadow: inset 3px 0 0 var(--tint-t); }
 .ch-said .mc-num { position: relative; }
 .ch-said .mc-num::before { content: "✎"; position: absolute; left: 0; color: var(--tint-t); }
-.ch-say label { flex: 1; display: grid; gap: 4px; min-width: 0; font-size: 12px; color: var(--t2); }
+.ch-say label { flex: 1; display: grid; gap: 4px; min-width: 0; font-size: var(--small); color: var(--t3); }
 .ch-say label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ch-say input { min-width: 0; min-height: 28px; padding: 4px 8px; font: inherit; font-size: 13px; color: var(--t1); background: var(--pop); border: 1px solid var(--line2); border-radius: 6px; }
+.ch-say input { min-width: 0; min-height: 28px; padding: 4px 8px; font: inherit; font-size: var(--ui); color: var(--t1); background: var(--pop); border: 1px solid var(--line); border-radius: var(--r1); }
 /* An empty ring before, a filled one with its tick after. */
 .ch-look[aria-pressed="true"] { background: none; }
 .ch-look[aria-pressed="true"] .icon { border-radius: 50%; background: var(--tint-t); stroke: var(--pop); stroke-width: 2.5; }
 /* What is drawn out of the flow (the words only read out) stays inside what scrolls, so the page never scrolls for it. */
 .ch-split, .ch-split > .scroll, .ch-card, .ch-files { position: relative; }
 .ch-part + .ch-part { margin-top: 8px; }
-.ch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-bottom: 8px; font-size: 13px; color: var(--t2); }
+.ch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-bottom: 8px; font-size: var(--ui); color: var(--t3); }
 .ch-bar > span { margin-right: auto; font-variant-numeric: tabular-nums; }
 .ch-file-btn[aria-current] { background: var(--sel); }
 /* The words that changed in a changed line. */
@@ -161,7 +161,7 @@
 .ch-wrap .ch-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ch-two > :nth-child(even) { border-left: 1px solid var(--line); }
 .ch-two > .ch-across { grid-column: 1 / -1; border-left: 0; }
-.ch-part .ch-card-why, .ch-part .ch-card-cut { margin: 0; padding: 4px 12px; border: 0; font-family: var(--sans); font-size: 12.5px; line-height: 18px; white-space: normal; }
+.ch-part .ch-card-why, .ch-part .ch-card-cut { margin: 0; padding: 4px 12px; border: 0; font-family: var(--sans); font-size: var(--small); line-height: var(--ui-l); white-space: normal; }
 /* One inner edge in every card, and the code begins at one place. */
 .ch-card .mc-num { min-width: 40px; margin-right: 12px; }
 
@@ -169,8 +169,8 @@
   margin: 0;
   padding: 4px 12px;
   border-bottom: 1px solid var(--line);
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: var(--small);
+  line-height: var(--ui-l);
   color: var(--t3);
 }
 
@@ -178,8 +178,8 @@
   margin: 0;
   padding: 6px 12px;
   border-top: 1px solid var(--line);
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: var(--small);
+  line-height: var(--ui-l);
   color: var(--t3);
 }
 
@@ -191,14 +191,14 @@
 .ch-card-empty {
   margin: 0;
   padding: 10px 12px;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
   color: var(--t3);
 }
 
 .ch-card-stop {
-  color: var(--t2);
-  font-weight: 500;
+  color: var(--t3);
+  font-weight: 400;
 }
 
 .ch-counts {
@@ -223,8 +223,8 @@
   overflow-x: auto;
   min-width: 0;
   font-family: var(--mono);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--ui);
+  line-height: var(--ui-l);
   tab-size: 4;
 }
 
@@ -249,9 +249,9 @@
 .ch-files-head {
   margin: 0;
   padding: 4px 14px 10px;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--t2);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
+  color: var(--t3);
 }
 
 .ch-files-list {
@@ -268,8 +268,8 @@
   align-items: center;
   gap: 7px;
   text-align: left;
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: var(--small);
+  line-height: var(--ui-l);
   color: var(--t1);
 }
 
@@ -291,13 +291,13 @@
 }
 
 .ch-dir {
-  color: var(--t2);
+  color: var(--t3);
 }
 
 .ch-folder {
   padding: 8px 14px 2px;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--small);
+  line-height: var(--small-l);
   color: var(--t3);
   overflow-wrap: anywhere;
 }
@@ -310,7 +310,7 @@
 .ch-file-dir {
   margin-left: 5px;
   color: var(--t3);
-  font-size: 12px;
+  font-size: var(--small);
 }
 
 .ch-more {
@@ -321,7 +321,7 @@
 
 .ch-err-detail {
   margin: 6px 0 0;
-  font-size: 13px;
+  font-size: var(--ui);
   color: var(--t3);
 }
 

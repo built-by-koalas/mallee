@@ -650,7 +650,7 @@ class Host {
   }
 
   private turns(thread: string): Turn[] {
-    const first = this.kind === "worked" && thread === "watering" ? worked() : this.kind === "talk" && thread === "till" ? talk() : this.kind === "long" || this.kind === "asksLate" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
+    const first = this.kind === "worked" && thread === "watering" ? worked() : this.kind === "talk" && thread === "shed" ? [turn(1, "asked", "hello again"), turn(2, "said", "Done: hello again")] : this.kind === "talk" && thread === "till" ? talk() : this.kind === "long" || this.kind === "asksLate" ? long() : thread === "till" ? TILL : thread === "seeds" ? SEEDS : thread === "shed" || thread.startsWith("new") ? [] : words(thread);
     return [...first, ...(this.said.get(thread) ?? [])];
   }
 

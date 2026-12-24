@@ -11,6 +11,8 @@ import { At, Slash } from "./Slash.tsx";
 import { Chosen, Panel, type Switcher } from "./switch/Panel.tsx";
 import { useSwitcher, type Around } from "./switch/switcher.ts";
 import { StopBar } from "./stop/Stop.tsx";
+import { mac } from "./talk/Mode.tsx";
+import { Tip } from "./ui/Tip.tsx";
 import { useStands } from "./switch/stands.ts";
 import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
@@ -169,9 +171,8 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     : going ? "Kept here until it has switched."
     : box.forks ? "Kept here until the helper has started."
     : state?.asks ? "Kept here until you’ve answered."
-    : holds !== undefined ? holds
-    : works ? "Enter sends now, Option or Alt+Enter when it is done"
-    : "Enter sends, Shift+Enter starts a new line";
+    // (the keys stand in the buttons' tooltips)
+    : holds;
   const mode = state && modeOf(state.agent, state.mode);
   const moding = useModes(open, ask, up);
   const next = box.queue[0];
@@ -180,6 +181,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   return (
     <div
       class="dock"
+      data-asks={state?.asks ? "" : undefined}
       ref={dock}
       onFocusIn={(e) => { had.current = e.target instanceof Element ? e.target : undefined; }}
       onFocusOut={({ relatedTarget }) => {
@@ -218,7 +220,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
         {moding?.shown && other === undefined && <ModeMenu {...moding} />}
         {box.text.startsWith("/") && state && !moding?.shown && <Slash thread={thread} agent={other ?? state.agent} typed={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
         {box.text.includes("@") && state && !moding?.shown && <At thread={thread} box={box.text} ask={ask} onPick={(text) => { desk.type(thread, text); dock.current?.querySelector("textarea")?.focus(); }} />}
-        <span class="line-sign" aria-hidden="true"><Icon of="person" /></span>
+        <span class="line-sign" aria-hidden="true"><Icon of="right" /></span>
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
           {adds === true && <Attach off={!up || !mayWrite(open)} onAdd={take} />}
@@ -229,12 +231,12 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
           {moding && other === undefined && <ModeButton {...moding} />}
           {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free}>{mode.name}<span class="hidden">{mode.free}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
-          {works && typed && other === undefined && <button class="b" disabled={!up || !state.target || two !== undefined} onClick={wait}>Send when done</button>}
-          {works && typed && other === undefined && <button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button>}
+          {works && typed && other === undefined && <Tip words="Send when done" keys={mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined} onClick={wait}>Send when done</button></Tip>}
+          {works && typed && other === undefined && <Tip words="Send now" keys="↵"><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
-            <Fresh key="stop" since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} aria-label={`Stop ${name}`} title={`Stop ${name}`} onPress={() => void desk.stop(open)}><i /></Fresh>
+            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
           ) : (
-            <Fresh key="send" since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} aria-label="Send" title="Send" onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh>
+            <Tip key="send" words="Send" keys="↵"><Fresh since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh></Tip>
           )}
         </div>
       </div>

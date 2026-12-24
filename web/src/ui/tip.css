@@ -6,12 +6,12 @@ ui-tooltip-content {
   pointer-events: none;
   margin: 0;
   padding: 4px 8px;
-  border: 1px solid var(--line2);
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--r1);
   background: var(--pop);
   color: var(--t1);
   box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
-  font: 12px/18px var(--sans);
+  font: var(--small)/var(--small-l) var(--sans);
   white-space: nowrap;
 }
 ui-tooltip-content kbd { margin-left: 8px; color: var(--t3); font: inherit; }

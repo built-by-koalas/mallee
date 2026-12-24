@@ -61,13 +61,24 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   const foot = useMemo(() => feet(entries ?? [], state?.busy === true), [entries, state?.busy]);
   const footOf = (b: Block) => foot.get(b.turns.find((t) => foot.has(t.n))?.n ?? -1);
   // (a reply's foot stands in one line with its Copy; only a turn that ends in no reply has a line of its own)
-  const lone = (b: Block) => { const said = footOf(b); return said !== undefined && !(b.kind === "prose" && whole.has(b.id)) && <p class="turn-foot">{said}</p>; };
+  // (Canvas says it at the end of the part's heading, where it takes no room)
+  const heads = useMemo(() => {
+    const out = new Map<string, string>();
+    let head: string | undefined;
+    for (const b of all) {
+      if (b.kind === "person") head = b.id;
+      const said = footOf(b);
+      if (head !== undefined && said !== undefined) out.set(head, said);
+    }
+    return out;
+  }, [all, foot]);
+  const lone = (b: Block) => { const said = rules ? undefined : footOf(b); return said !== undefined && !(b.kind === "prose" && whole.has(b.id)) && <p class="turn-foot">{said}</p>; };
   const folder = state?.cwd ?? "";
   const hidden = rules ? folded(all, shut) : undefined;
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
     <Helpers.Provider value={state?.helpers ?? []}>
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => hidden?.has(b.id) ? null : <Fragment key={b.id}><BlockView block={b} {...(b.kind === "person" && { shut: shut.has(b.id), onFold: fold })} reply={whole.get(b.id)} stats={footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => hidden?.has(b.id) ? null : <Fragment key={b.id}><BlockView block={b} {...(b.kind === "person" && { shut: shut.has(b.id), onFold: fold })} reply={whole.get(b.id)} stats={rules ? heads.get(b.id) : footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
@@ -415,7 +426,7 @@ const BlockView = memo(
     if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} stats={stats} />}<Plan turn={t} agent={agent} /></>;
     switch (block.kind) {
       case "person":
-        return <Person text={t.text} files={t.added} {...(onFold && { shut, fold: () => onFold(block.id) })} />;
+        return <Person text={t.text} files={t.added} stats={stats} {...(onFold && { shut, fold: () => onFold(block.id) })} />;
       case "prose":
         return <Markdown text={t.text} reply={reply} stats={stats} />;
       case "edit":
@@ -487,7 +498,7 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
   );
 }
 
-function Person({ text, files, note, bad = false, shut = false, fold }: { shut?: boolean | undefined; fold?: () => void; text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
+function Person({ text, files, note, bad = false, stats, shut = false, fold }: { /** Canvas: what its part took */ stats?: string | undefined; shut?: boolean | undefined; fold?: () => void; text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
   // (Canvas shows the beginning of a long one only)
   const folds = long(text);
   const [whole, setWhole] = useState(false);
@@ -500,6 +511,7 @@ function Person({ text, files, note, bad = false, shut = false, fold }: { shut?:
       <span class="hidden">You:</span>
       <Added files={files} label="Sent with it" />
       {text !== "" && <Markdown text={text} />}
+      {stats !== undefined && <span class="turn-foot">{stats}</span>}
       {folds && <button type="button" class="more unfold" aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? "less" : "more"}</button>}
       {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}
     </div>
@@ -513,7 +525,7 @@ function Fold({ says, children, kind, open: first = false, mark = "" }: { /** be
       <button aria-expanded={open} onClick={() => setOpen(!open)}>
         <span class="says" title={says.parts.map((p) => p.text).join("")}>{says.parts.map((p, i) => (p.name ? <b key={i}>{p.text}</b> : p.text))}</span>
         {says.failed > 0 && <span class="failed">· {mark}{says.failed} failed</span>}
-        <span class="arrow" aria-hidden="true">{open ? "⌄" : "›"}</span>
+        <span class="arrow fold-sign" aria-hidden="true"><Icon of="right" /></span>
       </button>
       {open && <div class="inside">{children}</div>}
     </div>

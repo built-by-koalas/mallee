@@ -15,17 +15,17 @@
 
 .me-title {
   margin: 0;
-  font-size: 15px;
-  line-height: 22px;
+  font-size: var(--read);
+  line-height: var(--ui-l);
   font-weight: 600;
   color: var(--t1);
 }
 
 .me-body {
   margin-top: 6px;
-  font-size: 14px;
-  line-height: 21px;
-  color: var(--t2);
+  font-size: var(--ui);
+  line-height: var(--ui-l);
+  color: var(--t3);
 }
 
 @keyframes me-show {
@@ -51,7 +51,7 @@
 
 .me-row {
   height: 28px;
-  border-radius: 6px;
+  border-radius: var(--r1);
   background: var(--hov);
 }
 

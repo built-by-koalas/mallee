@@ -257,14 +257,16 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
   const follows = useFollowsEnd(rawOutput);
   const shownLines = shownRuns.length;
   const totalLines = Math.max(props.turn.lines, allOutput.length);
-  const displayedCmd = showCommand ? cmdLines : cmdLines.slice(0, 1);
+  // (a command of one line is said by the head already)
+  const displayedCmd = cmdLines.length < 2 ? [] : showCommand ? cmdLines : cmdLines.slice(0, 1);
+  const bodied = cmdLines.length > 1 || shownRuns.length > 0 || firstLine === "";
   const tests = props.running ? undefined : results(props.command, bare.join("\n"), totalLines <= allOutput.length);
 
   return (
     <div class="mc-card" role="group" aria-label={`Command ${title}`}>
       <header class="mc-head">
         <TermIcon />
-        <span class="mc-title" title={title}>{title}</span>
+        <span class="mc-title mc-cmd" title={title}>{title}</span>
         {status !== undefined && <State of={status} />}
         {shownRuns.length > 0 && <Copy text={plain(shownRuns)} says="Copy" look="mc-copy" named="Copy the output" sign />}
       </header>
@@ -274,7 +276,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
           {tests.names.length > 0 && <ul>{tests.names.slice(0, 10).map((n) => <li key={n}>{n}</li>)}</ul>}
         </div>
       )}
-      <div
+      {bodied && <div
         class="mc-body mc-term-body"
         ref={(node) => { follows.ref.current = node; scrollRef(node); }}
         onScroll={follows.onScroll}
@@ -295,7 +297,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
               ))}
             </div>
           ) : (
-            shownOutput.length === 0 && (
+            shownOutput.length === 0 && firstLine === "" && (
               <div class="mc-term-line mc-muted">Command text unavailable</div>
             )
           )}
@@ -333,7 +335,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
             </div>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

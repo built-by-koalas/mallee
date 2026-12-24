@@ -1,7 +1,7 @@
 /* A plan line by line: /tmp/mac-design/web-full, "day-plan" and "day-plannote". */
-.q-plan { margin-bottom: 12px; padding: 6px 0; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); }
-.pl { padding: 3px 18px 3px 42px; font-size: 15px; line-height: 23px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.pl-head { font-size: 17px; font-weight: 600; }
+.q-plan { margin-bottom: 12px; padding: 6px 0; border: 1px solid var(--line); border-radius: var(--r2); background: var(--code); }
+.pl { padding: 3px 18px 3px 42px; font-size: var(--read); line-height: var(--read-l); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pl-head { font-size: var(--read); font-weight: 600; }
 .pl-mark { display: inline-block; min-width: 26px; margin-left: -26px; color: var(--t3); font-weight: 400; white-space: pre; }
 .pl-takes { cursor: pointer; }
 .pl-takes:hover { background: var(--hov); }
@@ -9,15 +9,15 @@
 .pl-on, .pl-on:hover { background: var(--tint-s); box-shadow: inset 2px 0 var(--tint); }
 /* Words were begun on it, and put aside. */
 .pl-half { box-shadow: inset 2px 0 var(--wait); }
-.pl-note { margin: 6px 18px 10px 42px; }
-.pl-made { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--bg); color: var(--t2); font-size: 13px; line-height: 20px; }
+.pl-note { margin: 8px 16px 12px 42px; }
+.pl-made { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 14px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--bg); color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
 .pl-made .cut { flex: 1; }
-.pl-write > p { margin: 0 0 6px 2px; color: var(--t3); font-size: 13px; overflow-wrap: anywhere; }
-.pl-write .box { padding: 8px 8px 8px 12px; border-radius: 8px; border-color: var(--tint); }
-.pl-write .box textarea { font-size: 14px; line-height: 21px; }
+.pl-write > p { margin: 0 0 6px 2px; color: var(--t3); font-size: var(--ui); overflow-wrap: anywhere; }
+.pl-write .box { padding: 8px 8px 8px 12px; border-radius: var(--r2); border-color: var(--tint); }
+.pl-write .box textarea { font-size: var(--ui); line-height: var(--ui-l); }
 .pl-write kbd { margin-left: 8px; font: inherit; opacity: .7; }
 .pl-cancel { display: none; }
-.pl-gone { margin-bottom: 12px; color: var(--t2); font-size: 13px; }
+.pl-gone { margin-bottom: 12px; color: var(--t3); font-size: var(--ui); }
 .pl-gone > p { overflow-wrap: anywhere; }
 .pl-gone .pl-note { margin: 6px 0 0; }
 .q-narrow { display: none; }
@@ -28,9 +28,18 @@
   .pl-note { margin: 8px 10px 12px; }
   .pl-made { min-height: 44px; }
   .pl-made .link { min-height: 44px; }
-  .pl-write .box textarea { font-size: 16px; line-height: 23px; }
+  .pl-write .box textarea { font-size: var(--read); line-height: var(--read-l); }
   .pl-cancel { display: inline-flex; }
   .pl-write kbd { display: none; }
   .q-wide { display: none; }
   .q-narrow { display: inline; }
 }
+/* Canvas: the plan stands in the document, no box around it. A line that takes a comment is lit 12 past the words at
+   both sides, as an answer is. */
+:root[data-canvas] .q-plan { margin-inline: -12px; padding: 0; border: 0; background: none; }
+:root[data-canvas] .pl { padding: 0 12px; font-size: var(--read); line-height: var(--read-l); border-radius: var(--r1); }
+:root[data-canvas] .pl:has(.pl-mark) { padding-left: 36px; }
+:root[data-canvas] .pl-mark { min-width: 24px; margin-left: -24px; }
+:root[data-canvas] .pl-note { margin: 8px 12px 12px; }
+:root[data-canvas] .pl-blank { height: 16px; }
+.pl code { font-size: var(--ui); }
