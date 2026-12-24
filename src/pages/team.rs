@@ -719,7 +719,8 @@ impl Team {
 
 impl Page for Team {
     fn draw(&mut self, _app: &App, frame: &mut Frame, area: Rect) {
-        let (x, w) = (area.x + 2, area.width.saturating_sub(5));
+        // (the area has the signs' margin already; words end three from the pane's right edge)
+        let (x, w) = (area.x, area.width.saturating_sub(1));
         put(frame, x, area.y, w, self.head());
         let height = area.height.saturating_sub(2) as usize;
         if let Some(form) = &self.form {
@@ -728,10 +729,10 @@ impl Page for Team {
             let tall = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
             let top = area.y + area.height - tall;
             let ground = Block::bordered().border_type(BorderType::Rounded).border_style(grey()).style(HOME_TEXT.bg(SOLID_BACKGROUND));
-            frame.render_widget(ground, Rect::new(x, top, w + 1, tall).intersection(frame.area()));
+            frame.render_widget(ground, Rect::new(x, top, w, tall).intersection(frame.area()));
             put(frame, (x + w).saturating_sub(5), top, 5, Line::styled(" Esc ", HOME_META));
             for (i, line) in lines.into_iter().take(tall.saturating_sub(2) as usize).enumerate() {
-                put(frame, x + 2, top + 1 + i as u16, w.saturating_sub(3), line);
+                put(frame, x + 2, top + 1 + i as u16, w.saturating_sub(4), line);
             }
             self.low = false;
             return;
@@ -751,7 +752,7 @@ impl Page for Team {
         for (i, line) in lines.into_iter().take(height).enumerate() {
             // (the composer's rule goes from edge to edge)
             let rule = line.spans.first().is_some_and(|s| s.content.starts_with('─'));
-            let (x, w) = if rule { (area.x, area.width) } else { (x, w) };
+            let (x, w) = if rule { (area.x.saturating_sub(2), area.width + 4) } else { (x, w) };
             let line = if rule { Line::styled("─".repeat(w as usize), line.style) } else { line };
             put(frame, x, area.y + 2 + i as u16, w, line);
         }
