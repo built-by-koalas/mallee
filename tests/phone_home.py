@@ -12,7 +12,8 @@ import time
 import tui_terminal
 
 binary = tui_terminal.BIN
-AGENT = r'''#!/usr/bin/env python3
+PICKER = Path(__file__).with_name('claude_picker.py').read_text()
+AGENT = '#!/usr/bin/env python3\n' + PICKER + r'''
 import json, os, re, select, subprocess, sys, termios, time, tty
 from pathlib import Path
 home, pane, cwd = Path.home(), os.environ["TMUX_PANE"], os.getcwd()
@@ -116,6 +117,7 @@ todo = []
 REFUSED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
 while words := todo.pop() if todo else sys.stdin.readline():
     words = words.strip()
+    if words == "/model": words = pick_model()
     if not words: continue
     with (home / (cid + ".input")).open("a") as log: print(words, file=log)
     write("user", [dict(type="text", text=words)])

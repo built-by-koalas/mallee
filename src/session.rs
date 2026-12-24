@@ -1803,31 +1803,66 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &st
                 if n > 0 { mark_switched(t, model, "", alone); }
                 if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) }
             })?;
-        // (a switch off the record was chosen for good: nobody need be looking as it is carried out)
-        if by.is_some() && t.agent == "claude" && line.starts_with("/model ") { agrees_to_switch(&t.pane); }
+        if t.agent == "claude" && line == "/model" {
+            pick_claude(t, model, by.is_some())?;
+        }
     }
     thread::sleep(Duration::from_millis(300));
     mark_switched(t, model, effort, alone);
     Ok(())
 }
 
-/// claude may ask back right after `/model`. That one question gets its yes, by its number; every other gets no key.
-fn agrees_to_switch(pane: &str) {
-    for _ in 0..20 {
-        thread::sleep(Duration::from_millis(100));
-        if asks::on_screen("claude", &mux::capture(pane)).is_some_and(|a| asks_to_switch(&a)) {
-            // (a stop holds this key as it does every other that nobody pressed just now)
-            if crate::halt::may(pane, crate::halt::Who::Itself).is_err() { return; }
-            if let Err(e) = mux::keys(pane, &["1"]) { log(format!("switch: {e}")); }
-            // (gone from the screen, or whoever looks next takes it for one that asks)
-            thread::sleep(Duration::from_millis(500));
-            return;
-        }
+/// Read the visible rows, including Default, so aliases never select the recommended row by accident.
+fn claude_picker(screen: &str, model: &str) -> Option<(usize, usize)> {
+    let (_, menu) = screen.rsplit_once("Select model")?;
+    if !menu.trim_end().ends_with("esc to cancel") || !menu.contains("· s to use this session only ·") { return None; }
+    let (mut cursor, mut target) = (None, None);
+    for line in menu.lines() {
+        let mut words = line.split_whitespace();
+        let Some(first) = words.next() else { continue };
+        let selected = first == "❯";
+        let number = if selected { words.next()? } else { first };
+        let Some(row) = number.strip_suffix('.').and_then(|n| n.parse::<usize>().ok()) else { continue };
+        if selected && cursor.replace(row).is_some() { return None; }
+        if words.next()?.eq_ignore_ascii_case(model) && target.replace(row).is_some() { return None; }
     }
+    Some((cursor?, target?))
 }
 
-fn asks_to_switch(a: &crate::types::Asks) -> bool {
-    a.numbered && a.text == "Switch model?" && matches!(a.options.as_slice(), [yes, no] if yes.starts_with("Yes, switch to ") && no == "No, go back")
+fn pick_claude(t: &Target, model: &str, confirm: bool) -> Result<(), NotSwitched> {
+    let press = |key| t.check_input().and_then(|_| mux::keys(&t.pane, &[key])).map_err(NotSwitched::Maybe);
+    let mut previous = None;
+    let mut picked = false;
+    let mut agreed = false;
+    for _ in 0..40 {
+        thread::sleep(Duration::from_millis(100));
+        let screen = mux::capture(&t.pane);
+        if !picked {
+            let Some((at, to)) = claude_picker(&screen, model) else { continue };
+            if previous == Some(at) { continue; }
+            previous = Some(at);
+            match at.cmp(&to) {
+                std::cmp::Ordering::Less => press("Down")?,
+                std::cmp::Ordering::Greater => press("Up")?,
+                std::cmp::Ordering::Equal => { press("s")?; picked = true; }
+            }
+        } else if let Some(a) = asks::on_screen("claude", &screen) {
+            if !confirm || agreed || !asks_to_switch(&a, model) { break; }
+            press("1")?;
+            agreed = true;
+        } else if let Some((_, last)) = screen.rsplit_once("❯ /model") {
+            let reply = last.trim_start().trim_start_matches('⎿').trim_start();
+            if reply.strip_prefix("Set model to ").and_then(|s| s.split_whitespace().next()).is_some_and(|name| name.eq_ignore_ascii_case(model))
+                && reply.lines().next().is_some_and(|line| line.contains("for this session only")) { return Ok(()); }
+        }
+    }
+    if picked { Err(NotSwitched::Maybe("Check Claude’s terminal. The session-only model switch was not confirmed.".into())) }
+    else { Err(NotSwitched::Failed(format!("Could not select {model} for this session only. Check Claude’s model picker."))) }
+}
+
+fn asks_to_switch(a: &crate::types::Asks, model: &str) -> bool {
+    a.numbered && a.text == "Switch model?" && matches!(a.options.as_slice(), [yes, no] if no == "No, go back"
+        && yes.strip_prefix("Yes, switch to ").and_then(|s| s.split_whitespace().next()).is_some_and(|name| name.eq_ignore_ascii_case(model)))
 }
 
 /// Shift+tab until the agent says that it is in `to`, once round at most: gives what it said last, and whether a key went.
@@ -5180,6 +5215,21 @@ fn still_unsent(said: String, refused: Option<&(String, Instant)>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_picker_requires_the_session_key_and_a_unique_model() {
+        use super::claude_picker;
+        let screen = "Select model
+  1. Default (recommended) Sonnet
+❯ 2. Opus 5.6 ✔
+  4. Sonnet 5.6
+↑/↓ to navigate · s to use this session only · enter to save · esc to cancel";
+        assert_eq!(claude_picker(screen, "sonnet"), Some((2, 4)));
+        assert_eq!(claude_picker(screen, "haiku"), None);
+        assert_eq!(claude_picker(&screen.replace("s to use", "x to use"), "sonnet"), None);
+        assert_eq!(claude_picker(&screen.replace("Default", "Sonnet"), "sonnet"), None);
+        assert_eq!(claude_picker(&format!("{screen}\nAllow this command?"), "sonnet"), None);
+    }
+
     #[test]
     fn a_switch_done_still_says_that_the_enter_before_it_sent_nothing() {
         let said = |why: &str| super::still_unsent("claude is on haiku".into(), Some(&(why.into(), std::time::Instant::now())));

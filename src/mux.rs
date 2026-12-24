@@ -3517,33 +3517,29 @@ esac
     fn sub_model_says_yes_to_claudes_own_question() {
         apart("sub_model_says_yes_to_claudes_own_question", || {
             let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
-            std::fs::write(dir.join("claude.py"), r#"
+            std::fs::write(dir.join("claude.py"), concat!(include_str!("../tests/claude_picker.py"), r#"
 import os, sys, tty
 tty.setraw(0)
-box, asks, works, stuck = b"", False, False, False
+box, works, stuck = b"", False, False
 def draw():
     rule = "─" * 40
-    if asks: return os.write(1, ("\x1b[2J\x1b[H%s\r\n Switch model?\r\n\r\n Your next response will be slower.\r\n\r\n ❯ 1. Yes, switch to Haiku 5.5\r\n   2. No, go back\r\n\r\n Enter to confirm · Esc to cancel" % rule).encode())
     os.write(1, ("\x1b[2J\x1b[H⏺ Done.\r\n%s\r\n❯ %s\r\n%s\r\n  ⏸ manual mode on" % (rule, box.decode(errors="ignore"), rule)).encode())
     if works: os.write(1, "\x1b[H✻ Working… (12s · esc to interrupt)".encode())
 draw()
 while True:
     got = os.read(0, 4096)
     if not got: break
-    if asks:
-        with open("lines", "ab") as f: f.write(b"key " + got + b"\n")
-        asks, got = False, b""
     if works and got == b"\x03":
         works, got = stuck, b""
         with open("lines", "ab") as f: f.write(b"esc\n")
     box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
     while b"\r" in box:
         line, box = box.split(b"\r", 1)
-        asks = line.startswith(b"/model")
+        if line == b"/model": line = pick_model(confirm=True).encode()
         works, stuck = line in (b"work", b"stuck"), line == b"stuck"
         with open("lines", "ab") as f: f.write(line + b"\n")
     draw()
-"#).unwrap();
+"#)).unwrap();
             let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", "own", "cd \"$MALLEE_NO\"; exec python3 claude.py"]).unwrap().trim().to_string();
             for (k, v) in [("agent", "claude"), ("state", "done"), ("started", "1"), ("session", "t1")] { tag(&pane, k, v); }
             for _ in 0..250 {
@@ -3598,7 +3594,7 @@ while True:
             assert_eq!(stood, "after this turn, and was told to go on");
             assert!(drafted.starts_with("not changed: ") && kept, "{drafted}");
             assert_eq!(waits, "after this turn");
-            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "key 1", "work", "esc", "/model sonnet", "key 1", "Your turn was cut off to switch your model. Go on with what you were doing.", "stuck", "esc", "Your turn was cut off to switch your model. Go on with what you were doing.", "work"]);
+            assert_eq!(lines.lines().collect::<Vec<_>>(), ["/model haiku", "work", "esc", "/model sonnet", "Your turn was cut off to switch your model. Go on with what you were doing.", "stuck", "esc", "Your turn was cut off to switch your model. Go on with what you were doing.", "work"]);
         });
     }
 
@@ -3649,7 +3645,7 @@ while True:
         apart("words_sent_as_a_switch_is_typed_come_after_it", || {
             let dir = std::path::PathBuf::from(std::env::var("MALLEE_NO").unwrap());
             // claude's box: what is typed stands in it till Enter, and each line is written down
-            std::fs::write(dir.join("claude.py"), r#"
+            std::fs::write(dir.join("claude.py"), concat!(include_str!("../tests/claude_picker.py"), r#"
 import os, sys, tty
 tty.setraw(0)
 box, asks = b"", False
@@ -3665,10 +3661,11 @@ while True:
     box += got.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
     while b"\r" in box:
         line, box = box.split(b"\r", 1)
+        if line == b"/model": line = pick_model().encode()
         asks = b"shop-asks" in line
         with open("lines", "ab") as f: f.write(line + b"\n")
     draw()
-"#).unwrap();
+"#)).unwrap();
             let pane = tmux::run(&["new-session", "-d", "-x", "100", "-y", "20", "-P", "-F", "#{pane_id}", "-s", "own", "cd \"$MALLEE_NO\"; exec python3 claude.py"]).unwrap().trim().to_string();
             // (its effort stands there from its start)
             for (k, v) in [("agent", "claude"), ("state", "done"), ("started", "1"), ("session", "t1"), ("effort", "high")] { tag(&pane, k, v); }
@@ -4212,7 +4209,7 @@ while True:
             assert!(matches!(&busy, Msg::NotSwitched(_, _, _, NotSwitched::Busy(e)) if e.contains("at work")));
             assert!(matches!(&half, Msg::NotSwitched(_, _, _, NotSwitched::Draft(_))));
             assert_eq!((typed("works"), typed("half")), (String::new(), String::new()));
-            assert!(typed("rests").contains("/model opus"), "{}", typed("rests"));
+            assert!(typed("rests").contains("/model") && !typed("rests").contains("opus"), "{}", typed("rests"));
             assert!(typed("own").contains("/effort high") && !typed("own").contains("/model"), "{} {}", typed("own"), s.note);
         });
     }

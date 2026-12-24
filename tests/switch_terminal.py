@@ -10,7 +10,7 @@ from typing import Callable
 
 from playwright.sync_api import Browser
 
-from phone_home import mux
+from phone_home import PICKER, mux
 import tui_terminal
 from tui_terminal import Terminal, ends_cleanly
 import web_beside
@@ -36,6 +36,7 @@ def changed(text: str, *pairs: tuple[str, str]) -> str:
 # The stand-in, that besides: takes a mode by its flags and by shift+tab and shows it where the real one does; takes a typed /model
 # (kept in "typed", no message); says in "launched" how it was begun; and ends at once with "fails", when it takes up a conversation.
 SWITCHED = changed(web_long.PLAIN,
+    ("#!/usr/bin/env python3\n", "#!/usr/bin/env python3\n" + PICKER),
     # ("named": each reply names the model that made it, as every real agent's transcript does)
     ('        was["info"]["time"].update(', '''        if role != "user" and (home / "named").exists(): was["messages"][-1].update(model=dict(providerID="shop", id="zero"), tokens={})
         was["info"]["time"].update('''),
@@ -79,7 +80,8 @@ def drawn():'''),
     ('        elif part.startswith("\\033"): pass\n', '''        elif part == "\\033[Z": mode = modes[(modes.index(mode) + 1) % len(modes)]
         elif part.startswith("\\033"): pass
 '''),
-    ('            if words:\n', '''            if words.startswith(("/model", "/effort", "/thinking")): write(home / "typed", json.dumps([pane, words]) + "\\n")
+    ('            if words:\n', '''            if agent == "claude" and words == "/model": words = pick_model()
+            if words.startswith(("/model", "/effort", "/thinking")): write(home / "typed", json.dumps([pane, words]) + "\\n")
             elif words:
 '''))
 

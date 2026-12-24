@@ -696,7 +696,8 @@ pub fn typed_switch(agent: &str, model: &str, effort: &str) -> Option<Vec<String
         "claude" | "pi" => {
             let mut l = vec![];
             if !model.is_empty() {
-                l.push(format!("/model {model}"));
+                // Claude saves a named /model as the user default. Its picker has a session-only key.
+                l.push(if agent == "claude" { "/model".into() } else { format!("/model {model}") });
             }
             if !effort.is_empty() {
                 l.push(format!("{} {effort}", if agent == "pi" { "/thinking" } else { "/effort" }));
@@ -971,8 +972,8 @@ mod tests {
         let resume = vec!["claude".to_string(), "--resume".into(), "x".into()];
         assert_eq!(argv("claude", "opus", "", &resume), ["claude", "--resume", "x", "--model", "opus"]);
         assert!(typed_switch("agy", "m", "").is_none());
-        for (agent, both, alone) in [("claude", "/model m, /effort high", "/effort high"), ("pi", "/model m, /thinking high", "/thinking high"), ("codex", "/model m --reasoning=high", "/model --reasoning=high")] {
-            assert_eq!([("m", "high"), ("", "high"), ("m", "")].map(|(m, e)| typed_switch(agent, m, e).unwrap().join(", ")), [both, alone, "/model m"], "{agent}");
+        for (agent, both, alone) in [("claude", "/model, /effort high", "/effort high"), ("pi", "/model m, /thinking high", "/thinking high"), ("codex", "/model m --reasoning=high", "/model --reasoning=high")] {
+            assert_eq!([("m", "high"), ("", "high"), ("m", "")].map(|(m, e)| typed_switch(agent, m, e).unwrap().join(", ")), [both, alone, if agent == "claude" { "/model" } else { "/model m" }], "{agent}");
         }
         assert_eq!(model_line("gemini-4-neon-low\tGemini 4 Neon (Low)").unwrap().label, "Gemini 4 Neon (Low)");
         assert_eq!(model_line("openai/gpt-6-luna").unwrap().label, "gpt-6-luna");
