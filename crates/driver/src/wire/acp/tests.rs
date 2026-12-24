@@ -128,10 +128,12 @@ fn opencode_modes_against_acp_stand() {
     assert!(policies.contains(&json!({"action": "experimental.tool.auto", "resource": "edit:*", "effect": "deny"})));
     until(|| w.pending(&ask_dir).is_some());
     let r = w.pending(&ask_dir).unwrap();
-    assert_eq!(r.asks.text, "Allow it? Ran echo stand-1");
+    assert!(r.asks.text.starts_with("Allow it? Ran echo stand-1"), "{}", r.asks.text);
+    assert_eq!(r.asks.options, ["Allow once", "Reject"]);
     assert_eq!(w.state(&ask_dir), Some(State::Waiting));
-    assert_eq!(w.answer(&ask_dir, &r.id, &r.asks, "Reject once").unwrap(), "Reject once");
+    assert_eq!(w.answer(&ask_dir, &r.id, &r.asks, "Reject").unwrap(), "Reject");
     until(|| w.state(&ask_dir) == Some(State::Resting));
+    assert!(w.events(&ask_dir, 0).0.iter().any(|e| matches!(e, Event::Usage { used: 12, size: 128000, .. })));
     let sid = w.session(&ask_dir).unwrap();
     let term = w.terminal(&ask_dir, "opencode", &sid).unwrap().join(" ");
     assert!(term.contains(r#""resource":"shell:*""#) && term.contains("--standalone"), "{term}");
