@@ -414,3 +414,42 @@ fn half_answers_go_also_when_the_request_is_seen_closed_before_its_turn_ends() {
     assert!(Codex.pending(&s.dir).is_none() && Codex.state(&s.dir) == Some(State::Working));
     assert!(!s.dir.join(format!("answers-{}.json", first.id)).exists());
 }
+
+#[test]
+fn a_command_approval_carries_its_command_to_be_drawn_and_nothing_else_does() {
+    let command = |task: &str| {
+        let (_run, s) = run(task, task, &[]);
+        Codex.start(&s).unwrap();
+        let r = asked(&s.dir);
+        (r.command, r.asks.text)
+    };
+    let (run, text) = command("run");
+    let run = run.expect("the command approval's");
+    assert!(run.starts_with("make shop") && !run.contains('\u{1b}') && text.contains(&run), "as its text has it: {run}");
+    // too long to be allowed, and all of it all the same
+    let (big, text) = command("big");
+    assert!(big.is_some_and(|c| c.len() == 30005) && text.ends_with("it can only be refused."));
+    for other in ["net", "edit", "ask"] {
+        assert_eq!(command(other).0, None, "{other}");
+    }
+}
+
+#[test]
+fn only_a_new_command_is_asked_as_one_and_every_other_kind_can_only_be_refused() {
+    for kind in ["command", "writeStdin", "humanCommand", "later"] {
+        let (_run, s) = run(&format!("k{kind}"), &format!("kind-{kind}"), &[]);
+        Codex.start(&s).unwrap();
+        let r = asked(&s.dir);
+        if kind == "command" {
+            assert!(r.command.as_deref() == Some("make shop") && r.asks.text.starts_with("Allow it? Ran make shop") && r.once.is_some());
+            continue;
+        }
+        assert_eq!((r.command, r.once, r.always, r.asks.options.clone()), (None, None, None, vec!["No".to_string()]), "{kind}");
+        assert!(r.asks.text.starts_with("Not a new command: ") && !r.asks.text.contains("Ran "), "{kind}: {}", r.asks.text);
+        assert_eq!(r.asks.text.contains("send input to the running make shop"), kind == "writeStdin");
+        assert!(r.asks.text.contains("\nin: /w") && r.asks.text.contains("\nwhy: to build"), "{}", r.asks.text);
+        assert!(Codex.answer(&s.dir, &r.id, &r.asks, "Yes").is_err());
+        Codex.answer(&s.dir, &r.id, &r.asks, "No").unwrap();
+        rests(&s.dir);
+    }
+}

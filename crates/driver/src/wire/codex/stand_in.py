@@ -69,6 +69,14 @@ def begin(t, words):
     elif words == "run":
         note("item/started", threadId=THREAD, turnId=t, startedAtMs=1, item={"type": "commandExecution", "id": "c", "command": "make shop\u001b[2J", "cwd": "/w", "status": "inProgress", "commandActions": []})
         request(7, t, "item/commandExecution/requestApproval", command="make shop\u001b[2J", cwd="/w", reason="to build")
+    elif words == "net":
+        request(15, t, "item/commandExecution/requestApproval", command="curl shop.example", cwd="/w",
+                networkApprovalContext={"protocol": "https", "host": "shop.example"})
+    elif words == "big":
+        request(16, t, "item/commandExecution/requestApproval", command="echo " + "a" * 30000, cwd="/w")
+    elif words.startswith("kind-"):
+        request(17, t, "item/commandExecution/requestApproval", command="make shop", cwd="/w", kind=words[5:],
+                itemId="c", startedAtMs=1, approvalId="a1", reason="to build")
     elif words == "edit":
         note("item/started", threadId=THREAD, turnId=t, startedAtMs=1, item={"type": "fileChange", "id": "i8", "status": "inProgress", "changes": [{"path": "/w/shop.txt", "kind": {"type": "add"}, "diff": "+apples\n"}]})
         request(8, t, "item/fileChange/requestApproval")

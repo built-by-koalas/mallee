@@ -154,7 +154,7 @@ impl Wire for Codex {
     fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && r["n"].to_string() == request_id).ok_or(super::Unanswered::Gone)?;
+        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && request_id.parse::<u64>().is_ok_and(|n| r["n"] == n)).ok_or(super::Unanswered::Gone)?;
         let now = request(dir, r, &seen);
         if now.asks != *expected {
             return Err(super::Unanswered::Changed);
@@ -670,13 +670,25 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
         COMMAND => {
             let command = said(&p["command"]);
             let net = &p["networkApprovalContext"];
-            let mut t = if net.is_object() {
+            // "writeStdin" sends input to a terminal that runs: not a command to run, and what is sent is not said
+            let kind = p["kind"].as_str().unwrap_or("command");
+            if kind == "command" && !net.is_object() && !command.is_empty() {
+                out.command = Some(clean(&command, usize::MAX));
+            }
+            let mut t = if kind != "command" {
+                // codex's request has no field for the input, so it is never shown whole: only No
+                if kind == "writeStdin" {
+                    format!("Not a new command: send input to the running {command}\nWhat would be sent is not part of what codex asked, so it can only be refused.")
+                } else {
+                    format!("Not a new command: codex asks for something of kind \"{kind}\" that mallee does not know, so it can only be refused.\n{command}")
+                }
+            } else if net.is_object() {
                 format!("Allow network access to {}://{}?\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
             } else {
                 format!("Allow it? Ran {command}")
             };
             if let Some(cwd) = p["cwd"].as_str() { t += &format!("\nin: {cwd}"); }
-            (t, !command.is_empty() || net.is_object(), true)
+            (t, kind == "command" && (!command.is_empty() || net.is_object()), true)
         }
         FILES => {
             let changes = seen.changes.get(p["itemId"].as_str().unwrap_or("")).and_then(Value::as_array).cloned().unwrap_or_default();
