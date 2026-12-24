@@ -745,7 +745,7 @@ def begins_in_terminal(m: Mallee, agent: str, words: str, stay: bool = False) ->
     t.expect("PROJECTS")
     time.sleep(1)
     t.click("    New thread  ")
-    t.expect("work on?")   # (the sidebar says "New thread" before the page is there)
+    t.expect("←→ agent")   # (the New thread page itself: the koala's page asks "work on?" too, and the sidebar says "New thread")
     t.keys("/agent " + agent, "Enter")
     t.expect(f"What should {agent} work on?")
     t.keys("-l", words)
