@@ -131,3 +131,20 @@ ordinary start proceeds. This checks existing work, without reserving future
 starts. Use `--independent` for reviews or `--new` to force another helper.
 Set `coordination = false` to reject coordinated starts. Discovery recipient
 permissions and `sharing` still apply independently.
+
+### Manager events and verified dependencies
+
+Use `mallee factory events RUN --follow` for newline-delimited JSON. Omit
+`--follow` for one snapshot. A reconnect repeats the current state. Each
+change includes the current step, commit, latest attempts, check results and
+outstanding decision. A helper permission sets `needs_person` even if the
+factory has no question of its own. Open the Inbox to answer. The stream
+coalesces intermediate updates and never acknowledges a question or starts work.
+
+The confirmed workflow owns dispatch. Put verification in a tests gate before
+the dependent agent step. For a heavy check declare its actual argv as
+`["mallee", "queue", "--", "sh", "suite.sh"]`. Queue waiting counts toward
+the check timeout. A step waits for a helper slot in its worktree and rechecks
+proof before starting. If the slot disappears during launch the run pauses.
+Use `mallee factory open RUN` to recover a stopped carrier. An uncertain launch
+requires reconciliation in the Inbox. Never start another copy from an event.

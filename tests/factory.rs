@@ -133,7 +133,7 @@ impl Lab {
         for (k, v) in [("user.name", "Lab"), ("user.email", "test@example.invalid"), ("maintenance.auto", "false")] { git(&lab.repo, &["config", k, v]); }
         std::fs::write(lab.repo.join("value"), "wrong\n").unwrap();
         std::fs::write(lab.repo.join("suite.sh"), "test -s value || exit 1\n[ -e \"$HOME/suite\" ] && . \"$HOME/suite\"\nexit 0\n").unwrap();
-        let file = include_str!("../src/factory/bug_fix.toml").replace("regression = { argv = []", "regression = { argv = [\"sh\", \"test.sh\"]").replace("suite = { argv = []", "suite = { argv = [\"sh\", \"suite.sh\"]");
+        let file = include_str!("../src/factory/bug_fix.toml").replace("regression = { argv = []", "regression = { argv = [\"sh\", \"test.sh\"]").replace("suite = { argv = []", "suite = { argv = [\"mallee\", \"queue\", \"--\", \"sh\", \"suite.sh\"]");
         std::fs::write(lab.repo.join(".mallee/factory.toml"), file + LOOK).unwrap();
         if !setup.is_empty() { 
             std::fs::create_dir_all(lab.repo.join(".git/mallee")).unwrap();
@@ -198,6 +198,12 @@ impl Lab {
         let tmux = |args: &[&str]| String::from_utf8_lossy(&Command::new("tmux").arg("-S").arg(self.dir.join("mux")).args(args).output().unwrap().stdout).into_owned();
         let all = tmux(&["list-panes", "-a", "-F", "#{pane_id} #{session_name} dead=#{pane_dead} exit=#{pane_dead_status} signal=#{pane_dead_signal}"]);
         all.lines().map(|l| format!("{l}\n{}\n", tmux(&["capture-pane", "-pt", l.split(' ').next().unwrap()]).trim())).collect()
+    }
+
+    fn event(&self, id: &str) -> Value {
+        let out = self.try_mallee(&["factory", "events", id]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
     }
 
     fn show(&self, id: &str) -> Value { self.json(&["factory", "show", id]) }
@@ -448,11 +454,16 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert!(modes.lines().all(|l| ["manual", "acceptEdits", "plan"].contains(&l.split_once(' ').unwrap().1)), "{modes}");
     assert!(lab.told("fix").contains("and nothing else."), "the approved words, not the first ones");
     assert!(lab.told("fix").contains(&format!("of the note {note} as it is. Do not write to it")), "a builder that keeps notes current would undo the approval");
-    assert!(lab.told("fix").contains("runs regression, `sh test.sh`") && lab.told("fix").contains("runs suite, `sh suite.sh`"), "it knows which test it is asked for");
+    assert!(lab.told("fix").contains("runs regression, `sh test.sh`") && lab.told("fix").contains("runs suite, `mallee queue -- sh suite.sh`"), "it knows which test it is asked for");
     let tests = last(&run, "test")["evidence"].as_array().unwrap();
     let shown: Vec<_> = tests.iter().map(|e| (e["name"].as_str().unwrap(), e["exit"].as_i64().unwrap(), e["expected"].as_bool().unwrap())).collect();
     assert_eq!(shown, [("regression", 1, true), ("regression", 0, true), ("suite", 0, true)]);
     assert_ne!(tests[0]["commit"], tests[1]["commit"]);
+    let event = lab.event(&id);
+    assert_eq!(event["commit"], tests[1]["commit"]);
+    let proof = event["steps"].as_array().unwrap().iter().find(|s| s["step"] == "test").unwrap();
+    assert_eq!(proof["evidence"][2]["exit"], 0);
+    assert!(proof["evidence"][2].get("excerpt").is_none());
     let key = format!("{id}-test-1-3");
     let command = ["factory", "report", &id, &key];
     let short = lab.try_mallee(&command);
@@ -628,6 +639,10 @@ fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     let run = lab.asked(&id, "plan", "approve");
     assert_eq!((lab.launched("reproduce"), step(&run, "reproduce")["attempts"].as_array().unwrap().len()), (1, 1));
     assert_eq!(last(&run, "plan")["sub"]["choice"]["model"], "sonnet");
+    let event = lab.event(&id);
+    assert_eq!(event["question"]["key"], run["ask"]["key"]);
+    assert_eq!(event, lab.event(&id));
+    assert_eq!(lab.launched("plan"), 1);
     // and stopping it leaves its work
     assert!(!lab.alive(&id).is_empty(), "its idle subs are still there");
     lab.json(&["factory", "stop", &id]);
@@ -675,6 +690,7 @@ fn a_tool_permission_waits_for_the_person() {
     let run = lab.until(&id, "permission", |r| r["state"]["kind"] == "needs_you");
     assert_eq!((&last(&run, "reproduce")["state"], &run["ask"]), (&"asking".into(), &Value::Null), "the sub's question, not the run's");
     std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(lab.event(&id)["needs_person"], true);
     assert!(!lab.dir.join("permission").exists(), "nobody answered for them");
     let pane = last(&run, "reproduce")["sub"]["pane"].as_str().unwrap();
     let name = pane.replace('%', "s");

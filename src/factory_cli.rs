@@ -28,6 +28,8 @@ enum Does {
     Decisions,
     /// A recorded check for a manager. Pass --raw to include every redacted line.
     Report { run: String, job: Option<String>, #[arg(long)] raw: bool },
+    /// Compact JSON state changes for a manager. Reading never starts or answers a run.
+    Events { run: String, #[arg(long)] follow: bool },
     /// The runs here, or one of them
     Show { run: Option<String>, #[arg(long)] json: bool },
     /// Show a run, and carry it on if its process died
@@ -107,6 +109,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             for line in factory::decisions(Some(&dir)) { println!("{line}"); }
             Ok(())
         }
+        Does::Events { run, follow } => events(&dir, &run, follow),
         Does::Report { run, job, raw } => factory::report(&dir, &run, job.as_deref(), raw, std::io::stdout().lock()),
         Does::Show { run: Some(id), json } => shown(&factory::show(&dir, &id)?, json),
         Does::Show { run: None, json: j } => {
@@ -200,5 +203,37 @@ fn print_evidence(e: &Evidence) {
         Evidence::Note { slug, version } => println!("    note {slug} v{version}"),
         Evidence::Review { slug, commit, findings, blockers, warnings } => println!("    review {slug} at {}: {findings} findings, {blockers} blockers, {warnings} warnings", commit.get(..7).unwrap_or(commit)),
         Evidence::File { path } => println!("    {path}"),
+    }
+}
+
+fn events(dir: &Path, id: &str, follow: bool) -> Result<(), String> {
+    use serde_json::json;
+    use std::io::Write;
+    let mut last = None;
+    loop {
+        let r = factory::show(dir, id)?;
+        let steps: Vec<_> = r.steps.iter().filter_map(|s| {
+            let a = s.attempts.last()?;
+            let proof: Vec<_> = a.evidence.iter().map(|e| match e {
+                Evidence::Command { name, commit, exit, expected, tests, .. } =>
+                    json!({"check":name,"commit":commit,"exit":exit,"expected":expected,"tests":tests}),
+                Evidence::Review { commit, findings, blockers, .. } =>
+                    json!({"review":commit,"findings":findings,"blockers":blockers}),
+                Evidence::Note { slug, version } => json!({"note":slug,"version":version}),
+                Evidence::File { path } => json!({"file":path}),
+            }).collect();
+            Some(json!({"step":s.id,"attempt":a.number,"state":a.state,"passed":s.passed,
+                "helper":a.sub.as_ref().map(|h| &h.name),"evidence":proof}))
+        }).collect();
+        let question = r.ask.as_ref().map(|a| json!({"key":a.key,"title":a.title,"question":a.question}));
+        let event = json!({"run":id,"state":r.state,"at":r.at,"commit":r.head,"steps":steps,
+            "question":question,"needs_person":matches!(r.state, RunState::NeedsYou)});
+        if last.as_ref() != Some(&event) {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{event}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+            last = Some(event);
+        }
+        if !follow || r.state.over() { return Ok(()); }
+        std::thread::sleep(std::time::Duration::from_millis(750));
     }
 }
