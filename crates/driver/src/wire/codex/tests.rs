@@ -109,6 +109,65 @@ fn an_unsent_final_answer_keeps_the_previous_fields() {
 }
 
 #[test]
+fn returning_to_the_opening_settings_beats_an_older_local_mode() {
+    let (_run, mut s) = run("back-to-ask", "hello", &[]);
+    s.mode = "ask".into();
+    Codex.start(&s).unwrap();
+    rests(&s.dir);
+    Codex.set(&s.dir, "mode", "auto").unwrap();
+    Codex.tell(&s.dir, "next", &[]).unwrap();
+    rests(&s.dir);
+    let mut out = std::fs::OpenOptions::new().append(true).open(s.dir.join("out.jsonl")).unwrap();
+    write(&mut out, &json!({"method":"thread/settings/updated","params":{"threadId":"th-1",
+        "threadSettings":{"approvalPolicy":"on-request","approvalsReviewer":"user","sandboxPolicy":{"type":"readOnly"}}}})).unwrap();
+    Codex.tell(&s.dir, "again", &[]).unwrap();
+    let told = read(&s.dir.join("in.jsonl"), 0).0;
+    let params = &told.last().unwrap()["params"];
+    assert_eq!(params["approvalsReviewer"], "user");
+    assert_eq!(params["sandboxPolicy"]["type"], "readOnly");
+    assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("ask"));
+}
+
+#[test]
+fn the_question_keeps_its_qualifier_and_each_choice_its_original_value() {
+    let (_run, dir, mut out) = stream("qualifier");
+    let question = "x".repeat(2000) + " only in the temporary folder";
+    let options = json!([{"label":"Red\nBlue"},{"label":"Red\\nBlue"}]);
+    write(&mut out, &json!({"id":9,"method":QUESTIONS,"params":{"threadId":"th-1","turnId":"tu-1",
+        "questions":[{"id":"a","question":question,"options":options},{"id":"b","question":"Again?","options":options}]}})).unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    assert_ne!(q.asks.options[0], q.asks.options[1]);
+    assert!(q.asks.text.ends_with(" only in the temporary folder"));
+    Codex.answer(&dir, &q.id, &q.asks, &q.asks.options[0]).unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    Codex.answer(&dir, &q.id, &q.asks, &q.asks.options[1]).unwrap();
+    let told = read(&dir.join("in.jsonl"), 0).0;
+    assert_eq!(told.last().unwrap()["result"]["answers"], json!({"a":{"answers":["Red\nBlue"]},"b":{"answers":["Red\\nBlue"]}}));
+}
+
+#[test]
+fn a_question_too_large_for_the_card_can_only_be_skipped() {
+    let (_run, dir, mut out) = stream("cut-question");
+    write(&mut out, &json!({"id":9,"method":QUESTIONS,"params":{"threadId":"th-1","turnId":"tu-1",
+        "questions":[{"id":"a","question":"x".repeat(SHOWN + 1),"isOther":true,"options":[{"label":"Yes"}]}]}})).unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    assert!(!q.custom && q.asks.text.contains("Not all") && q.asks.options == ["Skip"]);
+    assert!(Codex.answer(&dir, &q.id, &q.asks, "Yes").is_err());
+    Codex.answer(&dir, &q.id, &q.asks, "Skip").unwrap();
+    assert_eq!(read(&dir.join("in.jsonl"), 0).0.last().unwrap()["result"]["answers"]["a"]["answers"], json!([]));
+}
+
+#[test]
+fn a_network_approval_says_which_other_commands_it_may_release() {
+    let (_run, s) = run("host", "net", &[]);
+    Codex.start(&s).unwrap();
+    let q = asked(&s.dir);
+    assert!(q.asks.text.contains("https://shop.example") && q.asks.text.contains("curl shop.example"));
+    assert!(q.asks.text.contains("other commands waiting for this host"), "{}", q.asks.text);
+    assert!(q.once.is_some() && q.command.is_none());
+}
+
+#[test]
 fn a_thread_is_started_told_asked_and_taken_up() {
     let (_run, s) = run("turns", "hello", &[]);
     let dir = s.dir.clone();

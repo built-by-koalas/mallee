@@ -187,8 +187,14 @@ impl Wire for Codex {
             }
             let kept = half(dir, &r["n"]);
             let (_, q) = next_question(params, &answers).ok_or("it asks nothing now")?;
-            let secret = q["isSecret"] == true;
-            let answer: Vec<&str> = if secret { vec![] } else { vec![said] };
+            // The card escapes labels. A selected option answers with its original value.
+            let answer = if now.deny.is_some() {
+                vec![]
+            } else if let Some(i) = listed {
+                vec![q["options"][i]["label"].as_str().ok_or("This option has no label.")?]
+            } else {
+                vec![said]
+            };
             answers.insert(q["id"].as_str().unwrap_or("").to_string(), json!({"answers": answer}));
             if next_question(params, &answers).is_some() {
                 let tmp = kept.with_extension("tmp");
@@ -290,7 +296,7 @@ impl Wire for Codex {
         let Some(now) = seen.moved.as_ref().filter(|_| seen.moves > after) else { return Ok(kept) };
         let held = |v: &Value, sandbox: &str| (v["approvalPolicy"].clone(), v["approvalsReviewer"].clone(), v[sandbox]["type"].clone());
         let now = held(now, "sandboxPolicy");
-        if held(&seen.opened, "sandbox") == now {
+        if kept.is_empty() && held(&seen.opened, "sandbox") == now {
             return Ok(kept);
         }
         ["ask", "auto"].into_iter().find(|m| held(&mode_of(m, true), "sandboxPolicy") == now).map(String::from)
@@ -688,23 +694,29 @@ fn request(r: &Value, seen: &Seen, answers: &Map<String, Value>) -> Request {
         let (field, q) = next_question(p, answers).unwrap_or((0, &Value::Null));
         // The fields of this request are fixed, but two can read exactly alike.
         if field != 0 { out.id = format!("{}:{field}", out.id); }
-        let options = q["options"].as_array().cloned().unwrap_or_default();
-        // the question's further lines set in; a choice and its note keep to their line
-        let word = |v: &Value| super::one_line(&clean(v.as_str().unwrap_or(""), 2000));
+        let options = q["options"].as_array().map(Vec::as_slice).unwrap_or_default();
+        // A literal backslash must stay distinct from a displayed line break or hidden character.
+        let word = |v: &Value| super::one_line(&v.as_str().unwrap_or("").replace('\\', "\\\\").replace('\t', "\\t"));
         out.permission = false;
-        // a secret is not kept in a file of mallee's: it is told in codex's own terminal
-        let secret = q["isSecret"] == true;
-        out.custom = !secret && (q["isOther"] == true || options.is_empty());
-        let text = super::set_in(&q["question"].as_str().unwrap_or("").chars().take(2000).collect::<String>());
+        let mut text = super::set_in(q["question"].as_str().unwrap_or(""));
         let mut labels: Vec<String> = options.iter().map(|o| word(&o["label"])).collect();
+        let mut notes: Vec<String> = options.iter().map(|o| word(&o["description"])).collect();
+        let cut = text.chars().count() + labels.iter().chain(&notes).map(|s| s.chars().count()).sum::<usize>() > SHOWN;
+        // A secret is never kept on disk. An incomplete question can only be skipped here.
+        if cut || q["isSecret"] == true {
+            let why = if cut { "Not all of this question is shown." } else { "This answer is secret." };
+            text = format!("{}\n{why} Skip it here or answer in codex's own terminal.", clean(&text, SHOWN));
+            out.deny = Some(0);
+            labels = vec!["Skip".into()];
+            notes.clear();
+        }
+        out.custom = out.deny.is_none() && (q["isOther"] == true || options.is_empty());
         // no options at all: a row to write in, as a screen with none shows no question
         if out.custom && labels.is_empty() {
             labels.push(WRITE.into());
         }
         out.asks = Asks {
-            text: if secret { format!("{text}\n(a secret: mallee sends none; skip it here or answer in codex's own terminal)") } else { text },
-            options: if secret { vec!["Skip".into()] } else { labels },
-            notes: if secret { vec![] } else { options.iter().map(|o| word(&o["description"])).collect() },
+            text, options: labels, notes,
             // what every screen reads for "takes your own words" (asks::own_key)
             own: if out.custom && !options.is_empty() { "words".into() } else { String::new() },
             numbered: true,
@@ -737,7 +749,7 @@ fn request(r: &Value, seen: &Seen, answers: &Map<String, Value>) -> Request {
                     format!("Not a new command: codex asks for something of kind \"{kind}\" that mallee does not know, so it can only be refused.\n  {command}", kind = super::one_line(kind))
                 }
             } else if net.is_object() {
-                format!("Allow network access to {}://{}?\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
+                format!("Allow network access to {}://{}?\nThis may also let other commands waiting for this host proceed.\nfor: {command}", said(&net["protocol"]), said(&net["host"]))
             } else {
                 // as it is: screens find `Request.command` here and draw it apart, and the rules judge these words
                 format!("Allow it? Ran {raw}")
