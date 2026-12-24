@@ -36,7 +36,7 @@
 }
 /* Canvas: the plan stands in the document, no box around it. A line that takes a comment is lit 12 past the words at
    both sides, as an answer is. */
-:root[data-canvas] .q-plan { margin-inline: -12px; padding: 0; border: 0; background: none; }
+:root[data-canvas] .q-plan { margin-inline: -12px 0; padding: 0; border: 0; background: none; }
 :root[data-canvas] .pl { padding: 0 12px; font-size: var(--read); line-height: var(--read-l); border-radius: var(--r1); }
 :root[data-canvas] .pl:has(.pl-mark) { padding-left: 36px; }
 :root[data-canvas] .pl-mark { min-width: 24px; margin-left: -24px; }

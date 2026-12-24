@@ -97,14 +97,13 @@ summary::-webkit-details-marker { display: none; }
 .gone h2 { color: var(--t1); font-size: var(--read); line-height: var(--read-l); font-weight: 600; }
 .sheet { width: 100%; max-width: 568px; margin: 0 auto; padding: 18vh 24px 40px; overflow: hidden auto; }
 .sheet .lead + * { margin-top: 16px; }
-.sheet h1, .sheet h2 { margin-bottom: 6px; font-size: var(--title); line-height: var(--read-l); font-weight: 600; }
+.sheet h1, .sheet h2 { margin-bottom: 4px; font-size: var(--title); line-height: var(--read-l); font-weight: 600; }
 .unsaid { width: 100%; margin: 16px 0 18px; }
 .unsaid .card { margin-bottom: 10px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--code); }
 .unsaid .count { padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: var(--small); }
 .unsaid .words { max-height: 40vh; overflow: auto; padding: 12px 14px; font-size: var(--read); line-height: var(--ui-l); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ways { margin-top: 8px; }
-.ways li { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.ways li:last-child { border: 0; }
+.ways li { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 0; }
 .ways span { flex: 1; }
 .ways .hidden { flex: none; }
 .ways b { font-weight: 600; }
@@ -221,7 +220,7 @@ th { font-weight: 600; }
 .queue .why.bad { color: var(--delt); }
 .first .koala { display: block; transform: scale(2); transform-origin: 0 0; margin-bottom: 32px; }
 .first > h2 { margin: 0; font-size: var(--title); line-height: var(--read-l); font-weight: 600; text-wrap: balance; }
-.lead { max-width: 560px; color: var(--t3); font-size: var(--read); line-height: var(--ui-l); }
+.lead { max-width: 560px; color: var(--t3); font-size: var(--read); line-height: var(--read-l); }
 /* The bar under the line: where and with what it starts, and Start. A picker is its icon and its value. */
 .picks { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 16px; min-width: 0; min-height: 32px; }
 .picks .pick { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; color: var(--t3); }
@@ -237,6 +236,10 @@ th { font-weight: 600; }
 .ideas p { margin-bottom: 4px; }
 .ideas button { display: block; width: 100%; padding: 6px 0; text-align: left; color: var(--t2); }
 .ideas button:hover { color: var(--t1); }
+
+/* What says that something isn't there stands where a talk's first words would. */
+.main .sheet { max-width: calc(var(--talk) + 80px); padding: min(12vh, 128px) 40px 32px; }
+@media (max-width: 720px) { .main .sheet { padding: 24px 16px; } }
 
 /* Start page and New thread stand where a talk does: its width, its edge, its first line's height. */
 .first { max-width: calc(var(--talk) + 80px); padding-top: min(12vh, 128px); }
@@ -334,11 +337,13 @@ th { font-weight: 600; }
 /* The list stands beside the lines only where these keep the room they need, else it drops down over them: the pane's own
    width says so, not the window's. */
 .beside-files { container: files / inline-size; }
+@media (min-width: 721px) { .main:has(> .ch-split) { container: files / inline-size; } }
 @container files (max-width: 899px) {
   .ch-fold { display: inline-flex; margin-left: auto; }
-  .beside-files .ch-split { grid-template-columns: minmax(0, 1fr); }
-  .beside-files .ch-split:not([data-files]) > .ch-files { display: none; }
-  .beside-files .ch-split > .ch-files { grid-column: 1; z-index: 3; align-self: start; max-height: 60vh; margin: 8px 20px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); }
+  .ch-fold:not(:hover, [aria-pressed="true"]) { background: none; color: var(--t3); }
+  :is(.beside-files, .main) .ch-split { grid-template-columns: minmax(0, 1fr); }
+  :is(.beside-files, .main) .ch-split:not([data-files]) > .ch-files { display: none; }
+  :is(.beside-files, .main) .ch-split > .ch-files { grid-column: 1; z-index: 3; align-self: start; max-height: 60vh; margin: 8px 20px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); }
 }
 /* (in a narrow talk column it stays one line) */
 .top .waits { flex: none; white-space: nowrap; }

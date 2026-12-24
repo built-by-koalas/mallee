@@ -22,8 +22,9 @@ a.in-link .in-headline { display: -webkit-box; -webkit-box-orient: vertical; -we
 :root .in-section .in-item .in-open .q { padding: 0; }
 .in-open { padding: 8px 0 16px 43px; }
 .in-item .q h2 { color: var(--t1); }
-/* (the numbers on that edge: the press area reaches out by its padding 12 and its border 1) */
-:root .in-section .in-item .q-option { margin-inline: -13px; }
+/* (the numbers on that edge: the press area reaches out by its padding 12 and its border 1; at the right it ends on the
+   column's edge, or the whole column would be wider than its place) */
+:root .in-section .in-item .q-option { margin-inline: -13px 0; }
 :root .in-open .q-over { margin-top: 0; }
 .in-op .in-link:focus:not(:focus-visible) { outline: 0; }
 .in-there { flex: none; margin-left: auto; font-size: var(--ui); font-weight: 400; }

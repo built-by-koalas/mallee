@@ -397,7 +397,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                     {fits.rows && <table class="us-table">
                       <thead>
                         <tr>
-                          <th scope="col">{byTitle}</th>
+                          <th scope="col"><span class="hidden">{byTitle}</span></th>
                           <th scope="col">
                             <span class="us-long">Tokens in</span>
                             <span class="us-short">In</span>
