@@ -59,7 +59,7 @@ export class Keeps {
     return { draft: this.draft, queue: [...this.queue], sent: [...this.sent], ...(this.files.length > 0 && { files: [...this.files] }), ...(never.length > 0 && { never }), ...(doubt.length > 0 && { doubt }), ...(this.mark !== undefined && { lost: this.mark }) };
   }
 
-  save({ text, done = [], unqueue = [], left = [], anyway, over, n = 0 }: Calls["draft"]["params"]): true | { draft: string } | Refused {
+  save({ text, files = [], done = [], unqueue = [], left = [], anyway, over, n = 0 }: Calls["draft"]["params"]): true | { draft: string } | Refused {
     if (n < this.n) return { error: "Something was written after this.", code: "changed" };
     this.n = n;
     const waits = (id: string): boolean => this.queue.some((w) => w.id === id && (anyway || !w.maybe));
@@ -85,7 +85,11 @@ export class Keeps {
     const back = left.filter((l) => !lost.includes(l) && !this.none.has(l.key) && ![...this.sent.map((s) => s.key), ...this.queue.map((w) => w.id)].includes(l.key) && holds(this.draft, l.text) && !holds(text, l.text));
     const said = [...left.filter((l) => lost.includes(l) || back.includes(l)).map((l) => l.text), text].filter((t) => t !== "").join("\n\n");
     this.draft = over ? joined(this.draft, over, said) : said;
+    this.files.push(...this.queue.filter((w) => unqueue.includes(w.id) && waits(w.id)).flatMap((w) => w.files ?? []));
     this.queue = this.queue.filter((w) => !(unqueue.includes(w.id) && waits(w.id)));
+    // (before what they were sent with is let go of)
+    const came = [...this.sent.flatMap((s) => s.files ?? []), ...this.files].filter((f, i, all) => files.includes(f.id) && all.findIndex((o) => o.id === f.id) === i);
+    this.files = [...this.files.filter((f) => !files.includes(f.id)), ...came];
     this.sent = this.sent.filter((s) => !done.includes(s.key));
     return this.draft === asked ? true : { draft: this.draft };
   }

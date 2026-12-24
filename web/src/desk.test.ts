@@ -26,6 +26,7 @@ class Mallee {
     if (method === "kept") told = gives(this.keeps.kept(p["mine"] as string[] | undefined));
     if (method === "draft") told = gives(this.keeps.save(params as Calls["draft"]["params"]));
     if (method === "queue") told = gives(this.keeps.wait(params as Calls["queue"]["params"], key ?? ""));
+    if (method === "unadd") this.keeps.files = this.keeps.files.filter((f) => f.id !== p["id"]);
     if (method === "say") {
       const says = params as Calls["say"]["params"];
       const kept = "text" in says ? this.keeps.say(says, key ?? "") : true;
@@ -2690,4 +2691,37 @@ test("files go with the words that are sent or wait, leave the box at the press,
   assert.equal(desk.send(its), false);
   await adding;
   assert.deepEqual(desk.box("a").files?.map((f) => f.name), ["b.csv"]);
+});
+
+test("files come back with words that did not go, and with one taken back, and one taken out stays out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const idle = async (): Promise<void> => { for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); t.mock.timers.tick(2000); for (let i = 0; i < 50; i++) await new Promise((done) => setImmediate(done)); };
+  const mallee = new Mallee();
+  mallee.keeps.files = [{ id: "f1", name: "a.png", size: 3 }, { id: "f2", name: "b.csv", size: 4 }];
+  const desk = new Desk(mallee.ask, () => {}, memory());
+  await desk.load("a");
+  const its = open({ target });
+  const ids = (): string[] => (desk.box("a").files ?? []).map((f) => f.id).sort();
+  mallee.said = { error: "Its agent is at a limit. Nothing was sent.", code: "limit" };
+  desk.type("a", "Look");
+  desk.send(its);
+  await idle();
+  const failed = desk.box("a").sent[0];
+  // (at once, with the draft that lets mallee forget the words)
+  assert.deepEqual([failed?.at, ids(), mallee.keeps.files.map((f) => f.id).sort()], ["failed", ["f1", "f2"], ["f1", "f2"]]);
+  desk.back("a", failed?.key ?? "");
+  await idle();
+  assert.deepEqual([desk.box("a").text, ids()], ["Look", ["f1", "f2"]]);
+  await desk.wait(open({ target, busy: true }));
+  await idle();
+  assert.deepEqual(ids(), []);
+  const one = desk.box("a").queue[0];
+  assert.ok(one);
+  await desk.takeBack("a", one.id);
+  await idle();
+  assert.deepEqual([desk.box("a").text, ids()], ["Look", ["f1", "f2"]]);
+  await desk.unadd("a", "f2");
+  desk.type("a", "Look again");
+  await idle();
+  assert.deepEqual([ids(), mallee.keeps.files.map((f) => f.id)], [["f1"], ["f1"]]);
 });
