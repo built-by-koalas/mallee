@@ -108,7 +108,11 @@ export function New(props: { project: string | undefined; /** none yet: what fit
                     <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={[...(at.agent ? [] : [["", "Choose an agent"] as [string, string]]), ...at.agents.map((a): [string, string] => [a.name, a.signed_in === false ? `${a.name} (needs a sign-in)` : a.name]), ...at.missing.map((name): [string, string, string] => [name, name, "not on this computer yet"])]} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
                     {at.agent && at.agent.models.length > 0 && (
                       <span class="pick">
-                        <button type="button" ref={modelButton} aria-label={`Model: ${at.model === "" ? "default" : at.model}`} aria-haspopup="dialog" aria-expanded={listing} disabled={starting} onClick={() => setListing(!listing)}>
+                        <button type="button" ref={modelButton} aria-label={`Model: ${at.model === "" ? "default" : at.model}`} aria-haspopup="dialog" aria-expanded={listing} disabled={starting} onClick={() => (listing ? unlist() : setListing(true))}
+                          // (a press leaves the keyboard where it is: the list would close as it left, and the press open it again)
+                          onMouseDown={(e) => e.preventDefault()}
+                          // (Enter held from a choice in the list mustn't open it again)
+                          onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}>
                           {at.model === "" ? at.agent.model || "model" : at.agent.models.find((m) => m.id === at.model)?.label || at.model}
                         </button>
                         <Icon of="updown" />

@@ -831,9 +831,33 @@ const rules = {
     assert.equal(await list.getByRole("button", { name: /^opus/i }).getAttribute("aria-disabled"), null);
     assert.equal(await list.getByRole("button").first().locator(".cut").innerText().then((t) => t.startsWith("default")), true);
     // (its own button closes it, and it stays closed)
-    await p.getByRole("button", { name: /^Model:/ }).click();
+    const button = p.getByRole("button", { name: /^Model:/ });
+    const onButton = () => button.evaluate((b) => b === document.activeElement);
+    await button.click();
     await list.waitFor({ state: "detached" });
-    await p.getByRole("button", { name: /^Model:/ }).click();
+    assert.ok(await onButton());
+    // (the keyboard coming to it opens nothing; Enter and Space do, Esc closes and gives it back)
+    await p.keyboard.press("Shift+Tab");
+    await p.keyboard.press("Tab");
+    assert.ok(await onButton());
+    assert.equal(await list.count(), 0);
+    for (const key of ["Enter", " "]) {
+      await p.keyboard.press(key);
+      await list.waitFor();
+      await p.keyboard.press("Escape");
+      await list.waitFor({ state: "detached" });
+      assert.ok(await onButton(), key);
+    }
+    // (and tabbing away from it closes it, back and forth)
+    await p.keyboard.press("Enter");
+    await list.waitFor();
+    await p.keyboard.press("Shift+Tab");
+    await list.waitFor({ state: "detached" });
+    await button.click();
+    await list.getByRole("button").last().focus();
+    await p.keyboard.press("Tab");
+    await list.waitFor({ state: "detached" });
+    await button.click();
     // (typing finds one, and Enter takes it)
     await list.getByRole("textbox", { name: "Find a model" }).fill("opus");
     await p.keyboard.press("Enter");

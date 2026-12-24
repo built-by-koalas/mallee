@@ -36,8 +36,7 @@ export function Models({ agent, value, own, models, onPick, onClose }: {
   };
   return (
     <div class="sw sw-below" ref={list} role="dialog" aria-label="Models" tabIndex={-1}
-      // (not onto its own button: that press closes it, and closed here already it would open again)
-      onFocusOut={(e) => { if (e.relatedTarget instanceof Element && !list.current?.contains(e.relatedTarget) && !e.relatedTarget.matches('[aria-haspopup="dialog"][aria-expanded="true"]')) onClose(); }}
+      onFocusOut={(e) => { if (e.relatedTarget instanceof Node && !list.current?.contains(e.relatedTarget)) onClose(); }}
       onKeyDown={(e) => {
         if (e.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
