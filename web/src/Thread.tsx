@@ -8,7 +8,8 @@ import { Markdown } from "./Markdown.tsx";
 import { gathered } from "./talk/work.ts";
 import { feet } from "./talk/foot.ts";
 import { ToolCard } from "./talk/Tool.tsx";
-import { opensThoughts, opensTools } from "./talk/Mode.tsx";
+import { patchRows } from "./pieces/patch.ts";
+import { opensThoughts, opensTools, useRules } from "./talk/Mode.tsx";
 import { follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
@@ -32,7 +33,8 @@ const MOST = 4 * PAGE;
 
 export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk; /** its agent ended before it was done */ failed: boolean }) {
   const { entries, state } = open;
-  const told = useMemo(() => gathered(blocks(entries ?? [])), [entries]);
+  const rules = useRules();
+  const told = useMemo(() => gathered(blocks(entries ?? []), rules), [entries, rules?.tools, rules?.thoughts]);
   const { sent, goes } = desk.box(open.thread);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
@@ -389,8 +391,17 @@ const BlockView = memo(
 /** The work between two of the agent's words: one line, and what it was when opened. */
 function Work({ block, folder, live, agent }: Omit<BlockProps, "reply">) {
   return (
-    <Fold says={summary(block.turns, folder)}>
-      {block.of?.map((b, i) => <BlockView key={b.id} block={b} folder={folder} live={live && i === block.of!.length - 1} agent={agent} reply={undefined} />)}
+    <Fold mark={block.flat ? "✗ " : ""} says={summary(block.turns, folder)}>
+      {block.of?.map((b, i) => {
+        const t = b.turns[0];
+        // (Canvas: the line opens to the cards themselves)
+        if (block.flat && t) {
+          if (b.kind === "thought") return <div key={b.id} class="thought"><Markdown text={t.text} /></div>;
+          if (b.kind === "tools") return <Fragment key={b.id}>{b.turns.map((t) => <ToolCard key={t.n} turn={t} />)}</Fragment>;
+          if (b.kind === "edit") return patchRows(t).length > 0 ? <Diff key={b.id} turn={t} file={fileOf(t, folder)} /> : <ToolCard key={b.id} turn={t} />;
+        }
+        return <BlockView key={b.id} block={b} folder={folder} live={live && i === block.of!.length - 1} agent={agent} reply={undefined} />;
+      })}
     </Fold>
   );
 }
@@ -434,13 +445,13 @@ function Person({ text, files, note, bad = false }: { text: string; files?: read
   );
 }
 
-function Fold({ says, children, kind, open: first = false }: { says: ReturnType<typeof summary>; children: ComponentChildren; kind?: "thought"; open?: boolean }) {
+function Fold({ says, children, kind, open: first = false, mark = "" }: { /** before the count of failed ones */ mark?: string; says: ReturnType<typeof summary>; children: ComponentChildren; kind?: "thought"; open?: boolean }) {
   const [open, setOpen] = useState(first);
   return (
     <div class="steps" data-kind={kind}>
       <button aria-expanded={open} onClick={() => setOpen(!open)}>
         <span class="says" title={says.parts.map((p) => p.text).join("")}>{says.parts.map((p, i) => (p.name ? <b key={i}>{p.text}</b> : p.text))}</span>
-        {says.failed > 0 && <span class="failed">· {says.failed} failed</span>}
+        {says.failed > 0 && <span class="failed">· {mark}{says.failed} failed</span>}
         <span class="arrow" aria-hidden="true">{open ? "⌄" : "›"}</span>
       </button>
       {open && <div class="inside">{children}</div>}

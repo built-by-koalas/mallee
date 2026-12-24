@@ -51,3 +51,6 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
   .prose:hover .turn-end button { opacity: 1; }
 }
 @media (hover: none) and (max-width: 700px) { .turn-end button:not([data-told]) { display: none; } }
+
+/* A thought inside an opened work line. */
+.steps .inside .thought { color: var(--t2); }

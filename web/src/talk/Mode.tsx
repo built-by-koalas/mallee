@@ -4,6 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { LayoutTold, ThreadId } from "../wire.ts";
 import { local } from "../store.ts";
 import { goesToLine, turns, type Pressed } from "./keys.ts";
+import type { Rules } from "./work.ts";
 
 const root = document.documentElement;
 const hears = new Set<() => void>();
@@ -63,14 +64,26 @@ addEventListener("input", (e) => {
   if (canvas() && e.target instanceof Element && e.target.matches(".dock textarea")) document.querySelector<HTMLElement>(".log .end")?.click();
 });
 
-/** The two layouts in the head of a thread. */
-export function Mode(_: { thread: ThreadId }) {
-  const [on, setOn] = useState(canvas);
+/** Draws again at a change of layout, or of what tui.toml says of it. */
+function useHears(): void {
+  const [, again] = useState(0);
   useEffect(() => {
-    const hear = (): void => setOn(canvas());
+    const hear = (): void => again((n) => n + 1);
     hears.add(hear);
     return () => void hears.delete(hear);
   }, []);
+}
+
+/** In Canvas, the rules by which the work folds; nothing in Chat. */
+export function useRules(): Rules | undefined {
+  useHears();
+  return canvas() ? { tools: look()?.tools ?? "folded", thoughts: look()?.thoughts ?? "folded" } : undefined;
+}
+
+/** The two layouts in the head of a thread. */
+export function Mode(_: { thread: ThreadId }) {
+  useHears();
+  const on = canvas();
   const choice = (name: string, is: boolean) => (
     // (the keyboard stays where it is at a press of the mouse)
     <button type="button" aria-pressed={on === is} onPointerDown={(e) => e.preventDefault()} onClick={() => turnTo(is)}>{name}</button>
