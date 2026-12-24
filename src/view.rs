@@ -2879,7 +2879,9 @@ fn draft(app: &App, w: u16) -> Draft {
     let mode = vim_mode(app);
     let label = mode.map_or_else(|| format!(" {} ", app.keys.button("Send", "enter")), |m| format!(" {m} "));
     let len = Span::raw(&label).width() as u16;
-    let send = (draft_visible(app) && w >= len + 16 && (mode.is_some() || !app.session.unconfirmed())).then_some(label);
+    // on the canvas an empty box draws no Send (see `Draft::draw`): no room is kept for it, or what the box says is cut
+    let unsent = mode.is_none() && app.canvas_on() && !app.koala_welcome() && app.input.text.trim().is_empty();
+    let send = (draft_visible(app) && !unsent && w >= len + 16 && (mode.is_some() || !app.session.unconfirmed())).then_some(label);
     let w = if send.is_some() { w - len - 2 } else { w };
     if app.koala_welcome() || !draft_visible(app) || app.input.text.is_empty() {
         return Draft { lines: Vec::new(), cursor: (0, 0), width: w, send };
