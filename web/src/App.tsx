@@ -90,7 +90,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   const home = route.at === "list" && world.threads !== undefined && world.threads.length > 0 && (
     <>
       {!narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>}
-      <div class="gl-scroll">
+      <div class={narrow ? "gl-scroll" : "gl-scroll scroll"}>
         <Front world={world} rows={world.threads} project={route.project} now={now} does={does} up={up} />
       </div>
     </>
