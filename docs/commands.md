@@ -27,6 +27,8 @@ After a restart of your computer or of tmux, `mallee` asks once in your terminal
 
 ### Reading usage counters
 
+Press **Ctrl+Z**, then **%** to open Usage. Read/write shows cache reads first and cache writes second. The percentage divides covered reads by all input tokens on those same replies. A dash means there was no covered input. The reply count shows coverage. Quota windows show their source and observation time. API estimates use separate prices.
+
 In `mallee usage --json`, each usage row has a `coverage` object. Compare its `input`, `cache_read`, `cache_write` and `output` counts with `replies` to see how many replies supplied each measurement. A reported zero counts. Missing counters contribute zero to the existing totals and leave coverage incomplete. Coverage currently tracks Claude and Codex only. The first count rebuilds the local usage cache from available logs.
 
 Claude reports fresh input, cache reads and cache creation separately. Codex includes reads in input. For example, with 100 input, 60 reads, 10 writes and 5 output, a total of 105 means 30 fresh input. A total of 115 means 40. When positive writes cannot be reconciled with the total, the fresh input estimate remains in the legacy sum and is excluded from input coverage.

@@ -179,9 +179,8 @@ pub(crate) fn limit_time(l: &Limit, now: i64, offset: &impl Fn(i64) -> i64) -> S
         None if l.reached => "end not known".into(),
         None => String::new(),
     };
-    // (one that was asked for says how old the answer is)
-    if !l.from.ends_with("'s own answer") { return says; }
-    let as_of = format!("as of {}", clock(l.as_of, now, offset));
+    let source = l.from.split_once("'s ").map_or(l.from, |(_, source)| match source { "own answer" => "CLI", "own screen" => "screen", _ => source });
+    let as_of = format!("as of {} · {source}", clock(l.as_of, now, offset));
     if says.is_empty() { as_of } else { format!("{says}, {as_of}") }
 }
 
@@ -201,8 +200,13 @@ pub(crate) fn not_counted_lines(items: &[NotCounted]) -> Vec<String> {
     items.iter().map(|n| format!("Not counted: {}, {}.", n.machine, n.why)).collect()
 }
 
-pub(crate) fn totals(used: &[Used]) -> (u64, u64, u64) {
-    used.iter().fold((0, 0, 0), |(i, c, o), u| (i + u.input, c + u.cache_read + u.cache_write, o + u.output))
+pub(crate) fn cache_pair(read: u64, write: u64) -> String {
+    format!("{}/{}", fmt_tokens(read), fmt_tokens(write))
+}
+
+pub(crate) fn totals(used: &[Used]) -> (u64, String, u64) {
+    let (i, r, w, o) = used.iter().fold((0, 0, 0, 0), |(i, r, w, o), u| (i + u.input, r + u.cache_read, w + u.cache_write, o + u.output));
+    (i, cache_pair(r, w), o)
 }
 
 pub(crate) fn days_label(days: u32) -> String {
@@ -310,25 +314,26 @@ fn render_table(ans: &Answer, claude_hint: Option<&str>, now: i64, offset: impl 
     let period = days_label(ans.days);
     let rows: Vec<(String, String, String, String, String)> = ans.used.iter().map(|u| {
         let rate = u.at_api_rates.map_or_else(|| NO_PRICE.to_string(), fmt_usd);
-        (plain(&used_label(u, &ans.by)), fmt_tokens(u.input), fmt_tokens(u.cache_read + u.cache_write), fmt_tokens(u.output), rate)
+        (plain(&used_label(u, &ans.by)), fmt_tokens(u.input), cache_pair(u.cache_read, u.cache_write), fmt_tokens(u.output), rate)
     }).collect();
     let (tin, tcache, tout) = totals(&ans.used);
     let all_rate = ans.at_api_rates.map_or_else(|| NO_PRICE.to_string(), fmt_usd);
 
     let label_w = rows.iter().map(|r| r.0.chars().count()).chain([period.chars().count(), 3]).max().unwrap_or(8);
     let in_w = rows.iter().map(|r| r.1.len()).chain([2, fmt_tokens(tin).len()]).max().unwrap_or(2);
-    let cache_w = rows.iter().map(|r| r.2.len()).chain([6, fmt_tokens(tcache).len()]).max().unwrap_or(6);
+    let cache_w = rows.iter().map(|r| r.2.len()).chain([10, tcache.len()]).max().unwrap_or(6);
     let out_w = rows.iter().map(|r| r.3.len()).chain([3, fmt_tokens(tout).len()]).max().unwrap_or(3);
     let rate_w = rows.iter().map(|r| r.4.len()).chain([12, all_rate.len()]).max().unwrap_or(12);
 
-    out.push_str(&format!("{period:<label_w$}  {:>in_w$}  {:>cache_w$}  {:>out_w$}  {:>rate_w$}\n", "in", "cached", "out", "at API rates"));
+    out.push_str(&format!("{period:<label_w$}  {:>in_w$}  {:>cache_w$}  {:>out_w$}  {:>rate_w$}\n", "in", "read/write", "out", "at API rates"));
     for (label, i, c, o, r) in rows {
         out.push_str(&format!("{label:<label_w$}  {i:>in_w$}  {c:>cache_w$}  {o:>out_w$}  {r:>rate_w$}\n"));
     }
-    let all_line = format!("{:<label_w$}  {:>in_w$}  {:>cache_w$}  {:>out_w$}  {:>rate_w$}", "all", fmt_tokens(tin), fmt_tokens(tcache), fmt_tokens(tout), all_rate);
+    let all_line = format!("{:<label_w$}  {:>in_w$}  {:>cache_w$}  {:>out_w$}  {:>rate_w$}", "all", fmt_tokens(tin), tcache, fmt_tokens(tout), all_rate);
     out.push_str(&format!("{}\n", if ans.without.is_some() { paint(&all_line, "33", color) } else { all_line }));
 
     out.push('\n');
+    out.push_str(&format!("{}\n", ans.cache_summary()));
     if let Some(without) = &ans.without {
         out.push_str(&format!("{}\n", paint(&plain(without), "33", color)));
     }
