@@ -162,14 +162,16 @@ impl Wire for Codex {
             refuse_unknown(dir);
         }
         let r = seen.open.iter().find(|r| known(r))?;
-        Some(request(dir, r, &seen))
+        Some(request(r, &seen, &answers(dir, r)))
     }
 
     fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && request_id.parse::<u64>().is_ok_and(|n| r["n"] == n)).ok_or(super::Unanswered::Gone)?;
-        let now = request(dir, r, &seen);
+        let r = seen.open.iter().find(|r| known(r)).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
+        let mut answers = answers(dir, r);
+        let now = request(r, &seen, &answers);
+        if now.id != request_id { return Err(super::Unanswered::Gone); }
         if now.asks != *expected {
             return Err(super::Unanswered::Changed);
         }
@@ -184,8 +186,7 @@ impl Wire for Codex {
                 return Err("Write your answer.".into());
             }
             let kept = half(dir, &r["n"]);
-            let mut answers: Map<String, Value> = std::fs::read(&kept).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-            let q = next_question(params, &answers).ok_or("it asks nothing now")?;
+            let (_, q) = next_question(params, &answers).ok_or("it asks nothing now")?;
             let secret = q["isSecret"] == true;
             let answer: Vec<&str> = if secret { vec![] } else { vec![said] };
             answers.insert(q["id"].as_str().unwrap_or("").to_string(), json!({"answers": answer}));
@@ -657,18 +658,24 @@ fn granted(asked: &Value) -> Value {
     Value::Object(["network", "fileSystem"].iter().filter(|k| !asked[**k].is_null()).map(|k| (k.to_string(), asked[*k].clone())).collect())
 }
 
-fn next_question<'a>(params: &'a Value, answers: &Map<String, Value>) -> Option<&'a Value> {
-    params["questions"].as_array()?.iter().find(|q| q["id"].as_str().is_some_and(|i| !answers.contains_key(i)))
+fn answers(dir: &Path, r: &Value) -> Map<String, Value> {
+    if r["method"] != QUESTIONS { return Map::new(); }
+    std::fs::read(half(dir, &r["n"])).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+fn next_question<'a>(params: &'a Value, answers: &Map<String, Value>) -> Option<(usize, &'a Value)> {
+    params["questions"].as_array()?.iter().enumerate().find(|(_, q)| q["id"].as_str().is_some_and(|i| !answers.contains_key(i)))
 }
 
 /// What a request asks, in words the person sees whole, or else can only refuse.
-fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
+fn request(r: &Value, seen: &Seen, answers: &Map<String, Value>) -> Request {
     let p = &r["params"];
     let method = r["method"].as_str().unwrap_or("");
     let mut out = Request { id: r["n"].to_string(), permission: true, ..Default::default() };
     if method == QUESTIONS {
-        let answers = std::fs::read(half(dir, &r["n"])).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-        let q = next_question(p, &answers).cloned().unwrap_or_default();
+        let (field, q) = next_question(p, answers).unwrap_or((0, &Value::Null));
+        // The fields of this request are fixed, but two can read exactly alike.
+        if field != 0 { out.id = format!("{}:{field}", out.id); }
         let options = q["options"].as_array().cloned().unwrap_or_default();
         // the question's further lines set in; a choice and its note keep to their line
         let word = |v: &Value| super::one_line(&clean(v.as_str().unwrap_or(""), 2000));

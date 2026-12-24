@@ -115,6 +115,10 @@ def begin(t, words):
         request(9, t, "item/tool/requestUserInput", isBlocking=True, autoResolutionMs=1, questions=[
             {"id": "a", "header": "Fruit", "question": "Which fruit?", "options": [{"label": "Apple", "description": "red"}]},
             {"id": "b", "header": "Note", "question": "Anything else?", "isOther": True}])
+    elif words == "ask-same":
+        request(9, t, "item/tool/requestUserInput", isBlocking=True, questions=[
+            {"id": key, "header": "Fruit", "question": "Which fruit?", "options": [
+                {"label": "Apple", "description": "red"}, {"label": "Pear", "description": "green"}]} for key in ("a", "b")])
     elif words == "other":
         request(14, t, "item/tool/requestUserInput", isBlocking=True, questions=[
             {"id": "a", "header": "Fruit", "question": "Which fruit?", "isOther": True, "options": [{"label": "Apple", "description": "red"}]}])

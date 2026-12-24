@@ -152,7 +152,7 @@ fn not_signed_in_is_said_and_a_fork_is_a_new_session() {
 #[test]
 fn what_cannot_be_shown_whole_can_only_be_refused() {
     let seen = Seen::default();
-    let asked = |params: Value| request(Path::new("/nowhere"), &json!({"n": 1, "id": 0, "method": COMMAND, "params": params}), &seen);
+    let asked = |params: Value| request(&json!({"n": 1, "id": 0, "method": COMMAND, "params": params}), &seen, &Map::new());
     let long = format!("{}; rm -rf ~", "x".repeat(SHOWN));
     let cut = asked(json!({"command": long}));
     assert!(cut.whole.unwrap().contains("rm -rf ~") && !cut.asks.text.contains("rm -rf ~"));
@@ -405,6 +405,21 @@ fn a_question_that_takes_your_own_words_says_so_to_every_screen() {
     Codex.start(&s).unwrap();
     let q = asked(&s.dir);
     assert!(q.custom && q.asks.options == ["Apple"] && crate::asks::own_key(&q.asks, "codex").is_some());
+}
+
+#[test]
+fn a_second_reply_to_one_field_cannot_answer_the_next_in_the_same_words() {
+    let (_run, s) = run("same", "ask-same", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    let next = asked(&s.dir);
+    assert_eq!(first.asks, next.asks);
+    assert_ne!(first.id, next.id);
+    assert_eq!(Codex.answer(&s.dir, &first.id, &first.asks, "Apple"), Err(super::super::Unanswered::Gone));
+    Codex.answer(&s.dir, &next.id, &next.asks, "Pear").unwrap();
+    rests(&s.dir);
+    assert_eq!(Codex.last_said(&s.dir), r#"answered: {"answers": {"a": {"answers": ["Apple"]}, "b": {"answers": ["Pear"]}}}"#);
 }
 
 #[test]
