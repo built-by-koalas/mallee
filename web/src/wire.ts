@@ -146,6 +146,8 @@ export interface Question {
   command?: string;
   /** all of what would run is known. Without it only `deny` may be offered, and beside a `change` shown whole `once` too */
   whole?: boolean;
+  /** no screen of mallee can say yes to it: over a protocol of its own, the request offers only no */
+  only_no?: boolean;
   /** all of a request of which `text` has only the start; no yes is offered then */
   full?: string;
   /** an edit whose box is taller than its window: the change it asks leave for, from the agent's transcript. `once` may be

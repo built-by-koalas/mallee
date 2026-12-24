@@ -152,7 +152,7 @@ impl Opened {
                 (asks["command"], asks["text"]) = (json!(command), json!(rest));
             }
             if let Some(q) = now.filter(|_| !question) {
-                if let Some(n) = q.once { asks["once"] = json!(n + 1); }
+                if let Some(n) = q.once { asks["once"] = json!(n + 1); } else { asks["only_no"] = json!(true); }
                 if let Some(n) = q.deny { asks["deny"] = json!(n + 1); }
             }
             return;
