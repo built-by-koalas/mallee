@@ -97,9 +97,11 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   } : undefined;
   const up = status.at === "up";
   const none = world.threads?.length === 0;
+  // (also before the list is there, and without a connection: each page has its heading)
+  const head = !narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>;
   const home = route.at === "list" && world.threads !== undefined && world.threads.length > 0 && (
     <>
-      {!narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>}
+      {head}
       <div class={narrow ? "gl-scroll" : "gl-scroll scroll"}>
         <New key={`home ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start}
           over={<Back ask={does.ask} up={up} />}
@@ -126,7 +128,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
-            : route.at === "list" ? !narrow && home : null}
+            : route.at === "list" ? !narrow && (home || head) : null}
         </main>
         <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
         <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />

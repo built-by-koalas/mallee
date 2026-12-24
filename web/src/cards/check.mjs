@@ -1040,6 +1040,17 @@ Object.assign(rules, {
     await p.locator(".in-op", { hasText: "Which columns belong in the table?" }).waitFor();
     assert.deepEqual(opens.at(-1), { thread: "ask-many", glance: true });
   },
+  async "in the inbox the way to the thread goes at once, while a new question takes no choice"() {
+    const p = await inbox("/ask-one");
+    const there = p.locator(".in-op").getByRole("link", { name: "Open the thread" });
+    await there.waitFor();
+    // (every press from here is inside the card's first 0.3 s)
+    await p.evaluate(() => { performance.now = () => 0; });
+    await option(p, "Both").click();
+    assert.equal(await picked(p), 0, "no choice yet");
+    await there.click();
+    await p.waitForURL(/\/t\/ask-one/);
+  },
   async "after the last answer in the inbox the keyboard is on what was said, and nothing is headed as waiting"() {
     const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     p.setDefaultTimeout(6000);

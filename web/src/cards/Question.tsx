@@ -286,7 +286,8 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
       {d.note && <Noted note={d.note} agent={who(q)} text={d.text} />}
       <div
         onClickCapture={(e) => {
-          if (performance.now() - born.current >= OPENS) return;
+          // (the way to the thread answers nothing: it goes at once)
+          if (performance.now() - born.current >= OPENS || (e.target as Element).closest("a.in-there")) return;
           e.preventDefault();
           e.stopPropagation();
         }}
