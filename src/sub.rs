@@ -3222,6 +3222,72 @@ mod tests {
         assert!(!copy.same(&next));
     }
 
+    fn stream_card(dir: &std::path::Path, tool: &str, input: serde_json::Value) -> Question {
+        let request = serde_json::json!({"type":"control_request", "request_id":"r1", "request":{
+            "subtype":"can_use_tool", "tool_name":tool, "input":input}});
+        std::fs::write(dir.join("out.jsonl"), request.to_string()).unwrap();
+        stream_question(dir.to_str().unwrap()).unwrap()
+    }
+
+    fn stream_reply(dir: &std::path::Path) -> serde_json::Value {
+        let sent: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("in.jsonl")).unwrap()).unwrap();
+        assert_eq!(sent["response"]["request_id"], "r1");
+        sent["response"]["response"].clone()
+    }
+
+    fn only_no(tool: &str, input: serde_json::Value) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let q = stream_card(dir, tool, input);
+        answer_stream(dir, "r1", &q.asks, asks::Reply::Choices(vec![1])).unwrap();
+        assert_eq!(stream_reply(dir)["behavior"], "deny");
+        assert_eq!(q.asks.options, ["No"]);
+        assert!(!q.custom);
+        assert!(crate::headless::pending(dir).is_none());
+    }
+
+    #[test]
+    fn stream_card_needs_separate_answers() {
+        only_no("AskUserQuestion", serde_json::json!({"questions":[
+            {"header":"First", "question":"Which?", "options":[{"label":"Red"},{"label":"Blue"}]},
+            {"header":"Second", "question":"Which?", "options":[{"label":"One"},{"label":"Two"}]}
+        ]}));
+    }
+
+    #[test]
+    fn stream_card_names_one_field() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let field = |header, question| serde_json::json!({"header":header, "question":question, "options":[{"label":"Red"},{"label":"Blue"}]});
+        let first = stream_card(dir, "AskUserQuestion", serde_json::json!({"questions":[field("First", "Choose AB"), field("Second", "Choose A\nB")]}));
+        let id = |q: &Question| asks::shown_id("pane", "claude", &q.asks, q.request.as_deref()).unwrap();
+        answer_stream(dir, "r1", &first.asks, asks::Reply::Choices(vec![1])).unwrap();
+        let next = stream_question(dir.to_str().unwrap()).unwrap();
+        assert_ne!(id(&first), id(&next));
+        assert!(!first.same(&next));
+        assert!(answer_stream(dir, "r1", &first.asks, asks::Reply::Choices(vec![1])).is_err());
+        answer_stream(dir, "r1", &next.asks, asks::Reply::Choices(vec![2])).unwrap();
+        assert_eq!(stream_reply(dir)["updatedInput"]["answers"], serde_json::json!({"Choose AB":"Red","Choose A\nB":"Blue"}));
+    }
+
+    #[test]
+    fn stream_card_names_the_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let card = |input| stream_card(dir.path(), "publish", input).asks;
+        let include = card(serde_json::json!({"include":"docs"}));
+        let exclude = card(serde_json::json!({"exclude":"docs"}));
+        assert_ne!(include.text, exclude.text);
+        assert!(include.text.contains("include") && exclude.text.contains("exclude") && exclude.text.contains("docs"));
+        assert!(answer_stream(dir.path(), "r1", &include, asks::Reply::Choices(vec![1])).is_err());
+        answer_stream(dir.path(), "r1", &exclude, asks::Reply::Choices(vec![1])).unwrap();
+        assert_eq!(stream_reply(dir.path())["updatedInput"], serde_json::json!({"exclude":"docs"}));
+    }
+
+    #[test]
+    fn stream_card_needs_a_reviewed_plan() {
+        only_no("ExitPlanMode", serde_json::json!({}));
+    }
+
     #[test]
     fn stream_answer_keeps_written_numbers_separate_from_choices() {
         let tmp = tempfile::tempdir().unwrap();

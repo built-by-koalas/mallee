@@ -529,6 +529,7 @@ mod tests {
         let host = json!({"command": "rm -rf /data # prod", "host": "prod"});
         assert!(!said_whole("Allow it? mcp__hosts__run: rm -rf /data # prod", &host));
         assert!(!said_whole("Allow it? mcp__hosts__drop", &json!({"name": "op"})) && !said_whole("Allow it? Search: a…", &json!({"query": "a"})));
+        assert!(!said_whole("Allow it? publish: docs", &json!({"include": "docs"})));
     }
 
     #[test]
