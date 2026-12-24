@@ -18,7 +18,7 @@ async function open(path) {
   return page;
 }
 // (not New thread's field for a branch)
-const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input, .q-own)"));
+const box = (p) => p.getByRole("textbox").and(p.locator(":not(.branch input, .gl-scroll .q-own)"));
 const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
