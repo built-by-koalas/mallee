@@ -74,7 +74,10 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   const turned = useRef({ works, at: -Infinity });
   if (turned.current.works !== works) turned.current = { works, at: performance.now() };
   // A second click of the one that sent must not stop what it began: Stop looks at that press alone, for it is wanted at once.
+  // Where the work that press began comes late, Stop appears under the pointer long after it: then from when it came.
   const sent = useRef(-Infinity);
+  const began = turned.current.at - sent.current;
+  const fresh = began >= 0 && began < 10_000 ? turned.current.at : sent.current;
   // The button that had the keyboard is gone, or can't be pressed any more: it goes on in the box. A finger's keyboard
   // would only cover the page.
   const dock = useRef<HTMLDivElement>(null);
@@ -239,7 +242,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
           {works && typed && other === undefined && <Tip words={box.waits ? "Waiting for a file" : "Send when done"} keys={box.waits ? undefined : mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined || box.waits !== undefined} onClick={wait}>Send when done</button></Tip>}
           {works && typed && other === undefined && <Tip words="Send now" keys="↵" also={NEW_LINE}><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
-            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={sent.current} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
+            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={fresh} class="b sq stop" disabled={!up || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
           ) : (
             <Tip key="send" words="Send" keys="↵" also={NEW_LINE}><Fresh since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh></Tip>
           )}
