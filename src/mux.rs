@@ -1001,8 +1001,12 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: b
     Ok(())
 }
 
-/// How many seconds an agent has to come up (`session::ready`).
-const STARTING: i64 = 30;
+/// How many seconds an agent has to come up (`session::ready`), and some over: who waits for it hears how that ended.
+const STARTING: i64 = 35;
+
+/// On the pane of an agent that didn't show its message box in the time it had. Taken off once a box is seen there.
+pub(crate) const BOXLESS: &str = "boxless";
+pub(crate) const NO_BOX: &str = "The agent hasn't shown its message box. Nothing was sent.";
 
 /// Says that whoever opened this pane still waits for its agent to take words. Taken off (`untag`) once it does.
 pub(crate) fn starts_up(pane: &str) { tag(pane, "starting", &crate::session::now().to_string()) }
@@ -1094,6 +1098,10 @@ fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, 
     let (pane, agent) = (&owner.id, &owner.agent);
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
     check_opencode_mode(pane, agent)?;
+    if !tagged(pane, BOXLESS).is_empty() {
+        if !crate::session::box_there(agent, &tmux::screen(pane, agent)) { return Err(NO_BOX.into()); }
+        untag(pane, BOXLESS);
+    }
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by, who); }
     crate::switching::may_type(pane, by)?;
     crate::halt::may(pane, who)?;
@@ -1621,6 +1629,13 @@ mod tests {
             assert!(crate::sub::back::answer(&offer.stamp, true, crate::halt::Who::now()).is_err());
             assert_eq!(of(conv).parent, of(lead_conv).id, "{said:?}");
             assert_eq!(std::fs::read_to_string(dir.join("typed")).unwrap(), "", "nothing is sent");
+            // one that comes back at a screen of its own (an update, a sign-in) waits there: it is not "not resumed"
+            tag(&of(conv).id, "state", "done");
+            drawn(&of(conv).id);
+            crate::sub::close::close(&here, &of(conv)).unwrap();
+            std::fs::write(bin.join("claude"), format!("#!/bin/sh\necho 'A new version is out.'\nexec cat > '{}/typed'\n", dir.display())).unwrap();
+            let said = crate::sub::close::resume(Some("painter"), Some(lead_conv), false).unwrap();
+            assert!(said.starts_with("painter waits at its first screen, under ") && said.contains(" again: answer it in its terminal.") && listed().iter().any(|p| p.conv == conv), "{said}");
             let _ = tmux::run(&["kill-server"]);
         });
     }
@@ -4631,10 +4646,11 @@ while True:
                 listed().map(|p| (p.parent, p.name, p.since))
             };
             let (me, other) = (std::process::id().to_string(), std::os::unix::process::parent_id().to_string());
-            // (up only by its box where another is closed for it, however long it takes)
-            let up = |pane: &str, replaces| crate::session::comes_up(pane, "agy", replaces, std::time::Duration::from_secs(3)).is_ok();
+            // (up only by its box, however long it takes: one that shows none is marked, and typed nothing)
+            let up = |pane: &str| crate::session::comes_up(pane, "agy", std::time::Duration::from_secs(3)).is_ok();
             let stuck = shown("stuck", "agy", "Loading");
-            let ups = [up(&new, true), up(&stuck, true), up(&stuck, false)];
+            let ups = [up(&new), up(&stuck)];
+            let marked = [&new, &stuck].map(|pane| tagged(pane, BOXLESS));
             let hidden = [is(&me, 60), is(&other, 60), is("", 1), is("", 0)];
             // (one takes another's place just now)
             let names = crate::sub::names::lock().unwrap();
@@ -4648,7 +4664,7 @@ while True:
             let target = crate::session::Target { pane: new.clone(), agent: "agy".into(), observing: Some((pid(&new).unwrap(), String::new())), opened: listed().map(std::sync::Arc::new), ..Default::default() };
             let takes = target.check_input();
             let _ = tmux::run(&["kill-server"]);
-            assert_eq!(ups, [true, false, true]);
+            assert_eq!((ups, marked), ([true, false], [String::new(), "1".to_string()]));
             assert_eq!((hidden, replacing), ([None, None, None, None], None));
             assert_eq!((claimed, stays, takes), (Ok(true), Some((true, String::new(), Some(0), true)), Ok(())));
             assert_eq!(says, (Some(("agy, from a switch that was cut off".into(), String::new())), true));

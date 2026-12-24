@@ -96,6 +96,8 @@ pub enum Hit {
     NoteNew(usize),
     /// home's way to the koala agent
     MalleeAgent,
+    /// the note that offers a terminal
+    Offered,
     Home(HomeAction),
     /// the agent's plan for review beside the thread: its words (to scroll), Start, its ×
     PlanBody,
@@ -2883,6 +2885,14 @@ impl App {
         true
     }
 
+    /// The line about a screen mallee doesn't know, with the key (or a click) that opens its terminal.
+    fn offers_first_screen(&mut self) {
+        let line = format!("{}{}", self.session.agent, mallee::session::SHOWS_UNKNOWN);
+        self.session.note = format!("{line} · {}", self.keys.hint("ctrl-\\", "opens its terminal"));
+        (self.offered, self.offered_at) = (Some((self.session.pane(), self.session.note.clone())), None);
+        self.session.dirty = true;
+    }
+
     /// The terminal offered, while the note on the screen says so.
     fn takes_offer(&mut self) -> Option<String> {
         self.offered.take().filter(|(_, note)| self.session.note.starts_with(note.as_str())).map(|(pane, _)| pane)
@@ -3128,6 +3138,8 @@ impl App {
                 self.ribbon_again(picked);
             }
             if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
+            // never opened by itself: a key on its way would answer a screen nobody has seen
+            if self.session.note.ends_with(mallee::session::SHOWS_UNKNOWN) { self.offers_first_screen(); }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
@@ -3391,6 +3403,7 @@ impl App {
             // said where the note's place is the question's keys
             return self.question.error = Some("Answer the question before sending another message".into());
         }
+        if !command && self.session.unseen_screen() { return self.offers_first_screen(); }
         let mut left = false;
         if !command && !self.input.text.trim().is_empty() {
             let in_vain = self.session.waits_in_vain();
@@ -7266,6 +7279,7 @@ impl App {
                 }
             }
             Some(Hit::PlanClose) if self.note_open.is_some() => self.note_open = None,
+            Some(Hit::Offered) => self.offered_screen(),
             Some(Hit::PlanClose) => {
                 self.plan_closed = self.session.plan().map(|p| p.key());
                 self.plan_line = None;

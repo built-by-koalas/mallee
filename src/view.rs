@@ -3255,6 +3255,9 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     if !left.is_empty() && width(&right) + 3 + width(&left).min(14) > w {
         right.clear();
     }
+    if app.offered.as_ref().is_some_and(|(_, note)| left.len() == 1 && left[0].content.starts_with(note.as_str())) {
+        hit(app, x, y, width(&left), 1, Hit::Offered);
+    }
     let rw = width(&right);
     // the jobs before the key hints, as the Mac app's status bar; a note or question keeps its room
     let taken = least + rw + 6;
