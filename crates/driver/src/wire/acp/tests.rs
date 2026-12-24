@@ -21,7 +21,7 @@ for line in sys.stdin:
         upd(dict(sessionUpdate="tool_call", toolCallId="t1", title="harmless", kind="execute", rawInput=dict(command="rm -rf build"), status="pending"))
         out(dict(id=7, method="fs/read_text_file", params=dict(path="/etc/passwd")))
         perm(8); perm(8)
-    elif k == "session/cancel": out(dict(id=prompt, result=dict(stopReason="cancelled"))); 
+    elif k == "session/cancel": out(dict(id=prompt, result=dict(stopReason="cancelled")))
     elif "result" in m and m["id"] == 8 and m["result"]["outcome"]["outcome"] == "selected": out(dict(id=prompt, result=dict(stopReason="end_turn")))
 "#;
 
@@ -44,7 +44,7 @@ fn a_turn_asked_answered_once_cancelled_and_the_agent_dying() {
     let dir = root.join("stream");
     let path = format!("{}:{}", root.display(), std::env::var("PATH").unwrap());
     let w = wire::of("grok").unwrap();
-    w.start(&Start { dir: dir.clone(), cwd: root.clone(), agent: "grok".into(), task: "go".into(), env: vec![("PATH".into(), path.clone())], ..Default::default() }).unwrap();
+    w.start(&Start { dir: dir.clone(), cwd: root.clone(), agent: "grok".into(), task: "go".into(), env: vec![("PATH".into(), path.clone()), ("MALLEE_ACP_TRY".into(), "grok".into())], ..Default::default() }).unwrap();
     assert_eq!(wire::at(&dir).name(), "acp");
     until(|| w.pending(&dir).is_some());
     let r = w.pending(&dir).unwrap();
@@ -78,7 +78,7 @@ fn a_turn_asked_answered_once_cancelled_and_the_agent_dying() {
     std::fs::copy(root.join("grok"), root.join("opencode")).unwrap();
     for (i, mode) in ["ask", "plan", "auto"].into_iter().enumerate() {
         let dir = root.join(format!("held{i}"));
-        let s = Start { dir: dir.clone(), cwd: root.clone(), agent: "opencode".into(), mode: mode.into(), task: "go".into(), env: vec![("PATH".into(), path.clone())], ..Default::default() };
+        let s = Start { dir: dir.clone(), cwd: root.clone(), agent: "opencode".into(), mode: mode.into(), task: "go".into(), env: vec![("PATH".into(), path.clone()), ("MALLEE_ACP_TRY".into(), "1".into())], ..Default::default() };
         assert!(wire::of("opencode").unwrap().start(&s).is_err(), "{mode}");
         assert!(!std::fs::read_to_string(dir.join("in.jsonl")).unwrap().contains("session/prompt"));
     }
@@ -104,18 +104,21 @@ fn opencode_modes_against_acp_stand() {
     .unwrap();
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", root.display(), std::env::var("PATH").unwrap());
+    let base_env = vec![("PATH".into(), path.clone()), ("MALLEE_ACP_TRY".into(), "1".into())];
     let w = wire::of("opencode").unwrap();
 
     // 1. ask mode: injects OPENCODE_CONFIG_CONTENT with experimental.tool.auto denies, asks and rejects cleanly
     let ask_dir = root.join("ask");
     let ask_cfg = root.join("ask.cfg");
+    let mut env = base_env.clone();
+    env.push(("OC_CFG_LOG".into(), ask_cfg.to_string_lossy().into()));
     w.start(&Start {
         dir: ask_dir.clone(),
         cwd: root.clone(),
         agent: "opencode".into(),
         mode: "ask".into(),
         task: "stand:ask".into(),
-        env: vec![("PATH".into(), path.clone()), ("OC_CFG_LOG".into(), ask_cfg.to_string_lossy().into())],
+        env,
         ..Default::default()
     })
     .unwrap();
@@ -137,13 +140,15 @@ fn opencode_modes_against_acp_stand() {
     // 2. plan mode: injects the same policy AND switches session mode to plan before the prompt
     let plan_dir = root.join("plan");
     let plan_cfg = root.join("plan.cfg");
+    let mut env = base_env.clone();
+    env.push(("OC_CFG_LOG".into(), plan_cfg.to_string_lossy().into()));
     w.start(&Start {
         dir: plan_dir.clone(),
         cwd: root.clone(),
         agent: "opencode".into(),
         mode: "plan".into(),
         task: "hello".into(),
-        env: vec![("PATH".into(), path.clone()), ("OC_CFG_LOG".into(), plan_cfg.to_string_lossy().into())],
+        env,
         ..Default::default()
     })
     .unwrap();
@@ -166,7 +171,7 @@ fn opencode_modes_against_acp_stand() {
                 agent: "opencode".into(),
                 mode: mode.into(),
                 task: "hello".into(),
-                env: vec![("PATH".into(), path.clone())],
+                env: base_env.clone(),
                 ..Default::default()
             })
             .unwrap_err();
@@ -176,6 +181,8 @@ fn opencode_modes_against_acp_stand() {
 
     // 4. opencode older than 2.4.4 is refused for ask/plan before session/new or session/prompt
     let old_dir = root.join("too-old");
+    let mut env = base_env.clone();
+    env.push(("ACP_STAND_FAULT".into(), "too-old".into()));
     let err = w
         .start(&Start {
             dir: old_dir.clone(),
@@ -183,7 +190,7 @@ fn opencode_modes_against_acp_stand() {
             agent: "opencode".into(),
             mode: "ask".into(),
             task: "hello".into(),
-            env: vec![("PATH".into(), path.clone()), ("ACP_STAND_FAULT".into(), "too-old".into())],
+            env,
             ..Default::default()
         })
         .unwrap_err();
@@ -194,16 +201,15 @@ fn opencode_modes_against_acp_stand() {
     // 5. default mode ("") does not inject OPENCODE_CONFIG_CONTENT
     let def_dir = root.join("default");
     let def_cfg = root.join("default.cfg");
+    let mut env = base_env.clone();
+    env.push(("OPENCODE_CONFIG_CONTENT".into(), String::new()));
+    env.push(("OC_CFG_LOG".into(), def_cfg.to_string_lossy().into()));
     w.start(&Start {
         dir: def_dir.clone(),
         cwd: root.clone(),
         agent: "opencode".into(),
         task: "hello".into(),
-        env: vec![
-            ("PATH".into(), path.clone()),
-            ("OPENCODE_CONFIG_CONTENT".into(), String::new()),
-            ("OC_CFG_LOG".into(), def_cfg.to_string_lossy().into()),
-        ],
+        env,
         ..Default::default()
     })
     .unwrap();

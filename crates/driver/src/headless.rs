@@ -38,8 +38,25 @@ pub fn start(dir: &Path, argv: &[String], cwd: &Path, task: &str) -> Result<u32,
 /// Ends what start started on a stream folder: its process group.
 pub fn stop(dir: &Path) -> Result<(), String> {
     let pid = std::fs::read_to_string(dir.join("pid")).map_err(|_| format!("{}: nothing started there", dir.display()))?;
+    // one that ended took its group with it: its id may be another's by now
+    if dir.join("exit").exists() {
+        let _ = std::fs::remove_file(dir.join("pid"));
+        return Err(format!("{}: it had ended", dir.display()));
+    }
     // here: the group is this computer's, the prefix (ssh) among it
-    let ok = Command::new("kill").arg("--").arg(format!("-{}", pid.trim())).status().is_ok_and(|s| s.success());
+    let group = format!("-{}", pid.trim());
+    let signal = |s: &str| Command::new("kill").args([s, "--", &group]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    let gone = || (0..100).any(|_| {
+        let there = signal("-0");
+        if there { std::thread::sleep(std::time::Duration::from_millis(20)); }
+        !there
+    });
+    let ok = signal("-TERM");
+    // one that doesn't heed it is killed; its id is kept until it is gone
+    if ok && !gone() {
+        signal("-KILL");
+        if !gone() { return Err(format!("{}: it can't be stopped", dir.display())); }
+    }
     let _ = std::fs::remove_file(dir.join("pid"));
     if ok { Ok(()) } else { Err(format!("{}: it had ended", dir.display())) }
 }

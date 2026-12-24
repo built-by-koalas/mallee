@@ -274,6 +274,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Stop all agents", "ctrl-z !"),
     ("Places on every machine", "ctrl-w"),
     ("The agent's own screen", "ctrl-\\"),
+    ("Close its terminal, drive it over its protocol", ""),
     (SPLIT_TERMINAL, ""),
     ("Fork this thread", "ctrl-f"),
     ("Recap the thread", "/recap"),
@@ -5070,7 +5071,26 @@ impl App {
         if agent.is_empty() {
             return self.session.note = "no agent runs yet".into();
         }
+        if mallee::wired::is(&agent) { return self.open_in_terminal(&agent); }
         self.screen_of(&agent);
+    }
+
+    /// The way back from that. The screen follows it (switching::follows).
+    fn close_terminal(&mut self) {
+        let moved = self.thread_pane().cloned().ok_or_else(|| "no agent runs yet".to_string())
+            .and_then(|p| sub::to_protocol(&self.checkout().to_string_lossy(), &p, mallee::halt::Who::Person(mallee::acts::now())));
+        if let Err(e) = moved { self.session.note = e; }
+    }
+
+    /// One driven over its protocol has no screen: ⌃\ opens it in its own terminal, which it moves to.
+    fn open_in_terminal(&mut self, pane: &str) {
+        let moved = self.thread_pane().filter(|p| p.id == pane).cloned()
+            .ok_or_else(|| "The agent is no longer there".to_string())
+            .and_then(|p| sub::to_terminal(&self.checkout().to_string_lossy(), &p, mallee::halt::Who::Person(mallee::acts::now())));
+        match moved {
+            Ok(new) => self.screen_of(&new),
+            Err(e) => self.session.note = e,
+        }
     }
 
     /// ⌃\: the terminal its note offers, else the thread's own. No other way takes the offer: a button in a thread is its agent's.
@@ -6460,6 +6480,7 @@ impl App {
                 "Stop all agents" => self.open_halt(),
                 "Places on every machine" => self.open_places(),
                 "The agent's own screen" => self.own_screen(),
+                "Close its terminal, drive it over its protocol" => self.close_terminal(),
                 SPLIT_TERMINAL => self.tool(Hit::Terminal),
                 "Fork this thread" => self.session.fork_thread(),
                 "Recap the thread" => self.recap_thread(),
@@ -8111,6 +8132,13 @@ fn main() {
         if let Err(e) = mallee::status_line::run(&args) { eprintln!("{e}"); std::process::exit(1) }
         return;
     }
+    // codex's app server, its socket turned into the lines a stream folder holds (mallee_driver::wire::codex)
+    if let [_, cmd, run] = &std::env::args().collect::<Vec<_>>()[..] && cmd == "wire-codex" {
+        let stdin = std::io::BufReader::new(std::io::stdin());
+        if let Err(e) = mallee_driver::wire::codex::bridge(Path::new(run), stdin, std::io::stdout()) { eprintln!("{e}"); std::process::exit(1) }
+        return;
+    }
+    if let Ok(mallee) = std::env::current_exe() { mallee_driver::wire::codex::bridge_with(mallee) }
     trace("began");
     if let Err(e) = run() {
         eprintln!("{e}");

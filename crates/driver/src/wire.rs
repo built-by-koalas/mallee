@@ -87,6 +87,8 @@ pub struct Request {
     pub plan: bool,
     /// a permission, not a question
     pub permission: bool,
+    /// all of it, where `asks.text` has only the start: to be opened and read
+    pub whole: Option<String>,
     /// among `asks.options`: once, never, and for good (only where the agent offers it)
     pub once: Option<usize>,
     pub deny: Option<usize>,
@@ -177,7 +179,13 @@ pub trait Wire: Sync {
     fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64);
     /// What it said in its last turn.
     fn last_said(&self, dir: &Path) -> String;
-    /// Its own terminal on session `id` of this stream folder, as a command line.
+    /// The mode it is in **now**, in mallee's words ("" none named): what its own terminal, a resume,
+    /// a fork or a new holder is started with. `Err` where that isn't known or has no such word: then
+    /// nothing is started, never in another.
+    fn mode(&self, dir: &Path) -> Result<String, String> {
+        started_in(dir)
+    }
+    /// Its own terminal on session `id` of this stream folder, as a command line, held to `mode`.
     fn terminal(&self, dir: &Path, agent: &str, id: &str) -> Result<Vec<String>, String>;
 }
 
@@ -201,6 +209,40 @@ pub fn at(dir: &Path) -> &'static dyn Wire {
     }
 }
 
+/// The folder's `mode`: what it was started in.
+fn started_in(dir: &Path) -> Result<String, String> {
+    std::fs::read_to_string(dir.join("mode")).map_err(|_| "The mode it works in isn't known, so it isn't opened elsewhere".to_string())
+}
+
+/// `argv` of a terminal held to `mode`, for a program's own default may go ahead without asking.
+pub(crate) fn mode_argv(agent: &str, mode: &str, argv: Vec<String>) -> Result<Vec<String>, String> {
+    Ok(match (agent, mode) {
+        ("opencode", "plan") => crate::agents::opencode_as(argv, "", "plan"),
+        _ => crate::agents::with_mode(agent, mode, argv)?,
+    })
+}
+
+/// `mode_argv` of the folder's `mode`.
+pub(crate) fn in_mode(dir: &Path, agent: &str, argv: Vec<String>) -> Result<Vec<String>, String> {
+    mode_argv(agent, &started_in(dir)?, argv)
+}
+
+/// The one gate: no agent is driven over its protocol until a real try of it has shown it asks
+/// before it acts and keeps the mode it is given. `MALLEE_ACP_TRY` in its environment opens it, for
+/// the stand-ins and that try; it loosens nothing the agent is started with. (claude's stream is not
+/// behind it.)
+pub(crate) fn off(agent: &str, env: &[(String, String)]) -> Result<(), String> {
+    if env.iter().any(|(k, _)| k == "MALLEE_ACP_TRY") { return Ok(()); }
+    let why = match agent {
+        "grok" => "nothing has shown yet that grok asks before it acts over its protocol",
+        "opencode" => "nothing has shown yet that opencode keeps its mode over its protocol",
+        "agy" => "agy's protocol command takes none of the settings that hold it, and no real session has shown what it asks",
+        "codex" => "codex has not had its one real try over its app server",
+        _ => "no real try has shown it asks before it acts",
+    };
+    Err(format!("mallee doesn't drive {agent} over its protocol yet ({why}): start it in its own terminal"))
+}
+
 // The holder, shared by the dialects.
 
 /// Starts `argv` (where programs run, `at`) on a stream folder: in.jsonl followed into it, out.jsonl
@@ -213,16 +255,20 @@ pub fn hold(dir: &Path, argv: &[String], cwd: &Path, env: &[(String, String)]) -
     let env = agent.get_envs().filter_map(|(k, v)| Some(format!("{}={} ", k.to_string_lossy(), quote(&v?.to_string_lossy()))));
     let run = env.collect::<String>() + &std::iter::once(agent.get_program()).chain(agent.get_args()).map(|w| quote(&w.to_string_lossy())).collect::<Vec<_>>().join(" ");
     // `tail -f` outlives the agent: its end is told by `exit`
-    let run = format!("{{ {run}; echo $? > {}; }}", quote(&dir.join("exit").to_string_lossy()));
+    // then the group is ended, `tail` and this shell with it
+    let run = format!("{{ {run}; echo $? > {}; kill 0; }}", quote(&dir.join("exit").to_string_lossy()));
     let mut sh = Command::new("sh");
     sh.arg("-c").arg(crate::headless::pipe(dir, &run));
     if let Some(d) = agent.get_current_dir() {
         sh.current_dir(d);
     }
     use std::os::unix::process::CommandExt;
-    let child = sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("pid"), child.id().to_string()).map_err(|e| e.to_string())?;
-    Ok(child.id())
+    let mut child = sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
+    let id = child.id();
+    // reaped when it ends, or its group would seem to be there for as long as this mallee
+    std::thread::spawn(move || child.wait());
+    std::fs::write(dir.join("pid"), id.to_string()).map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 /// Whether what `hold` started is there.
@@ -240,9 +286,14 @@ pub fn lock(dir: &Path) -> Result<std::fs::File, String> {
     Ok(f)
 }
 
-/// A line of in.jsonl, in one write: a mallee killed meanwhile leaves no half of it.
+/// A line of in.jsonl, in one write: a mallee killed meanwhile leaves no half of it. One that could
+/// not be read back (`LINE`) is not sent.
 pub fn write(f: &mut std::fs::File, line: &Value) -> Result<(), String> {
-    f.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
+    let line = format!("{line}\n");
+    if line.len() > LINE {
+        return Err(format!("It is too large to send (more than {} MB)", LINE >> 20));
+    }
+    f.write_all(line.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// No line of an agent's is read past this.
