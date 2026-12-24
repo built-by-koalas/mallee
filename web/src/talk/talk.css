@@ -15,8 +15,9 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 @media (max-width: 700px) {
   .layouts button[aria-pressed="true"] { display: none; }
   .layouts button { min-height: 36px; padding-inline: 4px; font-size: 12px; }
-  /* (with "n waiting" there the head is full without this) */
-  .top:has(.waits) .layouts { display: none; }
+  /* room for it: what waits is its sign alone here, the words still read aloud */
+  .top .waits { font-size: 0; }
+  .top .waits .glyph { font-size: 14px; }
 }
 
 /* Canvas reads like a page: your words a quiet band at the right, no round signs, the next line under the last reply. */
