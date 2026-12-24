@@ -14,7 +14,7 @@ export interface Draft {
   request: string | undefined;
   /** An answer left from here to that `request`: it was given, or nobody knows. It holds however the question is drawn again. */
   went?: "given" | "maybe";
-  /** The words that stood there as it was given: they aren't written since. */
+  /** The write-in the agent received, until the person edits it. */
   gave?: string;
   /** What that question says, for one that only is asked again. */
   says: string;
@@ -30,7 +30,7 @@ export interface Draft {
   /** All of a folded command was shown. */
   opened: boolean;
   /** An answer on its way: to this question, or still to the one before. */
-  flies?: { key: string; id: string; request: string | undefined };
+  flies?: { key: string; id: string; request: string | undefined; text: string | undefined };
   /** mallee gave it to the agent. */
   sent?: string;
   /** How many answers to it may have arrived, and it is asked still. After each it is as if it was asked anew: a second press, or a key
@@ -82,21 +82,22 @@ export function meets(was: Draft | undefined, state: Pick<OpenState, "target">, 
   }
   // (one without a request can be the same one, drawn again)
   const request = q.request ?? was?.request;
-  const went = was?.went !== undefined && was.request === request ? { went: was.went, ...(was.gave !== undefined && { gave: was.gave }) } : {};
-  const fresh: Draft = { id, asked: id, request, ...went, says, command: q.command, change: q.change?.id, picks: [], own: false, text: "", opened: false, round: 0 };
+  const went = was?.went !== undefined && was.request === request ? { went: was.went } : {};
+  const text = was && was.text !== was.gave ? was.text : "";
+  const fresh: Draft = { id, asked: id, request, ...went, says, command: q.command, change: q.change?.id, picks: [], own: false, text, opened: false, round: 0 };
   if (!was) return fresh;
   const flies = was.flies && { flies: was.flies };
   if (was.sent !== undefined || was.flies) return { ...fresh, ...flies };
   // What was written stays, picked by nobody.
   // (seen first as it was being drawn, without a request, it is the same one)
-  if (begun(was) || was.says !== says || (was.request !== undefined && (was.command !== q.command || was.change !== q.change?.id))) return { ...fresh, text: was.text, note: { of: "new" } };
+  if (begun(was) || was.says !== says || (was.request !== undefined && (was.command !== q.command || was.change !== q.change?.id))) return { ...fresh, note: { of: "new" } };
   return fresh;
 }
 
 /** No question is asked any more. */
 export function leaves(was: Draft): Draft | undefined {
   if (was.flies) return was.over ? was : { ...was, over: true };
-  // An answer from here was given, so it closed by that. Only words that were written since are shown once more.
+  // A numbered answer leaves any write-in behind.
   if (was.went === "given" && (was.text.trim() === "" || was.text === was.gave)) return undefined;
   return was.over ? was : { ...was, over: true };
 }
@@ -137,7 +138,8 @@ export function pick(d: Draft, q: Question, n: number | "own"): Draft {
 
 /** Writing is picking it. */
 export function write(d: Draft, q: Question, text: string): Draft {
-  return { ...d, text, own: true, picks: q.multi ? d.picks : [] };
+  const { gave: _, ...rest } = d;
+  return { ...rest, text, own: true, picks: q.multi ? d.picks : [] };
 }
 
 /** What Send would send. Nothing where not all that is picked may be sent. */
@@ -160,9 +162,9 @@ export function told(q: Question, d: Draft): string {
   return [...picked, ...(d.own ? [d.text.trim()] : [])].join(", ");
 }
 
-export function flies(d: Draft, key: string): Draft {
+export function flies(d: Draft, key: string, own = d.own): Draft {
   const { note: _, ...rest } = d;
-  return { ...rest, flies: { key, id: d.id, request: d.request } };
+  return { ...rest, flies: { key, id: d.id, request: d.request, text: own ? d.text : undefined } };
 }
 
 /** The choice is gone, and what was written is picked by nobody. */
@@ -172,12 +174,16 @@ const anew = (d: Draft): Draft => ({ ...d, picks: [], own: false, round: d.round
  *  question as it stands then. */
 export function settles(d: Draft, key: string, was: Told<"answer">, says: string): Draft | undefined {
   if (d.flies?.key !== key) return d;
-  const { flies: { id, request }, ...left } = d;
+  const { flies: { id, request, text }, ...left } = d;
   const same = id === d.id;
   // A surely refused one never left.
   const went = !("error" in was) ? "given" : was.code === undefined || was.code === "maybe" || was.code === "answered" ? "maybe" : undefined;
-  const rest: Draft = went !== undefined && request === d.request ? { ...left, went, ...(went === "given" && same && { gave: d.text }) } : left;
+  const rest: Draft = went !== undefined && request === d.request ? { ...left, went } : left;
   if (!("error" in was)) {
+    if (text === rest.text) {
+      if (same) rest.gave = text;
+      else rest.text = "";
+    }
     if (d.over) return leaves(rest);
     return same ? { ...rest, sent: says } : rest;
   }

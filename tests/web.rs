@@ -523,7 +523,9 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     web.call(&stream, "draft", json!({"thread": "claude:c1", "text": "Fix the cart"}));
     let first = web.press(&stream, "say", say("Fix the cart", &target), Some("say-first"));
     assert!(first["result"].is_object(), "{first}");
-    assert_eq!(web.press(&stream, "say", say("Fix the cart", &target), Some("say-first")), first, "the same press again");
+    let mut again = say("Fix the cart", &target);
+    again["n"] = json!(2);
+    assert_eq!(web.press(&stream, "say", again, Some("say-first")), first, "the same press with a later draft");
     soon("it did not arrive", || sent() == "Fix the cart\n");
 
     // a second one waits, also for another window, and goes once
@@ -564,6 +566,8 @@ fn words_reach_the_agent_once_and_those_that_wait_go_in_their_turn() {
     let yes = answer(&asks, "yes-first");
     assert_eq!(yes, json!({"result": true}));
     assert_eq!(answer(&asks, "yes-first"), yes, "the same press again");
+    let no = web.press(&stream, "answer", json!({"thread": "claude:c1", "target": target, "question": asks, "n": [3]}), Some("yes-first"));
+    assert_eq!(no["code"], "changed", "{no}");
     window.until(|v| v["turn"]["text"] == "Done: run npm test");
     assert_eq!(answer(&asks, "yes-later")["code"], "changed");
     assert_eq!(keys(), "1");

@@ -825,9 +825,11 @@ impl Server {
         let Some(key) = ask.key.as_deref().filter(|k| is_key(k)) else {
             return json!({"error": "Send a key of its own with each thing done."});
         };
-        // (what is kept with it is no part of what is done)
+        // Only messages carry draft bookkeeping. On an answer, `n` is the choice itself.
         let mut what = ask.params.clone();
-        if let Some(what) = what.as_object_mut() { for k in ["draft", "over", "seen", "done", "n", "again"] { what.remove(k); } }
+        if matches!(call, Call::Say | Call::Queue | Call::Start) && let Some(what) = what.as_object_mut() {
+            for k in ["draft", "over", "seen", "done", "n", "again"] { what.remove(k); }
+        }
         self.once(key, format!("{} {what}", ask.method), || self.act(ask, key))
     }
 
