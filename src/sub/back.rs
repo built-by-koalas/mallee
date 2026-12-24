@@ -64,6 +64,7 @@ fn add(to: &mut Vec<Closed>, more: Vec<Closed>) {
 /// The agents at work or asking, and the leads they are under, as they are listed now. Off the screen's thread.
 // ponytail: by the state its hooks or plugin say: agy and grok say none, and are not offered
 pub fn note(panes: &[mux::Pane]) {
+    put_away_lost(panes);
     if mux::under() != mallee_mux::Mux::Tmux { return; }
     let Some(_lock) = lock() else { return };
     // (none listed: no server, or the list failed)
@@ -100,6 +101,21 @@ pub fn note(panes: &[mux::Pane]) {
         close::record(panes, p, &super::folder_of(p), p.conversation().to_string(), cwd)
     }).collect();
     let _ = write("working.json", &Working { server, agents, unlisted });
+}
+
+/// A thread with no terminal whose holder is gone without a word (killed, or the computer restarted) goes from the
+/// list, as a pane goes with its server, and is kept among the closed for `mallee sub resume`.
+// ponytail: not in the "These were working. Go on?" offer: whether it was at work can't be told afterwards
+fn put_away_lost(panes: &[mux::Pane]) {
+    for p in panes.iter().filter(|p| crate::wired::is(&p.id) && mallee_driver::wire::lost(&crate::wired::dir(&p.id))) {
+        if !p.conversation().is_empty() {
+            let worktree = super::tag(&p.id, "worktree");
+            let cwd = if worktree.is_empty() { p.cwd.clone() } else { worktree };
+            // one that couldn't be written down stays listed
+            if close::keep(&close::record(panes, p, &super::folder_of(p), p.conversation().to_string(), cwd)).is_err() { continue; }
+        }
+        crate::wired::close(&p.id);
+    }
 }
 
 /// One that was ended on purpose is not offered.

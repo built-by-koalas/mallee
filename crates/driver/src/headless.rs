@@ -5,6 +5,7 @@
 //! Unanswered while in.jsonl has no `control_response` for it. The questions of one request are
 //! put one at a time; their answers, kept beside the stream, go together.
 
+use crate::wire::Unanswered;
 use std::path::Path;
 use std::process::Command;
 
@@ -39,7 +40,7 @@ pub fn start(dir: &Path, argv: &[String], cwd: &Path, task: &str) -> Result<u32,
 pub fn stop(dir: &Path) -> Result<(), String> {
     let pid = std::fs::read_to_string(dir.join("pid")).map_err(|_| format!("{}: nothing started there", dir.display()))?;
     // one that ended took its group with it: its id may be another's by now
-    if dir.join("exit").exists() {
+    if crate::wire::ended(dir) {
         let _ = std::fs::remove_file(dir.join("pid"));
         return Err(format!("{}: it had ended", dir.display()));
     }
@@ -147,11 +148,11 @@ pub(crate) fn tool(name: &str, input: &Value) -> String {
 }
 
 /// Serialize the decision and the write across clients, including intermediate questions.
-pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<String, String> {
+pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<String, Unanswered> {
     let mut input = lock(dir)?;
-    let mut p = pending(dir).ok_or("it asks nothing now")?;
+    let mut p = pending(dir).ok_or(Unanswered::Gone)?;
     if request.is_empty() || p.id != request || asks(&p) != *expected {
-        return Err("The question changed. Check the new choices before answering.".into());
+        return Err(Unanswered::Changed);
     }
     let response = if p.tool == "AskUserQuestion" {
         p.answers.insert(expected.text.clone(), json!(said));

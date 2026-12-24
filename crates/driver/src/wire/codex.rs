@@ -123,13 +123,13 @@ impl Wire for Codex {
         Some(request(dir, r, &seen))
     }
 
-    fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, String> {
+    fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && r["n"].to_string() == request_id).ok_or("It no longer waits")?;
+        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && r["n"].to_string() == request_id).ok_or(super::Unanswered::Gone)?;
         let now = request(dir, r, &seen);
         if now.asks != *expected {
-            return Err("The question changed. Check the new choices before answering.".into());
+            return Err(super::Unanswered::Changed);
         }
         let method = r["method"].as_str().unwrap_or("");
         let params = &r["params"];

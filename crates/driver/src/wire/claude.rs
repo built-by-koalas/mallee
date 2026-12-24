@@ -64,7 +64,7 @@ impl Wire for Claude {
         })
     }
 
-    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, String> {
+    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
         headless::answer(dir, id, expected, said)
     }
 

@@ -190,7 +190,8 @@ pub fn ask_free(pane: &str) -> Result<(), String> {
     if pane.is_empty() { return Ok(()); }
     let owner = tagged(pane, "follower");
     if !has(pane, &owner) { return Ok(()); }
-    if under() != Mux::Tmux { return Err("This agent already has a chat open.".into()); }
+    // (a thread with no terminal keeps its labels in its folder, whatever the multiplexer)
+    if under() != Mux::Tmux && !wired::is(pane) { return Err("This agent already has a chat open.".into()); }
     tag(pane, WANTED, PLEASE);
     let asked = std::time::Instant::now();
     let said = loop {
@@ -213,7 +214,7 @@ pub fn asked_for() -> Vec<String> {
     all.lines().filter_map(|l| {
         let [owner, pane, wanted] = l.split('\t').collect::<Vec<_>>()[..] else { return None };
         (owner == me && wanted == PLEASE).then(|| pane.to_string())
-    }).collect()
+    }).chain(wired::all().into_iter().filter(|w| tagged(w, "follower") == me && tagged(w, WANTED) == PLEASE)).collect()
 }
 
 /// Says no to who asked for this agent.
@@ -4664,5 +4665,22 @@ while True:
         let pane = Pane { id: "%999".into(), agent: "claude".into(), ..Default::default() };
         assert!(matches!(say_to_locked(&pane, "/model fable", None, Who::now()), Err(e) if e.contains("never")));
         assert!(matches!(say_elsewhere(&pane.id, &pane.agent, Some(&pane), "/model fable", None, Who::now()), Err(e) if e.contains("never")));
+    }
+}
+
+#[cfg(test)]
+mod wired_asked_for {
+    use super::*;
+
+    #[test]
+    fn a_thread_with_no_terminal_that_another_wants_is_heard_of() {
+        let (id, dir) = wired::fresh().unwrap();
+        wired::open(&id, &[]).unwrap();
+        tag(&id, "follower", &std::process::id().to_string());
+        assert!(!asked_for().contains(&id));
+        tag(&id, WANTED, PLEASE);
+        assert!(asked_for().contains(&id));
+        wired::close(&id);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

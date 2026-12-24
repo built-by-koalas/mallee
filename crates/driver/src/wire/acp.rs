@@ -531,14 +531,14 @@ impl Wire for Acp {
         open.first().filter(|_| alive(dir)).map(|(n, r)| request(*n, r, &seen(dir).tools))
     }
 
-    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, String> {
+    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let open = open_requests(dir, &mut f);
-        let at = open.iter().position(|(n, _)| n.to_string() == id).filter(|_| alive(dir)).ok_or("It no longer waits")?;
+        let at = open.iter().position(|(n, _)| n.to_string() == id).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
         let (n, r) = &open[at];
         let now = request(*n, r, &seen(dir).tools);
         if at != 0 || now.asks != *expected {
-            return Err("The question changed. Check the new choices before answering.".into());
+            return Err(super::Unanswered::Changed);
         }
         if !now.asks.options.iter().any(|o| o == said) { return Err("This takes one of its choices".into()); }
         let (label, option, _) = options(r).into_iter().find(|o| o.0 == said).ok_or("This takes one of its choices")?;

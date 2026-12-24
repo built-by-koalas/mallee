@@ -2085,7 +2085,11 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
         asks::Reply::Words(text) => text.trim().to_owned(),
         asks::Reply::Note(..) => return Err("This question does not take notes".into()),
     };
-    mallee_driver::wire::at(dir).answer(dir, request, a, &words)
+    use mallee_driver::wire::Unanswered;
+    mallee_driver::wire::at(dir).answer(dir, request, a, &words).map_err(|e| match e {
+        Unanswered::Gone | Unanswered::Changed => CHANGED.to_string(),
+        refused => refused.to_string(),
+    })
 }
 
 pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
@@ -2177,7 +2181,8 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
         let mine = asks::answers(&p.id, a, request);
         let said = answer_stream(&dir, request, a, reply).map_err(|e| {
             asks::refused(&p.id, &mine, &before);
-            format!("mallee sub answer {}: {e}", p.name)
+            // said as it is, for who tells "nothing went" by it
+            if e == CHANGED { e } else { format!("mallee sub answer {}: {e}", p.name) }
         })?;
         who.went(&p.id);
         mux::tag(&p.id, "sent", &now().to_string());

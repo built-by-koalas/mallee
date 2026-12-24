@@ -771,8 +771,10 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         if asks.is_some() { closed.clear(); }
         else if asked && let Some(why) = crate::wired::failure(&t.pane) { closed = format!("The question closed unanswered: {why}"); }
         asked = asks.is_some();
+        // a turn that failed, or an agent that died at work, is said whether or not it was asking
+        let failed = heard.failed.clone().or_else(|| crate::wired::failure(&t.pane)).filter(|_| asks.is_none());
         let state = WindowState {
-            closed: closed.clone(),
+            closed: if closed.is_empty() { failed.map(|why| format!("It failed: {why}")).unwrap_or_default() } else { closed.clone() },
             whole,
             working: mux::tagged(&t.pane, "state") == "busy",
             limit: None,

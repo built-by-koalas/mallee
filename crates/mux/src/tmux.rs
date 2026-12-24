@@ -32,10 +32,20 @@ fn tmux() -> Command {
     c
 }
 
+fn no_pane(id: &str) -> bool {
+    id.strip_prefix("w-").is_some_and(|x| x.len() == 6 && x.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// Runs tmux; its output, or what it said went wrong. Asked through one control client kept for the
 /// whole process where it can be (here, a server running, no line break in what is asked): a program
 /// started each ask is what most of a mallee's time in tmux was, a few a second at rest.
 pub fn run(args: &[&str]) -> Result<String, String> {
+    // A thread with no terminal (`w-` and six of tempfile's) is no pane of tmux's: whoever asks tmux about one is wrong,
+    // and is told so here, loudly in a test.
+    if let Some(w) = args.windows(2).find(|w| matches!(w[0], "-t" | "-s") && no_pane(w[1])) {
+        debug_assert!(false, "tmux asked about a thread with no terminal: {args:?}");
+        return Err(format!("{} has no terminal", w[1]));
+    }
     if let Some(said) = through_control(args) {
         return said;
     }
@@ -1291,5 +1301,18 @@ impl Drop for Control {
             if !matches!(self.child.try_wait(), Ok(None)) { return; }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod door {
+    use super::*;
+
+    // (a debug build stops right there; no tmux is run either way)
+    #[test]
+    #[cfg_attr(debug_assertions, should_panic(expected = "no terminal"))]
+    fn a_thread_with_no_terminal_never_reaches_tmux() {
+        assert!(!no_pane("%12") && !no_pane("w-") && !no_pane("w-checkout"));
+        assert!(run(&["send-keys", "-t", "w-3fAc9x", "Enter"]).is_err());
     }
 }
