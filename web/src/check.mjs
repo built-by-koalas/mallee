@@ -830,6 +830,10 @@ const rules = {
     assert.match(await fable.innerText(), /your rule: never/);
     assert.equal(await list.getByRole("button", { name: /^opus/i }).getAttribute("aria-disabled"), null);
     assert.equal(await list.getByRole("button").first().locator(".cut").innerText().then((t) => t.startsWith("default")), true);
+    // (its own button closes it, and it stays closed)
+    await p.getByRole("button", { name: /^Model:/ }).click();
+    await list.waitFor({ state: "detached" });
+    await p.getByRole("button", { name: /^Model:/ }).click();
     // (typing finds one, and Enter takes it)
     await list.getByRole("textbox", { name: "Find a model" }).fill("opus");
     await p.keyboard.press("Enter");
