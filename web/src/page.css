@@ -302,11 +302,13 @@ th { font-weight: 600; }
 .picks .branch { display: flex; align-items: center; gap: 8px; padding-left: 10px; color: var(--t3); }
 .picks .branch input { min-width: 0; flex: 1; min-height: 30px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 7px; background: var(--bg); color: inherit; font: inherit; }
 @media (max-width: 720px) { .picks .branch { grid-column: 1 / -1; } .picks .branch input { min-height: 44px; font-size: 16px; } }
-.added { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
+.added { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
 .added li { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0 0 0 10px; border: 1px solid var(--line2); border-radius: 8px; }
 .added .cut { min-width: 0; }
 .added canvas { height: 32px; width: auto; max-width: 64px; object-fit: cover; margin-left: -6px; border-radius: 4px; }
 .added li:not(:has(button)) { padding: 4px 10px; }
+.added li.alone { gap: 0; }
+.added li.alone canvas { height: 56px; max-width: 96px; margin: 4px 0 4px -6px; }
 .queue .added { margin: 0; }
 .person .added { margin-bottom: 4px; }
 .added .count { flex: none; color: var(--t3); font-size: 12px; }

@@ -25,11 +25,14 @@ export function Added({ files, label = "Added to the message", onRemove }: { fil
   if (!files?.length) return null;
   return (
     <ul class="added" aria-label={label}>
-      {files.map((f) => (
-        <li key={f.id}>
+      {files.map((f) => {
+        // a picture that can still be taken out is its own name: the words are for those who can't see it
+        const alone = onRemove !== undefined && pictures.has(f.id);
+        return (
+        <li key={f.id} class={alone ? "alone" : undefined} title={alone ? f.name : undefined}>
           <Picture id={f.id} />
-          <span class="cut" title={f.name}>{f.name}</span>
-          {f.size !== undefined && <span class="count">{sizeOf(f.size)}</span>}
+          <span class={alone ? "hidden" : "cut"} title={f.name}>{f.name}</span>
+          {f.size !== undefined && <span class={alone ? "hidden" : "count"}>{sizeOf(f.size)}</span>}
           {onRemove && <button type="button" class="tic" aria-label={`Remove ${f.name}`} title="Remove" onClick={(e) => {
             // (the button goes: the keyboard goes on at the one beside it, or in the box)
             const li = e.currentTarget.parentElement;
@@ -38,7 +41,8 @@ export function Added({ files, label = "Added to the message", onRemove }: { fil
             onRemove(f.id);
           }}><Icon of="close" /></button>}
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }
