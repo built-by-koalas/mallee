@@ -3298,9 +3298,12 @@ impl App {
                     self.looked();
                 }
                 Msg::Deleted(done) => self.deleted(done),
-                Msg::Moved(done) => {
+                Msg::Moved(from, name, done) => {
                     self.moving = false;
+                    let on = self.session.pane();
                     match done {
+                        // gone to another thread meanwhile: it stays in front, and a line says where the moved one is
+                        Ok(to) if !still_on(&on, &from, to.as_deref()) => self.session.note = format!("{name} {}", if to.is_some() { "is in its own terminal now" } else { "is back from its terminal" }),
                         Ok(Some(pane)) => self.screen_of(&pane),
                         Ok(None) => self.session.note.clear(),
                         Err(e) => self.session.note = e,
@@ -5158,7 +5161,7 @@ impl App {
         if std::mem::replace(&mut self.moving, true) { return; }
         self.session.note = says.into();
         let (tx, root, who) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned(), mallee::halt::Who::Person(mallee::acts::now()));
-        thread::spawn(move || drop(tx.send(Msg::Moved(run(&root, &pane, who)))));
+        thread::spawn(move || drop(tx.send(Msg::Moved(pane.id.clone(), pane.name.clone(), run(&root, &pane, who)))));
     }
 
     /// ⌃\: the terminal its note offers, else the thread's own. No other way takes the offer: a button in a thread is its agent's.
@@ -10291,4 +10294,19 @@ mod models_door_tests {
         assert_eq!(app.input.text, "shop unsent words");
         assert!(app.outgoing.is_none());
     }
+}
+
+#[cfg(test)]
+mod moves {
+    #[test]
+    fn a_finished_move_opens_only_on_the_thread_it_was_asked_on() {
+        // on the old one, or followed already to the new: yes. Elsewhere, or on none: no
+        assert!(super::still_on("%5", "%5", Some("w-new111")) && super::still_on("w-new111", "%5", Some("w-new111")) && super::still_on("%5", "%5", None));
+        assert!(!super::still_on("%9", "%5", Some("w-new111")) && !super::still_on("", "%5", None));
+    }
+}
+
+/// Whether the person is still on the thread that moved: `on` what they look at, `from` it was, `to` it went.
+fn still_on(on: &str, from: &str, to: Option<&str>) -> bool {
+    on == from || to == Some(on)
 }

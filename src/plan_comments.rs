@@ -19,7 +19,7 @@ pub(super) fn alone(name: &str, test: impl FnOnce()) {
     // the test's own module, where the caller says none
     let whole = if name.contains("::") { name.to_string() } else { format!("{}::{name}", std::thread::current().name().unwrap().rsplit_once("::").unwrap().0) };
     run.args(["--exact", &whole, "--nocapture"]).current_dir(home.path()).env("MALLEE_PLAN_COMMENTS", "1");
-    for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+    for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
     // (nor a person's own agents' folders)
     for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"] { run.env_remove(var); }
     let out = run.output().unwrap();
