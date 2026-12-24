@@ -214,7 +214,8 @@ mod tests {
             .chain(["src/exact.rs".into()])
             .map(|p| (p.clone(), p.to_lowercase()))
             .collect();
-        let folder = "/tmp/fake-50k-shop";
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
         let names = Arc::new(Names::default());
         names.now.lock().unwrap().last = Some(Arc::new(Listed {
             folder: folder.into(),
