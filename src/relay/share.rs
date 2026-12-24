@@ -202,15 +202,26 @@ pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64)
         .map_err(|e| e.to_string())
 }
 
-/// Whether message `turn` of the conversation is one the person sent.
-pub(super) fn claim(db: &Connection, conversation: &str, _turn: i64, words: &str) -> Result<bool, String> {
+/// Whether message `turn` of the conversation is one the person sent. It uses up one send, the oldest of these
+/// words made before that message, and that send stands for no other message.
+pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, words: &str) -> Result<bool, String> {
     db.execute_batch(SENT).map_err(|e| e.to_string())?;
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND words=?2)",
-        [conversation, words],
-        |r| r.get(0),
+    let e = |e: rusqlite::Error| e.to_string();
+    let had: Option<String> = db
+        .query_row("SELECT words FROM thread_sent WHERE conversation=?1 AND turn=?2", params![conversation, turn], |r| r.get(0))
+        .optional()
+        .map_err(e)?;
+    if let Some(had) = had {
+        return Ok(had == words);
+    }
+    // (one statement, so two readers at once can't both have it)
+    db.execute(
+        "UPDATE thread_sent SET turn=?2 WHERE id=(SELECT id FROM thread_sent
+             WHERE conversation=?1 AND words=?3 AND turn IS NULL AND after<?2 ORDER BY id LIMIT 1)",
+        params![conversation, turn, words],
     )
-    .map_err(|e| e.to_string())
+    .map(|n| n == 1)
+    .map_err(e)
 }
 
 /// What goes out while the agent waits. `own`: a question known to be the agent's own, with its choices.
