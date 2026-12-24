@@ -1065,12 +1065,19 @@ const rules = {
     await chip.locator("canvas").waitFor();
     assert.ok((await chip.boundingBox()).width < 150, "the picture and its × alone");
     await chip.getByRole("button", { name: "Remove shot.png" }).click();
-    await p.locator("canvas").waitFor({ state: "detached" });
+    await p.getByRole("button", { name: "Remove shot.png" }).waitFor({ state: "detached" });
     await p.setViewportSize({ width: 390, height: 844 });
     await p.locator("header.top .day-dots").click();
     const [chooser] = await Promise.all([p.waitForEvent("filechooser"), p.getByRole("menuitem", { name: "Add a photo" }).click()]);
     await chooser.setFiles({ name: "till.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") });
     await p.getByText("till.csv").waitFor();
+    await p.close();
+  },
+  async "a picture added before this window came is drawn small too, and another file is not"() {
+    const p = await open("/t/window?sample=added");
+    const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await chips.filter({ hasText: "receipt.png" }).locator("canvas").waitFor();
+    assert.equal(await chips.filter({ hasText: "stock.csv" }).locator("canvas").count(), 0);
     await p.close();
   },
   async "a pasted picture and a chosen file are added, and go with Send and not before"() {

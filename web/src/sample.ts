@@ -394,6 +394,12 @@ class Host {
     }
   }
 
+  async picture(_id: string): Promise<Blob | undefined> {
+    const c = new OffscreenCanvas(200, 100);
+    c.getContext("2d")?.fillRect(20, 20, 60, 60);
+    return c.convertToBlob();
+  }
+
   async add(thread: string, file: File): Promise<Uploaded> {
     const kept = this.kept.get(thread) ?? new Keeps();
     this.kept.set(thread, kept);

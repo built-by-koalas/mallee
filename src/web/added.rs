@@ -96,6 +96,14 @@ impl Files {
 
     pub fn remove(&self, file: &Added) { if is_id(&file.id) { let _ = std::fs::remove_file(self.path(file)); } }
 
+    /// A picture that was added, for the page to show small again. By its first bytes: nothing else goes out.
+    pub fn shown(&self, id: &str) -> Option<(&'static str, Vec<u8>)> {
+        if !is_id(id) { return None; }
+        let path = ["png", "jpg", "gif", "webp"].iter().map(|e| self.dir.join(format!("{id}.{e}"))).find(|p| p.is_file())?;
+        let (kind, _) = picture(&path).ok()??;
+        std::fs::read(path).ok().map(|bytes| (kind, bytes))
+    }
+
     /// It goes with a message now: from here on its days count.
     pub fn sent(&self, file: &Added) { let _ = std::fs::File::open(self.path(file)).and_then(|f| f.set_modified(SystemTime::now())); }
 
