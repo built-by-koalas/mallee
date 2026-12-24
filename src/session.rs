@@ -4142,7 +4142,8 @@ impl Session {
 
     /// The agent goes on with this model now, and this effort if one was named.
     pub(crate) fn is_on(&mut self, model: String, effort: Option<String>) {
-        self.note = format!("{} is on {model}{}", self.runs(), effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
+        let on = format!("{} is on {model}{}", self.runs(), effort.as_ref().map(|e| format!(" · {e}")).unwrap_or_default());
+        self.note = still_unsent(on, self.refused.as_ref());
         self.model_chosen = now();
         if let Some(effort) = effort { *self.runs_on().1 = effort; }
         let agent = self.runs().to_string();
@@ -4901,8 +4902,25 @@ pub fn model_name(m: &str) -> String {
 /// them, and would offer to send it a second time.
 fn added_file(files: &std::path::Path, path: &str) -> bool { std::path::Path::new(path).parent() == Some(files) }
 
+/// What says that a switch is done takes the place of the line that refused an Enter pressed while it went on: it says so
+/// too, or those words look sent.
+fn still_unsent(said: String, refused: Option<&(String, Instant)>) -> String {
+    match refused {
+        Some((why, at)) if why.contains(crate::switching::GOING) && at.elapsed() < Duration::from_secs(5) => format!("{said} · not sent: press Enter again"),
+        _ => said,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_switch_done_still_says_that_the_enter_before_it_sent_nothing() {
+        let said = |why: &str| super::still_unsent("claude is on haiku".into(), Some(&(why.into(), std::time::Instant::now())));
+        assert_eq!(said(crate::switching::GOING), "claude is on haiku · not sent: press Enter again");
+        assert_eq!(said("The agent asks something now."), "claude is on haiku");
+        assert_eq!(super::still_unsent("claude is on haiku".into(), None), "claude is on haiku");
+    }
+
     #[test]
     fn of_words_from_the_browser_only_an_added_picture_is_pasted_by_itself() {
         let dir = tempfile::tempdir().unwrap();

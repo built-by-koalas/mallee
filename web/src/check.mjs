@@ -1050,6 +1050,36 @@ const rules = {
     await files.nth(1).waitFor({ state: "detached" });
     await p.close();
   },
+  async "a pasted picture is shown small with its ×, there is no + button, and a phone's … has Add a photo"() {
+    const p = await open("/t/window?sample=added");
+    await p.locator("input[type=file]").waitFor({ state: "attached" });
+    assert.equal(await p.locator("label.attach").count(), 0);
+    await box(p).evaluate(async (el) => {
+      const c = new OffscreenCanvas(200, 100);
+      c.getContext("2d").fillRect(0, 0, 200, 100);
+      const data = new DataTransfer();
+      data.items.add(new File([await c.convertToBlob()], "shot.png", { type: "image/png" }));
+      el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+    });
+    const chip = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem").last();
+    await chip.locator("canvas").waitFor();
+    assert.ok((await chip.boundingBox()).width < 150, "the picture and its × alone");
+    await chip.getByRole("button", { name: "Remove shot.png" }).click();
+    await p.getByRole("button", { name: "Remove shot.png" }).waitFor({ state: "detached" });
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.locator("header.top .day-dots").click();
+    const [chooser] = await Promise.all([p.waitForEvent("filechooser"), p.getByRole("menuitem", { name: "Add a photo" }).click()]);
+    await chooser.setFiles({ name: "till.csv", mimeType: "text/csv", buffer: Buffer.from("a,b") });
+    await p.getByText("till.csv").waitFor();
+    await p.close();
+  },
+  async "a picture added before this window came is drawn small too, and another file is not"() {
+    const p = await open("/t/window?sample=added");
+    const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
+    await chips.filter({ hasText: "receipt.png" }).locator("canvas").waitFor();
+    assert.equal(await chips.filter({ hasText: "stock.csv" }).locator("canvas").count(), 0);
+    await p.close();
+  },
   async "a pasted picture and a chosen file are added, and go with Send and not before"() {
     const p = await open("/t/window?sample=shop");
     const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");

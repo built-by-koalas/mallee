@@ -13,7 +13,7 @@ import type { FindAsk, Mark } from "./calls.ts";
 import { Delete, End } from "./Delete.tsx";
 import { Find } from "./Find.tsx";
 import { Keys } from "./Keys.tsx";
-import { heard, itemsOf, markOf, nextWaits, type Act } from "./menu.ts";
+import { heard, itemsOf, PHOTO, markOf, nextWaits, type Act } from "./menu.ts";
 import { Menu, Name } from "./Menu.tsx";
 
 type Where = "list" | "top";
@@ -57,7 +57,9 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
   const act = (what: Act, row: Row, at: Element): void => {
     if (what === "delete" || what === "end") return setOver({ row, at, asks: what });
     close();
-    if (what === "rename") setRenames({ thread: row.thread, where: at.closest(".side") ? "list" : "top" });
+    // (at once: a browser opens its chooser only within the press)
+    if (what === "photo") document.getElementById("add-photo")?.click();
+    else if (what === "rename") setRenames({ thread: row.thread, where: at.closest(".side") ? "list" : "top" });
     else mark(row, markOf(what, row), what === "hide" ? { hidden: false } : what === "archive" ? { archived: false } : undefined);
   };
 
@@ -151,7 +153,7 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
           onClose={close}
         />
       )}
-      {typeof over === "object" && !over.asks && <Menu key={over.row.thread} items={itemsOf(over.row, host)} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
+      {typeof over === "object" && !over.asks && <Menu key={over.row.thread} items={[...(over.at.closest("header.top") && document.getElementById("add-photo") ? [PHOTO] : []), ...itemsOf(over.row, host)]} name={nameOf(over.row)} at={over.at.getBoundingClientRect()} letters={letters} onAct={(what) => act(what, over.row, over.at)} onClose={close} />}
       </Halting.Provider>
       {halts && (
         <StopDialog
