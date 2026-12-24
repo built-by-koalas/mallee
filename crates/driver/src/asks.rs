@@ -294,6 +294,17 @@ fn grok_approval(screen: &str) -> Option<Asks> {
 /// grok's approval with the line that names its step off the screen.
 const GROK_UNREAD: &str = "grok asks to go on";
 
+/// grok 2.0.25's question whether a folder is trusted, known by the keys it says under it: on which side of its words an
+/// option has its key isn't relied on.
+fn grok_trust(screen: &str) -> Option<Asks> {
+    const ASKS: &str = "Do you trust the contents of this directory?";
+    let tail: Vec<&str> = screen.lines().filter(|l| drawn(l)).rev().take(10).collect();
+    let keys = tail.iter().position(|l| l.contains("Enter or y to trust"))?;
+    // (nothing but grok's name and version under it: a screen that only quotes it has a box or a shell there)
+    if keys > 2 || !tail[keys..].iter().any(|l| l.contains(ASKS)) { return None; }
+    Some(Asks { text: ASKS.into(), options: vec!["Yes, proceed".into(), "No, quit".into()], keys: vec!["y".into(), "n".into()], selected: 1, ..Default::default() })
+}
+
 /// What grok's review of its plan asks.
 pub const GROK_PLAN: &str = "grok asks: start this plan?";
 
@@ -412,6 +423,9 @@ pub fn by(agent: &str, screen: &str) -> Option<Asks> {
         return Some(a);
     }
     if own("grok") && let Some(a) = grok_approval(screen) {
+        return Some(a);
+    }
+    if own("grok") && let Some(a) = grok_trust(screen) {
         return Some(a);
     }
     if own("grok") && let Some(a) = keyed(screen) {
@@ -1520,6 +1534,25 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*pressed.borrow(), ["2"]);
+    }
+
+    #[test]
+    fn groks_trust_of_a_folder_is_asked_however_its_keys_are_drawn() {
+        for options in ["      y  Yes, proceed\n      n  No, quit", "      Yes, proceed                 y\n      No, quit                     n", "  y Yes, proceed   n No, quit"] {
+            let screen = format!("   Do you trust the contents of this directory?\n        /private/tmp/shop\n   Grok Build may run or modify contents in this directory,\n       posing security risks.\n{options}\n\n   Enter or y to trust · n or Esc to quit\n\n                   Grok Build  2.0.25 [unified]\n");
+            let a = by("grok", &screen).unwrap_or_else(|| panic!("{screen}"));
+            assert_eq!((a.options, a.keys), (vec!["Yes, proceed".to_string(), "No, quit".into()], vec!["y".to_string(), "n".into()]), "{screen}");
+            // quoted in what it said, with its box under it: no question
+            assert_eq!(by("grok", &format!("{screen}\n  Hello.\n  ╭────╮\n  │ ❯  │\n  ╰── Grok 4.7 (high) ─╯\n  Shift+Tab:mode\n")), None);
+        }
+    }
+
+    /// grok's docs: a plan with comments on it offers "approve w/ comments", and an empty plan the same keys.
+    #[test]
+    fn groks_plan_review_with_comments_is_asked() {
+        let screen = "  │ No plan written yet                                                   │\n  │   a approve w/ comments  |  s request changes  |  c comment  |  q quit plan   │\n  ╰──────────╯\n\n  ╭──────────╮\n  │ ❯ Build anything     │\n  ╰───────── Grok 4.7 (high) · plan approval ─╯\n\n  c:comment  │  a:approve w/ comments  │  q:quit plan  │  Tab:prompt   [unified]\n";
+        let a = on(screen).expect("the review");
+        assert_eq!((a.text.as_str(), a.keys), (GROK_PLAN, vec!["a".to_string(), "q".into()]));
     }
 
     #[test]
