@@ -796,7 +796,7 @@ impl Inbox {
         // words of your own that this page can't take are written where it leads
         let elsewhere = self.pick == self.own && self.file.is_none();
         let enter = key(KeyCode::Enter, "");
-        let send = format!("{} {}", if enter == "Enter" { "↵" } else { enter.as_str() }, if elsewhere { "Open it" } else { "Send answer" });
+        let send = format!("{} {}", enter.as_str(), if elsewhere { "Open it" } else { "Send answer" });
         let mut right = if going { Line::styled(format!("Sending to {}…", item.agent), HOME_META) }
             else if ready { Line::from(vec![Span::styled("↑↓ change  ", HOME_META), button(&send)]) }
             else { Line::styled(key(KeyCode::PageDown, "shows the rest first"), AMBER) };

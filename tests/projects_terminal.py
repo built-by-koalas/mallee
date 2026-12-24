@@ -341,7 +341,7 @@ def check_modes(t, first, last):
             return next(i for i, row in enumerate(rows) if text in row)
         title = at("its modes")
         assert 0 <= at(first) < at(last) < at(draft) < title - 1, screen
-        assert "Send ↵" not in screen and "────" in rows[title - 1] and "────" in rows[title + 5], screen
+        assert "Enter Send" not in screen and "────" in rows[title - 1] and "────" in rows[title + 5], screen
         if draft == "Unsent draft":
             assert at("First line") + 1 == at(draft)
             assert rows[at("First line")].index("❯") == rows[at("❯  You")].index("❯")
@@ -388,21 +388,21 @@ def stats(root: Path):
     t.keys("Down")
     t.expect("› manual")
     t.keys("C-n")
-    opened = t.expect("Send ↵")
+    opened = t.expect("Enter Send")
     assert 0 <= opened.find("sample reply 23") < opened.find("› manual") < opened.find("Keep both"), opened
     t.keys("C-n")
-    t.expect("› manual", absent="Send ↵")
+    t.expect("› manual", absent="Enter Send")
     t.keys("Up", "Enter")
     assert "draft lines" in t.expect("claude in auto", absent="› auto")
     t.keys("C-n")
     chat = t.expect("Chat ·", absent="❯  You").splitlines()
     def column(text):
         return next(row.index(text) for row in chat if text in row)
-    assert column("sample request 23") > column("sample reply 23") and "Send ↵" in chat[-4], chat
+    assert column("sample request 23") > column("sample reply 23") and "Enter Send" in chat[-4], chat
     t.keys("BTab")
     screen = t.expect("› auto")
     assert 0 <= screen.find("sample reply 23") < screen.find("› auto") < screen.find("Keep both") < screen.find("draft lines"), screen
-    t.click("Send ↵")  # dismissed without sending
+    t.click("Enter Send")  # dismissed without sending
     t.expect("draft lines", absent="› auto")
     def bottom(screen):
         return re.findall(r"sample (?:request|reply) \d+", screen)[-1]
@@ -421,7 +421,7 @@ def stats(root: Path):
     tiny = t.expect("› auto")
     assert 0 <= tiny.find("sample request 23") < tiny.find("sample reply 23") < tiny.find("› auto") < tiny.find("draft lines"), tiny
     t.keys("C-n")
-    tiny = t.expect("› auto", absent="Send ↵")
+    tiny = t.expect("› auto", absent="Enter Send")
     assert 0 <= tiny.find("sample request 23") < tiny.find("sample reply 23") < tiny.find("draft lines") < tiny.find("› auto"), tiny
     t.keys("Enter")
     t.expect("draft lines", absent="› auto")
@@ -430,10 +430,10 @@ def stats(root: Path):
     page = t.expect("/native")
     assert 0 <= page.find("❯  /") < page.find("/native"), page
     t.keys("C-u", "C-n", "/")
-    chat = t.expect("Send ↵")
+    chat = t.expect("Enter Send")
     assert 0 <= chat.find("/native") < chat.find("❯  /"), chat
     t.keys("C-u", "C-n")
-    t.expect("Message claude", absent="Send ↵")
+    t.expect("Message claude", absent="Enter Send")
     t.tmux("resize-window", "-t", t.target, "-x", "112", "-y", "32")
     t.expect("sample request 0")
     t.expect("❯  You")
@@ -451,7 +451,7 @@ def stats(root: Path):
     t.tmux("resize-window", "-t", t.target, "-x", "32", "-y", "9")
     page = t.expect("Enter choose")
     t.keys("C-n")
-    chat = t.expect("Send ↵")
+    chat = t.expect("Enter Send")
     for tiny in (page, chat):
         assert "Esc" in tiny and "sample request 23" in tiny and "sample reply 23" in tiny, tiny
         assert "draft row 59" in tiny and "› auto" in tiny, tiny
@@ -568,7 +568,7 @@ def spacing(root: Path):
             draft = next(i for i, line in enumerate(rows) if "draft words" in line)
             status = next(i for i, line in enumerate(rows) if "Esc stop" in line)
             # Canvas flows from the top. Chat reserves its field above the status row.
-            assert "Send ↵" in rows[draft], rows
+            assert "Enter Send" in rows[draft], rows
             if mode == "chat":
                 assert 2 <= status - draft <= 3, rows
             else:
@@ -1235,7 +1235,7 @@ def thread_config(root: Path):
     t.keys("C-u", "Unsent draft")
     screen = t.expect("Unsent draft")
     assert "First street" not in screen
-    assert screen.count("Send ↵") == 1 and "Send ↵" in next(r for r in screen.splitlines() if "Unsent draft" in r), screen
+    assert screen.count("Enter Send") == 1 and "Enter Send" in next(r for r in screen.splitlines() if "Unsent draft" in r), screen
     set_layout("canvas.tools", "hidden", rule, "expanded")
     screen = t.expect("Second street")
     # an expanded tool shows the last lines it printed, how many came before over them
@@ -2130,7 +2130,7 @@ def create(root: Path):
     t.tmux("select-window", "-t", "agent:^")
     t.expect("⌃Z P projects")
     t.keys("second checkout")
-    t.click("Send ↵")
+    t.click("Enter Send")
     for _ in range(100):
         if (repo / "received").exists():
             break
@@ -2848,10 +2848,10 @@ def sidebar_agents(root: Path):
     # Rename names the thread its menu was opened on, wherever the wheel is turned meanwhile.
     to(t, "Other thread")
     t.keys(".", "r")
-    t.expect("⏎ keep")
+    t.expect("Enter keep")
     wheel(t, "Doomed thread")
     t.keys(" two", "Enter")
-    t.expect("Other thread two", absent="⏎ keep")
+    t.expect("Other thread two", absent="Enter keep")
     assert (home / "config/mallee/names").read_text() == "s-other\tOther thread two\n"
     # → and l go into a submenu, and never run Stop or Delete….
     to(t, "fix-auth")
@@ -2861,7 +2861,7 @@ def sidebar_agents(root: Path):
     time.sleep(.4)
     assert "keep it" not in t.expect("Delete…") and auth in alive()
     t.keys("r", "-2", "Enter")
-    t.expect("fix-auth-2", absent="⏎ keep")
+    t.expect("fix-auth-2", absent="Enter keep")
     assert private(home, "display-message", "-pt", auth, "#{@mallee_name}") == "fix-auth-2"
 
     # Its own agent running, Delete only says to stop it; once it has exited, its subs are named.
@@ -2925,7 +2925,7 @@ sys.exit("not asked for here: " + " ".join(sys.argv[1:]))
     hold.touch()
     t.keys(".", "d")
     screen = t.expect("looking at opencode's messages")
-    assert "⏎ delete" not in screen and "keep it" in screen, screen
+    assert "Enter delete" not in screen and "keep it" in screen, screen
     t.keys("Enter")
     time.sleep(1)
     assert "looking at opencode's messages" in t.expect("keep it") and kept.exists(), "Delete was on before it answered"
@@ -2938,13 +2938,13 @@ sys.exit("not asked for here: " + " ".join(sys.argv[1:]))
     # one that came after the look
     hold.unlink()
     t.keys(".", "d")
-    t.expect("⏎ delete")
+    t.expect("Enter delete")
     says("Water the kettles", "And the pans")
     t.keys("Enter")
     t.expect("It was written to since you looked")
     assert kept.exists() and not list(bin.glob("*"))
     t.keys(".", "d")
-    t.expect("⏎ delete")
+    t.expect("Enter delete")
     t.keys("Enter")
     t.expect("Other thread", absent="Water the kettles")
     [copy] = bin.glob("ses_1*.json")
@@ -3243,7 +3243,7 @@ def one_worktree(root: Path):
     t.expect("⌃Z P projects")
     t.keys("half a thought", "C-q", "e", "w")
     screen = t.expect("3 more")   # none has an agent: two, then how many more
-    for words in ("Show one worktree   orchard", "✓ All worktrees", "0 agents", "No agents", "+ New worktree…", "⏎ show"):
+    for words in ("Show one worktree   orchard", "✓ All worktrees", "0 agents", "No agents", "+ New worktree…", "Enter show"):
         assert words in screen, (words, screen)
     t.keys("nothing like it")
     t.expect("No worktree has that", absent="All worktrees")
@@ -3372,7 +3372,7 @@ while True:
     t.expect("Yes, append-only")
     t.expect("Tab or click to answer")
     screen = t.expect("Allow checkpoints")
-    assert "⏎ send" not in screen and "❯ 1" not in screen, "nothing is chosen yet"
+    assert "Enter send" not in screen and "❯ 1" not in screen, "nothing is chosen yet"
     # by keys: Tab gives them to the card, Enter alone sends nothing, Esc gives them back
     t.keys("Tab")
     t.expect("Nothing picked yet")
@@ -3383,11 +3383,11 @@ while True:
     # (a card just come takes no click for a moment)
     time.sleep(.9)
     t.click("Yes, append-only")
-    t.expect("⏎ send")
+    t.expect("Enter send")
     assert not (root / "sent").exists(), (root / "sent").read_bytes()
     time.sleep(.9)
     # clicked just as it asks something else: that is not answered, and its card says so
-    t.click("⏎ send", lambda: ask("Delete the old log?", "Yes, delete it", "Keep it"))
+    t.click("Enter send", lambda: ask("Delete the old log?", "Yes, delete it", "Keep it"))
     t.expect("Yes, delete it")
     # (the question changed, or, drawn already, the card just moved)
     t.expect("Nothing was")
@@ -3401,7 +3401,7 @@ while True:
     t.expect("❯ 2")
     # (a send just come to this row takes no click for a moment)
     time.sleep(.9)
-    t.click("⏎ send")
+    t.click("Enter send")
     def answered(times):
         """The second choice, whole: its mark moved there, then one Enter."""
         got = lambda: (root / "sent").read_bytes() if (root / "sent").exists() else b""
@@ -3417,7 +3417,7 @@ while True:
     t.keys("Tab")
     t.expect("Nothing picked yet")
     t.keys("2")
-    t.expect("⏎ send")
+    t.expect("Enter send")
     t.keys("Enter")
     answered(2)
     print("PASS  a sub's question answered from the thread, and never the one that took its place")

@@ -597,7 +597,7 @@ impl App {
             view::put(frame, x + inner - kind_w.min(inner), y, kind_w.min(inner), Line::from(right));
             self.hits.borrow_mut().push((Rect::new(rect.x + 1, y, rect.width - 2, 1), Hit::Document(i)));
         }
-        let footer = vec![Span::styled("⏎", view::home_key()), Span::styled(" go   ", DIM), Span::styled("x", view::home_key()), Span::styled(" close tab", DIM)];
+        let footer = vec![Span::styled("Enter", view::home_key()), Span::styled(" go   ", DIM), Span::styled("x", view::home_key()), Span::styled(" close tab", DIM)];
         view::put(frame, x, rect.bottom() - 2, inner, Line::from(footer));
     }
 

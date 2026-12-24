@@ -391,7 +391,7 @@ impl RunPage {
         }
         let says = if self.sending.is_some() { Line::styled("  Your answer is on its way…", HOME_META.bg(CARD)) }
             else if grants(option.pick) && !self.whole { Line::styled(format!("  {}", app.keys.questions.hint(&app.keys, KeyCode::PageDown, "shows the rest first")), AMBER.bg(CARD)) }
-            else { Line::from(vec![Span::styled("  ", HOME_META.bg(CARD)), button("↵ Send answer"), Span::styled("  only this answer", HOME_META.bg(CARD))]) };
+            else { Line::from(vec![Span::styled("  ", HOME_META.bg(CARD)), button("Enter Send answer"), Span::styled("  only this answer", HOME_META.bg(CARD))]) };
         rows.push((card(says), Some(Click::Send)));
         (rows, cursor)
     }

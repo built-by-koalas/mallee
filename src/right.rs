@@ -872,8 +872,8 @@ impl Sidebar {
             if self.filtering {
                 Line::from(vec![
                     Span::styled("↑↓", Style::new().fg(accent()).bold()), Span::styled(" select  ", dim()),
-                    Span::styled("↵", Style::new().fg(accent()).bold()), Span::styled(" open  ", dim()),
-                    Span::styled("esc", Style::new().fg(accent()).bold()), Span::styled(" clear", dim()),
+                    Span::styled("Enter", Style::new().fg(accent()).bold()), Span::styled(" open  ", dim()),
+                    Span::styled("Esc", Style::new().fg(accent()).bold()), Span::styled(" clear", dim()),
                 ])
             } else {
                 Line::from(vec![

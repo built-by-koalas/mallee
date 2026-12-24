@@ -191,7 +191,7 @@ def field(screen):
     """The rows of the message being written."""
     rows = [row.split("│")[-1] for row in screen.splitlines()]
     at = max(i for i, row in enumerate(rows) if row.lstrip().startswith("❯"))
-    return "\n".join(row.replace("❯", "").replace("Send ↵", "").strip() for row in rows[at:at + 2])
+    return "\n".join(row.replace("❯", "").replace("Enter Send", "").strip() for row in rows[at:at + 2])
 
 
 def steered(root: Path):
@@ -393,7 +393,7 @@ def queued(root: Path):
     finish.touch()
     until(lambda: "Done: work on the fence" in g.agent("capture-pane", "-pt", "%0"), "the turn's end")
     g.open()
-    screen = g.t.expect("sends · alt ↑")
+    screen = g.t.expect("sends · ⌥↑")
     assert "waits" in screen and "then the gate" in screen, screen
     time.sleep(2)
     assert g.told()[-1] == "work on the fence", g.told()
@@ -540,7 +540,7 @@ def killed(root: Path):
             sent.append("arrived")
         elif "waits" in screen:
             sent.append("waits")
-            assert words in screen and "sends · alt ↑" in screen, screen
+            assert words in screen and "sends · ⌥↑" in screen, screen
             g.t.keys("Enter")
         elif "Delivery unconfirmed" not in screen:
             # it came while the screen was read
@@ -586,7 +586,7 @@ def ended(root: Path):
     g.say("then the gate", key="M-Enter")
     g.t.expect("waits")
     g.signal_agent(signal.SIGKILL)
-    g.t.expect("sends · alt ↑")
+    g.t.expect("sends · ⌥↑")
     g.t.keys("Enter")
     g.t.expect("Done: then the gate", absent="waits")
     g.tells("Plant the peas", "water the beans", "work on the beds", "go on please", "then the corn", "go on please", "work on the fence", "then the gate")

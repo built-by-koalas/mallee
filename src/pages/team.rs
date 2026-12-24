@@ -30,7 +30,7 @@ const LOOK: Duration = Duration::from_millis(700);
 const WARN: Style = Style::new().fg(Color::Yellow);
 /// Names and words stand this far in from the signs, as a thread's do.
 const IN: &str = "   ";
-const SEND: &str = "Send ↵";
+const SEND: &str = "Enter Send";
 
 /// Words typed and not sent, by thread, so they are there again.
 static KEPT: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -936,7 +936,7 @@ mod tests {
         let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
         let lines = drawn(&open);
         assert_eq!(lines[4], "   Read by bo and you · here now: bo", "{lines:#?}");
-        assert!(lines[6].starts_with('─') && lines[7].starts_with("❯  Try the till▏") && lines[7].ends_with("Send ↵"), "{lines:#?}");
+        assert!(lines[6].starts_with('─') && lines[7].starts_with("❯  Try the till▏") && lines[7].ends_with("Enter Send"), "{lines:#?}");
         // a long paste: what is above is said, and can be gone to
         let long: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
         let mut open = Open { words: long.join("\n"), ..open };

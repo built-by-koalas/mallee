@@ -130,7 +130,7 @@ class Shot:
         last = self.rows - 1
         self.want(self.first(last, x, w) == x + MARGIN, "the status line not at the margin", last)
         self.want(not self.words(last - 1, x, w).strip(), "no blank row over the status line", last - 1)
-        box = [y for y in range(self.rows) if "Send ↵" in self.words(y, x, w)]
+        box = [y for y in range(self.rows) if "Enter Send" in self.words(y, x, w)]
         self.want(box == [last - 3], f"the message box is on rows {box}", last)
 
     def box(self, l: int, top: int) -> tuple[int, int]:
@@ -187,7 +187,7 @@ class Shot:
         self.want(not self.words(RULE + 1, x, w).strip(), "no blank row under the tab rule", RULE + 1)
         last = self.rows - 1
         for y in range(RULE + 1, last): self.want(not self.words(y, w - MARGIN, w).strip(), "something in the right margin", y)
-        self.want([y for y in range(self.rows) if "Send ↵" in self.words(y, x, w)] == [last - 3], "the message box not three rows over the last", last)
+        self.want([y for y in range(self.rows) if "Enter Send" in self.words(y, x, w)] == [last - 3], "the message box not three rows over the last", last)
         # the sidebar's keys have the whole last row
         self.want(self.first(last) == 1 and "Esc close" in self.words(last), "the last row not the sidebar's keys, from its column 1", last)
 

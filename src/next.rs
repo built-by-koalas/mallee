@@ -273,7 +273,7 @@ impl App {
             }
             Err(e) => {
                 let look = mallee::sub::maybe_sent(&e);
-                self.session.note = format!("{target}: {e} {}", if look { "Look there: it is not sent again. alt ↑ takes back what waits, the last first." } else { "Kept, to send later." });
+                self.session.note = format!("{target}: {e} {}", if look { "Look there: it is not sent again. ⌥↑ takes back what waits, the last first." } else { "Kept, to send later." });
                 let Some(i) = at else { return };
                 let q = &mut self.queued[i];
                 q.telling = if look { Telling::Look } else { Telling::Waits(Instant::now() + Duration::from_secs(if mallee::acts::passes(&e) { 3 } else { 30 })) };
