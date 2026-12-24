@@ -234,6 +234,9 @@ pub enum Row { Agent, Model, Effort, Does(&'static str) }
 
 /// The agent's terminal in a tmux pane beside mallee; its own screen where there is no tmux.
 const SPLIT_TERMINAL: &str = "Agent terminal in a split";
+/// The panel's row that sends the agent its own /clear or /new.
+const CLEAR: &str = "Clear this thread";
+
 /// What a command about a thread was called, so that typing the old word still finds it.
 fn old_words(name: &str) -> String {
     if name.to_lowercase().contains("thread") { name.to_lowercase().replace("thread", "conversation") } else { String::new() }
@@ -1753,8 +1756,8 @@ impl App {
             else { None };
         let mut rows = if works { vec![("Stop", "esc", None)] } else { vec![] };
         if slash::builtins(now).iter().any(|(n, _)| *n == "compact") { rows.push(("Compact", "", not_now.clone().or(works.then(|| format!("when {now} is done"))))); }
-        // (not "New thread": this one is the agent's own /clear or /new, and ends the thread in place)
-        rows.push(("Start over", "", not_now.or(works.then(|| format!("stop {now} first")))));
+        // (no new thread: this one is the agent's own /clear or /new, and ends the thread in place)
+        rows.push((CLEAR, "", not_now.or(works.then(|| format!("stop {now} first")))));
         rows.push(("Fork to a helper", "ctrl-f", None));
         rows.push(("Review changes", "ctrl-r", None));
         rows.push(("Commands and skills", "/", None));
@@ -1765,6 +1768,7 @@ impl App {
     fn does_right(&self, name: &str) -> String {
         match self.ribbon_does().into_iter().find(|(n, ..)| *n == name) {
             Some((.., Some(why))) => why,
+            Some(_) if name == CLEAR => format!("the agent forgets what was said here  {}", slash::clear_word(&self.session.agent)),
             Some((_, key, _)) if name == "Fork to a helper" => format!("Both work in the same folder.  {}", self.keys.shown(key)),
             Some((_, key, _)) if !key.is_empty() => self.keys.shown(key),
             _ => String::new(),
@@ -1843,7 +1847,7 @@ impl App {
         rows.sort_by_key(|g| matches!(g, Go::Model(a, m) if self.model_why(a, m).is_some()));
         let models = rows.len();
         // (those with a key are among the commands)
-        let own = self.ribbon_does().into_iter().filter(|(name, key, _)| key.is_empty() && mallee::fits(q, name)).map(|(name, ..)| Go::Does(name));
+        let own = self.ribbon_does().into_iter().filter(|(name, key, _)| key.is_empty() && mallee::fits(q, &if *name == CLEAR { format!("{name} /clear new conversation") } else { name.to_string() })).map(|(name, ..)| Go::Does(name));
         for row in own.chain(self.palette()) {
             // (the row in hand is known by what it is: none stands there twice)
             if !rows[models..].contains(&row) { rows.push(row); }
@@ -1851,7 +1855,12 @@ impl App {
         // (of the commands, those with a word that begins so stand first: "re" is Review before "here")
         let begins = |label: &str| q.split_whitespace().all(|w| label.split_whitespace().any(|l| l.to_lowercase().starts_with(&w.to_lowercase())));
         let commands = rows[models..].iter().take_while(|r| matches!(r, Go::Do(..) | Go::Does(_))).count();
-        rows[models..models + commands].sort_by_key(|r| !matches!(r, Go::Do(name, _) | Go::Does(name) if begins(name)));
+        // (and the one that clears a thread stands below them all, never first for "new" or "conversation")
+        rows[models..models + commands].sort_by_key(|r| match r {
+            Go::Does(CLEAR) => 2,
+            Go::Do(name, _) | Go::Does(name) if begins(name) => 0,
+            _ => 1,
+        });
         rows.extend(near);
         rows
     }
@@ -10007,7 +10016,7 @@ mod tests {
             let stop = super::Row::Does("Stop");
             for _ in 0..3 { if app.ribbon_row != stop { app.key(KeyCode::Down.into()); } }
             assert_eq!(app.ribbon_row, stop);
-            app.ribbon_row = super::Row::Does("Start over");
+            app.ribbon_row = super::Row::Does("Clear this thread");
             app.key(KeyCode::Enter.into());
             assert!(app.overlay == super::Overlay::Ribbon);
             // the turn ends as Stop is pressed: not what stands in its place now
@@ -10034,16 +10043,22 @@ mod tests {
             app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
             assert_eq!(app.switch_line(), None);
             // another agent starts with the next message: a command would be that message
-            for row in ["Compact", "Start over"] {
+            for row in ["Compact", "Clear this thread"] {
                 assert!(app.ribbon_does().iter().any(|r| r.0 == row && r.2.as_deref() == Some("claude starts with your next message")), "{row}");
                 app.ribbon_row = super::Row::Does(row);
                 app.key(KeyCode::Enter.into());
                 assert!(app.overlay == super::Overlay::Ribbon && app.session.hand_next.is_some() && !app.session.sending(), "{row}");
             }
-            // "new thread" typed finds one row, the sidebar's: nothing that would end this thread comes before it
-            app.input.set("new thread");
-            let named: Vec<_> = app.panel_found().into_iter().filter(|r| matches!(r, super::Go::Do("New thread", _) | super::Go::Does("New thread" | "Start over"))).collect();
-            assert!(matches!(named[..], [super::Go::Do("New thread", _)]), "{}", named.len());
+            // ⌃K never has two rows of one name, and the row that clears this thread is below New thread, never first
+            for typed in ["", "new", "new thread", "conversation", "thread", "clear"] {
+                app.input.set(typed);
+                let names: Vec<&str> = app.panel_found().iter().filter_map(|r| match r { super::Go::Do(name, _) | super::Go::Does(name) => Some(*name), _ => None }).collect();
+                assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len(), "{typed}: {names:?}");
+                let at = |name| names.iter().position(|n| *n == name);
+                if let (Some(new), Some(clear)) = (at("New thread"), at("Clear this thread")) { assert!(new < clear, "{typed}: {names:?}"); }
+                if ["new", "new thread", "conversation"].contains(&typed) { assert!(at("New thread").is_some() && at("Clear this thread").is_some_and(|c| c > 0), "{typed}: {names:?}"); }
+                if typed == "clear" { assert!(at("Clear this thread").is_some(), "{names:?}"); }
+            }
         });
     }
 

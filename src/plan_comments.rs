@@ -2205,7 +2205,7 @@ fn the_panel_says_what_a_model_is_for_and_why_one_cant_be_chosen() {
         app.session.busy = true;
         let rows = screen(&mut app);
         let at = |words: &str| rows.iter().position(|r| r.contains(words)).unwrap_or_else(|| panic!("{words}: {rows:#?}"));
-        let order = ["╭", "Find a model", "Agent", "Model", "Effort", "Compact", "Start over", "Fork to a helper", "Review changes", "Commands and skills", "╰", "Also in the search results"].map(at);
+        let order = ["╭", "Find a model", "Agent", "Model", "Effort", "Compact", "Clear this thread", "Fork to a helper", "Review changes", "Commands and skills", "╰", "Also in the search results"].map(at);
         assert!(order.is_sorted() && rows[order[0]].contains("Esc") && !rows.iter().any(|r| r.contains("Usage")), "{order:?} {rows:#?}");
         app.session.busy = false;
         // the command that begins with what is typed stands before one that only has it in a word
