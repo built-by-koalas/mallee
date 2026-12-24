@@ -274,7 +274,7 @@ pub fn say_checked(pane: &str, agent: &str, text: &str, quiet: &str, check: impl
     // for the sender to know: the words are there and didn't go
     let unsent = |why: String| partial(format!("{NOT_ENTERED} {}", why.trim_end_matches("Nothing was sent.").trim_end()));
     check(None)?;
-    let (text, images) = paste_images(text,
+    let (text, images) = paste_images(text, |_| true,
         |path, one| paste(pane, path).map_err(|e| after(one, e)),
         || check(None).map_err(unsent))?;
     pasted |= images > 0;
@@ -311,10 +311,10 @@ fn by_keys(agent: &str, text: &str) -> bool {
 }
 
 /// The images that `text` names go in first, each pasted by itself, so that the agent takes it as a picture and doesn't
-/// read its path as words. For every way of sending. `paste` is told whether one is in already; `then` is asked after
+/// read its path as words. For every way of sending; `takes` says of which paths. `paste` is told whether one is in already; `then` is asked after
 /// each has settled. Gives the words without them, and how many went.
-pub fn paste_images(text: &str, paste: impl Fn(&str, bool) -> Result<(), String>, then: impl Fn() -> Result<(), String>) -> Result<(String, usize), String> {
-    let (images, text) = images(text);
+pub fn paste_images(text: &str, takes: impl Fn(&str) -> bool, paste: impl Fn(&str, bool) -> Result<(), String>, then: impl Fn() -> Result<(), String>) -> Result<(String, usize), String> {
+    let (images, text) = images_of(text, takes);
     for (i, path) in images.iter().enumerate() {
         paste(path, i > 0)?;
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -339,7 +339,10 @@ pub fn names_image(text: &str, here: bool) -> bool {
 
 /// The images in what you wrote (a path to an image file, as ⌃V or a drop puts
 /// in), and the words without them.
-fn images(text: &str) -> (Vec<String>, String) {
+fn images(text: &str) -> (Vec<String>, String) { images_of(text, |_| true) }
+
+fn images_of(text: &str, takes: impl Fn(&str) -> bool) -> (Vec<String>, String) {
+    let is_image = |w: &str| is_image(w) && takes(w);
     let images: Vec<String> = text.split_whitespace().filter(|w| is_image(w)).map(String::from).collect();
     if images.is_empty() {
         return (images, text.to_string());
@@ -1006,12 +1009,12 @@ mod tests {
         let (one, two) = (one.to_string_lossy().into_owned(), two.to_string_lossy().into_owned());
         let done = std::cell::RefCell::new(Vec::new());
         let paste = |path: &str, in_already: bool| { done.borrow_mut().push(format!("{path} {in_already}")); Ok(()) };
-        let told = paste_images(&format!("Look {one} {two}"), paste, || { done.borrow_mut().push("looked".into()); Ok(()) });
+        let told = paste_images(&format!("Look {one} {two}"), |_| true, paste, || { done.borrow_mut().push("looked".into()); Ok(()) });
         assert_eq!(told, Ok(("Look".into(), 2)));
         assert_eq!(*done.borrow(), [format!("{one} false"), "looked".into(), format!("{two} true"), "looked".into()]);
         // what is seen after one stops the next
         done.borrow_mut().clear();
-        assert_eq!(paste_images(&format!("{one} {two}"), paste, || Err("It asks.".into())), Err("It asks.".into()));
+        assert_eq!(paste_images(&format!("{one} {two}"), |_| true, paste, || Err("It asks.".into())), Err("It asks.".into()));
         assert_eq!(done.borrow().len(), 1);
         for p in [one, two] { let _ = std::fs::remove_file(p); }
     }

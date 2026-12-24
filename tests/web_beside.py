@@ -1793,7 +1793,8 @@ def plan_wordless(g):
 def plan_replies(g):
     """A plan that waits, its agent at rest: comments and Start from a page."""
     w, file = g.window, g.home / ".claude/plans/shop.md"
-    w.say("plan rests file shop")
+    g.quiet()  # (right after the setup's message another from the browser is refused, and nothing is sent)
+    r = w.say("plan rests file shop"); print("SAY", r, flush=True)
     until(lambda: "plan rests file shop" in g.told() and w.state.get("plan"), "the plan in the browser")
     g.quiet()
     def do(method, press=None, **more): return w.do(method, press, **dict(dict(thread=w.thread, target=w.state["target"], version=read()["version"]), **more))

@@ -15,6 +15,9 @@ const IDEAS = ["Explain to me what is in this folder", "Find something that does
 
 const whereOf = (s: Start): Where => ({ project: s.project ?? KOALA, agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
+// Not before a picture was seen to go with a new thread's first words: until then it goes with the next message.
+const FIRST: boolean = false;
+
 export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
   const home = props.under !== undefined;
   const { ask, up, desk, host } = props;
@@ -46,12 +49,12 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
   const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
   const added = (box.files?.length ?? 0) > 0;
   const ready = up && !starting && !box.adding && (box.text.trim() !== "" || added) && (koala || at?.project !== undefined) && at?.agent !== undefined;
-  // (as in a thread's box: no button unless mallee says that this agent takes files)
-  const adds = at?.agent?.adds;
+  // (as in a thread's box: nothing unless mallee says that this agent takes files)
+  const adds = props.agents?.find((a) => a.name === at?.agent?.name)?.adds;
   const take = (files: File[]): void => {
     if (files.length === 0 || !up || starting) return;
-    if (adds === true) void desk.add(NEW, files);
-    else desk.refuse(NEW, adds ?? "Files can't be added to a new thread yet.");
+    if (FIRST && adds === true) void desk.add(NEW, files);
+    else desk.refuse(NEW, adds === true ? "Nothing was added. Send the picture with your next message." : (adds ?? "Files can't be added to a new thread yet."));
   };
   useDrop(take);
   const start = (): void => {
@@ -92,7 +95,7 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
             <Added files={box.files} onRemove={(id) => void desk.unadd(NEW, id)} />
             <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
             <div class="under">
-              {adds === true && <Attach off={!up || starting} onAdd={take} />}
+              {adds === true && (FIRST ? <Attach off={!up || starting} onAdd={take} /> : <span class="count">Send the picture with your next message</span>)}
               {box.adding && <span class="count" role="status">Adding…</span>}
               <span class="hint">{!up ? "Not connected. Your words are kept." : box.text.trim() !== "" && !starting && "Enter starts, Shift+Enter makes a new line"}</span>
               <button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button>
