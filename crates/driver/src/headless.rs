@@ -23,7 +23,10 @@ pub const FLAGS: [&str; 11] = ["-p", "--input-format", "stream-json", "--output-
 /// folder: in.jsonl followed from its first line, out.jsonl and err.log written.
 pub fn pipe(dir: &Path, run: &str) -> String {
     let q = |f: &str| quote(&dir.join(f).to_string_lossy());
-    format!("tail -n +1 -f {} | {run} > {} 2> {}", q("in.jsonl"), q("out.jsonl"), q("err.log"))
+    // GNU tail looks once a second where it can't watch a file (a container's overlay, a network home): every
+    // line to the agent would wait that long. BSD's watches, and has no -s.
+    let often = "$(tail --version 2>/dev/null | grep -q GNU && echo -s.1)";
+    format!("tail {often} -n +1 -f {} | {run} > {} 2> {}", q("in.jsonl"), q("out.jsonl"), q("err.log"))
 }
 
 /// Starts claude's line (`argv`, as agents::argv made it) headless on a stream folder, in `cwd`, in a
