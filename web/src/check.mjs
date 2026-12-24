@@ -518,6 +518,21 @@ const rules = {
     }
     await p.close();
   },
+  async "the one tooltip leaves the button it was at: only the button it names now points at its words"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 844 } });
+    await p.goto(`${AT}/t/till?sample=shop`);
+    await p.locator(".column .prose").first().waitFor();
+    const [first, second] = [p.getByRole("button", { name: "Show the work" }), p.locator(".main header tip-at > :not([aria-label='Show the work']):visible").first()];
+    await p.keyboard.press("Tab"); // (focus() alone shows it only where the keyboard was used last)
+    await first.focus();
+    await p.locator("ui-tooltip-content:visible").waitFor({ timeout: 2000 });
+    await second.hover();
+    const name = await second.getAttribute("aria-label");
+    await p.locator("ui-tooltip-content:visible").filter({ hasText: name }).waitFor({ timeout: 2000 });
+    const described = await p.locator("[aria-describedby='tip-words']").evaluateAll((all) => all.map((e) => e.getAttribute("aria-label")));
+    assert.deepEqual(described, [name]);
+    await p.close();
+  },
   async "one card a file; looked at, it folds, stays so, and its head stays while its lines pass"() {
     const p = await browser.newPage({ viewport: { width: 1280, height: 500 } });
     await p.goto(`${AT}/t/till/changes?sample=shop`);
