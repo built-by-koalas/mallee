@@ -152,7 +152,9 @@ impl Opened {
                 (asks["command"], asks["text"]) = (json!(command), json!(rest));
             }
             // its folder is the one that counts, said once: the card's own line, not a second folder over it
-            if let Some((text, its, why)) = asks["text"].as_str().map(crate::wired::fields) {
+            // (only once the command is apart from them: a line of it can read like one)
+            let apart = asks["command"].is_string() || now.as_ref().is_some_and(|q| q.command.is_none());
+            if let Some((text, its, why)) = asks["text"].as_str().filter(|_| apart).map(|text| crate::wired::request_fields(&s.agent, text)) {
                 asks["text"] = json!(text);
                 if let Some(its) = its {
                     if its != folder { asks["elsewhere"] = json!(true); }
