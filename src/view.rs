@@ -4825,7 +4825,7 @@ pub(super) fn layout_editor(app: &App, edit: &crate::tui::Editor, frame: &mut Fr
     let window_cards = !searching && edit.page == Page::Window && area.width >= 96 && area.height >= 20;
     let (w, h) = (area.width.min(if window_cards { 110 } else { 86 }), area.height.min(if window_cards { 28 } else { 26 }));
     let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-    frame.render_widget(Clear, rect);
+    wipe(frame, rect.y, rect.bottom()); // its whole rows: beside it only halves of words would be left
     if w < 18 || h < 7 {
         let label = app.keys.layout.hint(&app.keys, KeyCode::Esc, "cancel");
         actions(app, frame, 0, 0, w, &[(&label, Hit::LayoutKey(KeyCode::Esc))]);
@@ -5164,7 +5164,7 @@ pub(super) fn help(help: &mut crate::Help, keys: &crate::keys::Keys, vim_keys: b
     let (w, h) = (area.width.min(64), area.height.min(24));
     if w < 8 || h < 5 { return; }
     let rect = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
-    frame.render_widget(Clear, rect);
+    wipe(frame, rect.y, rect.bottom()); // its whole rows: beside it only halves of words would be left
     let query = help.filter.to_lowercase();
     let (label, rows, hint) = match &help.hooks {
         Some(status) => ("Agent hooks", hook_rows(status, &query, w as usize - 4), keys.hint("enter", "refresh")),
