@@ -1347,6 +1347,28 @@ fn with_files(line: &str) -> Option<String> {
     Some(told.to_string())
 }
 
+/// Of tui.toml, only what the page follows too: which layout, and in each what is folded or hidden. Only these words go
+/// out, never what the file says. `write` is the file that held the layout before tui.toml did (the library has no `tui`).
+fn layout_told(source: &str, write: &str) -> Value {
+    let file: toml::Table = source.parse().unwrap_or_default();
+    let mode = match file.get("mode").and_then(|v| v.as_str()) {
+        Some("canvas") => "canvas",
+        Some("chat") => "chat",
+        _ if write.trim() == "canvas" => "canvas",
+        _ => "chat",
+    };
+    let look = |layout: &str| {
+        let t = file.get(layout).and_then(|v| v.as_table());
+        let detail = |key: &str| match t.and_then(|t| t.get(key)).and_then(|v| v.as_str()) {
+            Some("expanded") => "expanded",
+            Some("hidden") => "hidden",
+            _ => "folded",
+        };
+        json!({"tools": detail("tools"), "thoughts": detail("thoughts"), "turn_stats": t.and_then(|t| t.get("turn-stats")).and_then(|v| v.as_bool()).unwrap_or(true)})
+    };
+    json!({"mode": mode, "canvas": look("canvas"), "chat": look("chat")})
+}
+
 /// All the child says, until it ends or nobody takes it.
 fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>) {
     let mut out = BufReader::new(out);
@@ -1368,7 +1390,9 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             }
             let host = hello["host"].take();
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
-            let hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
+            let mut hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
+            let file = |name: &str| std::fs::read_to_string(crate::config_file(name)).unwrap_or_default();
+            hello["layout"] = layout_told(&file("tui.toml"), &file("write"));
             // only this computer's threads
             if send.send(hello.to_string()).is_err() || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
             continue;
@@ -2189,5 +2213,20 @@ mod tests {
         assert!(parse_usage_by(Some(&json!(["agent", "thread"]))).is_ok());
         assert!(parse_usage_by(Some(&json!(["bad"]))).is_err());
         assert!(parse_usage_by(None).unwrap() == vec![mallee_threads::usage::By::Agent]);
+    }
+}
+
+#[cfg(test)]
+mod told_tests {
+    use super::layout_told;
+    use serde_json::json;
+
+    #[test]
+    fn the_page_is_told_the_layout_in_fixed_words_and_nothing_else() {
+        let plain = json!({"tools": "folded", "thoughts": "folded", "turn_stats": true});
+        assert_eq!(layout_told("", ""), json!({"mode": "chat", "canvas": plain, "chat": plain}));
+        assert_eq!(layout_told("not toml [", "canvas")["mode"], "canvas");
+        let told = layout_told("mode = \"canvas\"\nsecret = \"x\"\n[canvas]\ntools = \"<script>\"\nthoughts = \"hidden\"\nturn-stats = false\n", "");
+        assert_eq!(told, json!({"mode": "canvas", "canvas": {"tools": "folded", "thoughts": "hidden", "turn_stats": false}, "chat": plain}));
     }
 }

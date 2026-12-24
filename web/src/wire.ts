@@ -107,6 +107,8 @@ export interface Turn {
   seconds?: number;
   /** Markdown */
   plan?: string;
+  /** what the reply took, on its last turns, where the agent says: several of one `message` each say it so far */
+  usage?: { message: string; model: string; out: number };
 }
 
 /** Which running agent was looked at. Opaque: what is sent goes to exactly this one, or nowhere. */
@@ -257,10 +259,13 @@ export interface OpenState {
   transcript?: boolean;
 }
 
+export interface Look { tools: "folded" | "expanded" | "hidden"; thoughts: "folded" | "expanded" | "hidden"; turn_stats: boolean }
+export interface LayoutTold { mode: "canvas" | "chat"; canvas: Look; chat: Look }
+
 /** One line of the stream. An event with another name is passed over. */
 export type FromServer =
   /** first, on each connection: `stream` goes with everything the page sends */
-  | { event: "hello"; stream: string; host: string; version: string; os: "mac" | "linux" }
+  | { event: "hello"; stream: string; host: string; version: string; os: "mac" | "linux"; /** of tui.toml, what the page follows too */ layout?: LayoutTold }
   /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer in it: that says nothing
    *  of the thread, which can be open here. `machines`, whole each time and this computer first, says how many aren't in it,
    *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or

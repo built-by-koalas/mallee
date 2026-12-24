@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "../Marks.tsx";
+import { LayoutRow } from "../talk/Mode.tsx";
 import type { Item } from "./menu.ts";
 import { Over, step } from "./Over.tsx";
 import "./find.css";
@@ -37,6 +38,7 @@ export function Menu({ items, name, at, letters, onAct, onClose }: { items: read
             <Icon of={ICONS[i.act]} /><span class="cut">{i.label}{i.why !== undefined && <small> {i.why}</small>}{i.says !== undefined && <small class="mn-says">{i.says}</small>}</span>{letters && <kbd>{i.key}</kbd>}
           </button>
         ))}
+        <LayoutRow onDone={onClose} />
       </div>
     </Over>
   );
