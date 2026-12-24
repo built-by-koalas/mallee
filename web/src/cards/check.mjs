@@ -24,6 +24,8 @@ async function open(thread, { clock, ...more } = {}, and = "") {
   if (clock === "still") await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 10_000);
   await page.locator(".side a", { hasText: thread }).first().click();
   if (clock === "still") await page.clock.runFor(STILL);
+  // (the start page has a card of its own, so the thread's is waited for only once that page is gone)
+  await page.locator(".main .gl-scroll").waitFor({ state: "detached" });
   await page.locator(".q").waitFor();
   return page;
 }
