@@ -231,12 +231,14 @@ impl Heard {
 }
 
 /// The command a permission asks about, and what its text says beside it: for drawing alone (the text is what is judged
-/// and answered). By the request's own `command`, where the text has all of it.
+/// and answered). A request doesn't carry its command apart: it is the longest `command` its stream names that the text
+/// has whole, so the command and the rest are always all of the text.
 pub fn command_of(dir: &std::path::Path, text: &str) -> Option<(String, String)> {
-    // asked for at each frame: the stream is read once for each question
-    static LAST: std::sync::Mutex<Option<(PathBuf, String, Option<(String, String)>)>> = std::sync::Mutex::new(None);
+    // asked for at each frame: the stream is read once for each question, also with two threads' questions in turns
+    type Found = (String, Option<(String, String)>);
+    static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Found>>> = std::sync::LazyLock::new(Default::default);
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((of, said, found)) = &*last && of == dir && said == text { return found.clone(); }
+    if let Some((said, found)) = last.get(dir) && said == text { return found.clone(); }
     let asked = text.strip_prefix("Allow it? Ran ")?;
     // every `command` the stream names, as the text would say it; the longest the text has whole
     fn commands(v: &serde_json::Value, out: &mut Vec<String>) {
@@ -255,7 +257,7 @@ pub fn command_of(dir: &std::path::Path, text: &str) -> Option<(String, String)>
     }
     let found = all.into_iter().filter(|c| !c.is_empty() && asked.strip_prefix(c.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('\n')))
         .max_by_key(String::len).map(|c| { let rest = asked[c.len()..].trim_start_matches('\n').to_string(); (c, rest) });
-    *last = Some((dir.to_path_buf(), text.to_string(), found.clone()));
+    last.insert(dir.to_path_buf(), (text.to_string(), found.clone()));
     found
 }
 
