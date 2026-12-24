@@ -1797,6 +1797,10 @@ fn wired_rules_in(agent: &str, memory: &str, home: &std::path::Path) -> String {
     if crate::hooks::has_memory_hook_in_home(agent, home) { String::new() } else { memory.to_string() }
 }
 
+pub(crate) fn factory_room(root: &str, panes: &[mux::Pane]) -> Result<bool, String> {
+    queue::room(&tmux::session(root), panes, u128::MAX)
+}
+
 pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
@@ -2189,7 +2193,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (pane, name, stream) = names::with_claim(group, || {
         let panes = mux::try_all_panes()?;
         let name = names::choose(&panes, explicit, &shown, &branch, agent, compare)?;
-        let queued = mux::factory_run().is_none() && !queue::room(&session, &panes, u128::MAX)?;
+        let queued = !queue::room(&session, &panes, u128::MAX)?;
+        if queued && mux::factory_run().is_some() {
+            return Err("The last helper slot was taken. Nothing was started. Recheck the run before retrying.".into());
+        }
         if queued && given {
             return Err("Helper limit reached. This start takes its task at launch and cannot queue. Nothing was started.".into());
         }

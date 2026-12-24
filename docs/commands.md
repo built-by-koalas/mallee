@@ -212,7 +212,7 @@ Use the full name from any checkout on the same server, including for nested sub
 
 Run `mallee sub limit 4` to let four helpers work at once in this checkout. The setting persists locally. The default is `off`. With a limit, `sub start` opens fresh helpers and holds extra tasks in start order. Their terminals can open before their work begins. A helper asking for approval keeps its slot. Completion, failure or stopping a helper frees one.
 
-Use `mallee sub list` to see queued helpers and `mallee sub stop <name>` to cancel one. `mallee stop --work` pauses delivery until `mallee lift`. Lowering the limit leaves ongoing turns alone. The limit applies to helper starts, excluding factory runs, direct follow-up messages and manual input. Claude and Pi terminal tasks that require an image at launch are refused if all slots are occupied.
+Use `mallee sub list` to see queued helpers and `mallee sub stop <name>` to cancel one. `mallee stop --work` pauses delivery until `mallee lift`. Lowering the limit leaves ongoing turns alone. The limit applies to helper starts including factory steps in this checkout. Direct follow-up messages and manual input are excluded. Claude and Pi terminal tasks that require an image at launch are refused if all slots are occupied.
 
 Use `mallee sub model claude:sonnet till --fresh` to start a new thread for `till`. The first message includes the goal, latest request, reported progress, up to eight recent commit IDs and outstanding work. Mallee extracts short excerpts locally. It skips the transcript file and recap model call. Check the original thread for details the excerpts may miss.
 

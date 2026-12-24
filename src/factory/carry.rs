@@ -627,6 +627,14 @@ impl Carrier {
             // the person's own step: the next look draws its question
             return self.update(|r| r.steps[i].attempts.push(next)).map(|_| ());
         };
+        if i > 0 && let Some(why) = unproven(run, i - 1) {
+            return self.update(|r| pause(r, &why)).map(|_| ());
+        }
+        // Leave the attempt unstarted so drift and proof are checked again when a slot opens.
+        if !sub::factory_room(&wt, panes)? {
+            std::thread::sleep(LOOK * 2);
+            return Ok(());
+        }
         let choice = choice.clone().ok_or("No agent was chosen for this step")?;
         if step.gate == Some(Gate::Review) {
             // Blockers of a pass that was cut off are not lost with it.
