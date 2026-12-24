@@ -318,11 +318,14 @@ fn access_is_the_union_of_grants_and_rejoining_restores_none_of_them() {
     };
     s.ada.changed(s.path(), "lab", json!({"action":"group_create","group":"design"}));
     s.ada.changed(s.path(), "lab", json!({"action":"group_add","group":"design","account":"bo"}));
+    let kept = |kind, target| {
+        s.ada.kept(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":kind,"target":target}))
+    };
     grant("thread_share", "group", "design");
-    grant("thread_unshare", "account", "bo");
+    kept("account", "bo");
     assert_eq!(b.request(READ)["op"], "end");
     grant("thread_share", "account", "bo");
-    grant("thread_unshare", "group", "design");
+    kept("group", "design");
     assert_eq!(b.request(READ)["op"], "end");
     grant("thread_share", "group", "design");
     s.ada.changed(s.path(), "lab", json!({"action":"remove","account":"bo"}));

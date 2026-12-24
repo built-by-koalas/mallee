@@ -177,6 +177,11 @@ impl Client {
     fn changed(&self, dir: &Path, org: &str, command: Value) {
         assert_eq!(self.manage(dir, org, command.clone()), json!({"op":"changed"}), "{org} {command}");
     }
+    /// Taken away, and the reply says bo reads all the same.
+    fn kept(&self, dir: &Path, org: &str, command: Value) {
+        let said = json!({"op":"changed","still":["bo can still read lab/l"]});
+        assert_eq!(self.manage(dir, org, command.clone()), said, "{org} {command}");
+    }
     fn credentials(&self) -> Value {
         serde_json::to_value(&self.session).unwrap()
     }
