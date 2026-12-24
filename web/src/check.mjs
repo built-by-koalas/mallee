@@ -707,6 +707,24 @@ const rules = {
     await p.getByText("Done: Go").waitFor();
     assert.equal(await p.getByText("You stopped").count(), 0);
   },
+  async "nor does it where Stop comes late: a second click as it appears, long after the first"() {
+    const p = await open("/t/window?sample=shop");
+    await box(p).fill("Go");
+    await p.evaluate(() => {
+      // (the page is busy for a while after the press, as on a slow machine: Stop comes long after it)
+      addEventListener("click", (e) => e.isTrusted && setTimeout(() => { const from = performance.now(); while (performance.now() - from < 900); }), { capture: true, once: true });
+      const watch = new MutationObserver(() => {
+        const stop = document.querySelector(".stop");
+        if (!stop) return;
+        watch.disconnect();
+        stop.click();
+      });
+      watch.observe(document.body, { subtree: true, childList: true, attributes: true });
+    });
+    await send(p).click();
+    await p.getByText("Done: Go").waitFor();
+    assert.equal(await p.getByText("You stopped").count(), 0);
+  },
   async "the keyboard goes on in the message box when its button is gone"() {
     const p = await open("/t/window?sample=shop");
     const at = () => p.evaluate(() => document.activeElement.tagName);
