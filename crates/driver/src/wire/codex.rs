@@ -532,6 +532,7 @@ struct Seen {
     /// Replies still to match (RPC ID, receipt). Older streams kept the number separately.
     unmatched: Vec<(Value, Option<Value>)>,
     legacy: usize,
+    receipts_ok: bool,
     closed: Vec<u64>,
     /// file changes by thread and item id
     changes: HashMap<(String, String), Value>,
@@ -555,15 +556,17 @@ impl Seen {
         let (told, told_to) = super::read_lines(&dir.join("in.jsonl"), s.told, true);
         (s.heard, s.told) = (heard_to, told_to);
         for t in told {
-            if t["method"] == "turn/start" { s.asked_turns.push(t["id"].clone()); }
-            if !t["method"].is_string() {
+            // A conflicting method cannot hide a reply or its receipt.
+            if !t["method"].is_string() || t.get("result").is_some() || t.get("error").is_some() || t.get("_meta").is_some() {
                 s.unmatched.push((t["id"].clone(), t.get("_meta").map(|m| m["mallee"].clone())));
+            } else if t["method"] == "turn/start" {
+                s.asked_turns.push(t["id"].clone());
             }
         }
         for l in heard {
             s.take(l);
         }
-        s.match_replies(dir);
+        s.receipts_ok = s.match_replies(dir);
         s.open.retain(|r| !r["n"].as_u64().is_some_and(|n| s.closed.contains(&n)));
         for n in s.closed.drain(..) {
             let _ = std::fs::remove_file(half(dir, &json!(n)));
@@ -573,14 +576,20 @@ impl Seen {
     }
 
     // A reply may arrive before we have read its request. Never guess its number from the RPC ID.
-    fn match_replies(&mut self, dir: &Path) {
-        let mut old = Vec::new();
-        if self.unmatched.iter().any(|(_, n)| n.is_none()) {
-            let path = dir.join("answered.jsonl");
-            let (numbers, end) = super::read_lines(&path, 0, true);
-            if !std::fs::metadata(path).is_ok_and(|m| m.len() == end) { return; }
-            old = numbers;
-        }
+    fn match_replies(&mut self, dir: &Path) -> bool {
+        if self.open.is_empty() && self.unmatched.is_empty() { return true; }
+        let path = dir.join("answered.jsonl");
+        let old = match std::fs::metadata(&path) {
+            Ok(m) if m.is_file() => {
+                let (numbers, end) = super::read_lines(&path, 0, true);
+                if end != m.len() || numbers.iter().any(|v| !v.as_u64().is_some_and(|n| n > 0 && n <= self.count)) {
+                    return false;
+                }
+                numbers
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return false,
+            _ => Vec::new(),
+        };
         self.unmatched.retain(|(id, receipt)| {
             let Some(n) = receipt.as_ref().or_else(|| old.get(self.legacy)).and_then(Value::as_u64) else { return true };
             if self.issued.get(&n) != Some(id) { return true; }
@@ -589,11 +598,16 @@ impl Seen {
             self.closed.push(n);
             false
         });
+        if !self.unmatched.is_empty() || self.legacy > old.len() { return false; }
+        // The old receipt can survive the reply itself, including after a matched pair.
+        let spare = &old[self.legacy..];
+        if !spare.is_empty() { self.close(|r| spare.contains(&r["n"])); }
+        true
     }
 
     /// Under the send lock this must include every earlier reply, even after a short read.
     fn requests(&self, dir: &Path) -> Result<&[Value], &'static str> {
-        if !self.open.is_empty() && (!self.unmatched.is_empty() || self.told == 0 ||
+        if !self.open.is_empty() && (!self.receipts_ok || self.told == 0 ||
             !std::fs::metadata(dir.join("in.jsonl")).is_ok_and(|m| m.len() == self.told)) {
             return Err("Could not read all earlier replies. Check the thread before answering.");
         }

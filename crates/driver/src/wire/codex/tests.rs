@@ -176,6 +176,50 @@ fn an_old_reply_requires_its_separate_receipt() {
 }
 
 #[test]
+fn a_spare_receipt_after_an_old_pair_prevents_a_retry() {
+    let (_run, dir, mut out) = stream("spare-receipt");
+    for id in [17, 18] {
+        write(&mut out, &json!({"id":id,"method":COMMAND,"params":{"threadId":"th-1","turnId":"tu-1","command":"pwd"}})).unwrap();
+    }
+    write(&mut lock(&dir).unwrap(), &json!({"id":17,"result":{"decision":"accept"}})).unwrap();
+    let receipts = dir.join("answered.jsonl");
+    std::fs::write(&receipts, "1\n").unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    assert_eq!(q.id, "2");
+    let before = std::fs::read(dir.join("in.jsonl")).unwrap();
+    for entries in ["1\n2\n", "1\n2", "1\nnull\n", "1\nbad\n"] {
+        std::fs::write(&receipts, entries).unwrap();
+        SEEN.lock().unwrap().remove(&dir);
+        assert!(Codex.answer(&dir, &q.id, &q.asks, "Yes").is_err(), "{entries:?}");
+        assert!(Codex.pending(&dir).is_none());
+        assert_eq!(std::fs::read(dir.join("in.jsonl")).unwrap(), before);
+    }
+}
+
+#[test]
+fn a_method_cannot_hide_a_reply_or_its_receipt() {
+    let (_run, dir, mut out) = stream("conflicting-method");
+    write(&mut out, &json!({"id":18,"method":COMMAND,"params":{"threadId":"th-1","turnId":"tu-1","command":"pwd"}})).unwrap();
+    let q = Codex.pending(&dir).unwrap();
+    let log = dir.join("in.jsonl");
+    let start = std::fs::read(&log).unwrap();
+    for reply in [
+        json!({"id":18,"method":"","result":{"decision":"accept"},"_meta":{"mallee":1}}),
+        json!({"id":18,"method":"turn/start","result":{"decision":"accept"}}),
+        json!({"id":18,"method":"turn/start","error":{"code":-32601}}),
+        json!({"id":18,"method":"turn/start","_meta":{"mallee":1}}),
+    ] {
+        std::fs::write(&log, &start).unwrap();
+        write(&mut lock(&dir).unwrap(), &reply).unwrap();
+        let before = std::fs::read(&log).unwrap();
+        SEEN.lock().unwrap().remove(&dir);
+        assert!(Codex.answer(&dir, &q.id, &q.asks, "Yes").is_err(), "{reply}");
+        assert!(Codex.pending(&dir).is_none());
+        assert_eq!(std::fs::read(&log).unwrap(), before);
+    }
+}
+
+#[test]
 fn a_damaged_saved_answer_cannot_reopen_the_first_field() {
     let (_run, s) = run("broken-field", "ask-same", &[]);
     Codex.start(&s).unwrap();
@@ -700,8 +744,7 @@ fn half_answers_go_also_when_the_request_is_seen_closed_before_its_turn_ends() {
     Codex.start(&s).unwrap();
     let first = asked(&s.dir);
     Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
-    // An older stop wrote the reply and then its number, before codex said the turn ended.
-    write(&mut lock(&s.dir).unwrap(), &json!({"id":9,"result":{"answers":{}}})).unwrap();
+    // The earlier driver's receipt survives even if the reply itself is lost.
     std::fs::write(s.dir.join("answered.jsonl"), format!("{}\n", first.id)).unwrap();
     assert!(Codex.pending(&s.dir).is_none() && Codex.state(&s.dir) == Some(State::Working));
     assert!(!s.dir.join(format!("answers-{}.json", first.id)).exists());
