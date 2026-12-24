@@ -544,6 +544,27 @@ const rules = {
       await p.close();
     }
   },
+  async "a changed picture stands before and after, side by side or one over the other, a new or deleted one alone, one too big in words"() {
+    for (const [width, beside] of [[2560, true], [390, false]]) {
+      const p = await browser.newPage({ viewport: { width, height: 1600 } });
+      await p.goto(`${AT}/t/till/changes?sample=changesPictures`);
+      const card = (name) => p.getByRole("group", { name: `art/${name}` });
+      for (const name of ["shelf.png", "sign.png", "old-sign.png", "window.jpg"]) {
+        await card(name).scrollIntoViewIfNeeded();
+        await card(name).locator(".ch-pic").first().waitFor();
+      }
+      const [was, is] = await card("shelf.png").locator(".ch-pic").evaluateAll((all) => all.map((e) => e.getBoundingClientRect().toJSON()));
+      assert.ok(beside ? is.x > was.x && is.y === was.y : is.y > was.y && is.x === was.x, `${width}`);
+      assert.match(await card("shelf.png").locator("figcaption").first().innerText(), /^Before · 480 × 320 · /);
+      assert.equal(await card("sign.png").getByRole("img", { name: "New: art/sign.png" }).count(), 1);
+      assert.equal(await card("sign.png").locator(".ch-pic").count(), 1);
+      assert.match(await card("old-sign.png").locator("figcaption").innerText(), /^Deleted · /);
+      await card("window.jpg").getByText("Too big to show: at most 5 MB.").first().waitFor();
+      assert.equal(await p.locator(".mc-row").count(), 0);
+      assert.ok(await p.locator(".ch-pic canvas").evaluateAll((all) => all.every((e) => e.getBoundingClientRect().right <= e.closest(".ch-card").getBoundingClientRect().right)), `${width}: a picture runs past its card`);
+      await p.close();
+    }
+  },
   async "with many files only the pane scrolls, a head hides the lines under it, and the list drops from the line at the top"() {
     for (const [at, width] of [["changesMany", 1280], ["shop", 1544]]) {
       const p = await browser.newPage({ viewport: { width, height: 700 } });

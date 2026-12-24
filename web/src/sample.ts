@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked", "talk"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "changesPictures", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back", "early", "added", "worked", "talk"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -139,6 +139,28 @@ const PLACES: Places = {
     agents: [agent("claude", true, ["opus", "sonnet", "fable"], ["low", "high"]), agent("codex", true, ["gpt-6"], ["low", "medium", "high"]), agent("pi", false, [], [])],
   }],
 };
+/** A shop's pictures: one changed, one new, one deleted, one too big to show. */
+function picturedChanges(): Changes {
+  const part = (file: string) => ({ title: file.slice(file.lastIndexOf("/") + 1), why: "", file, added: 0, removed: 0, rows: [{ kind: "skip" as const, text: "binary: not shown" }], cut: false, findings: [] });
+  return { added: 0, removed: 0, files: 4, cut: false, stops: ["art/shelf.png", "art/sign.png", "art/old-sign.png", "art/window.jpg"].map(part) };
+}
+
+/** `price`: the words on the label drawn, so that before and after differ. */
+function pictured(path: string, before: boolean): Calls["picture"]["result"] {
+  if (path === "art/window.jpg") return { size: 6_400_000, why: "Too big to show: at most 5 MB." };
+  if (before ? path === "art/sign.png" : path === "art/old-sign.png") return {};
+  const [width, height] = [480, 320];
+  const pen = Object.assign(document.createElement("canvas"), { width, height });
+  const to = pen.getContext("2d")!;
+  to.fillStyle = before ? "#8a9a8a" : "#c9a15a";
+  to.fillRect(24, 24, width - 48, height - 48);
+  to.fillStyle = "#1d1d1f";
+  to.font = "48px sans-serif";
+  to.fillText(before ? "Bread 3.20" : "Bread 3.40", 96, 176);
+  const data = pen.toDataURL("image/png").split(",")[1]!;
+  return { size: Math.floor((data.length * 3) / 4), type: "image/png", width, height, data };
+}
+
 function reviewOf(thread: string | undefined): Changes {
   if (thread === "shed") {
     return { added: 0, removed: 0, files: 0, cut: false, stops: [] };
@@ -837,7 +859,12 @@ class Host {
         });
       }
     }
+    if (method === "picture") {
+      const { path, before } = params as Calls["picture"]["params"];
+      return { result: pictured(path, before) } as Told<M>;
+    }
     if (method === "review") {
+      if (this.kind === "changesPictures") return { result: picturedChanges() } as Told<M>;
       this.reviews++;
       const fails = this.kind === "changesFail";
       const many = this.kind === "changesMany";

@@ -347,3 +347,10 @@
     padding: 4px 16px 8px;
   }
 }
+
+/* A changed picture: before beside after, one over the other where there isn't room. */
+.ch-pics { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; min-height: 64px; padding: 8px 12px 12px; font-size: var(--ui); line-height: var(--ui-l); color: var(--t3); }
+.ch-pics p { margin: 0; }
+.ch-pic { flex: 1 1 280px; min-width: 0; margin: 0; display: grid; gap: 8px; justify-items: start; }
+.ch-pic figcaption { font-size: var(--small); line-height: var(--small-l); font-variant-numeric: tabular-nums; }
+.ch-pic canvas { max-width: 100%; height: auto; background: var(--bg); border-radius: var(--r1); }

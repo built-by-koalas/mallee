@@ -339,3 +339,6 @@ export function nextAt(tops: readonly number[], from: number, way: 1 | -1): numb
   const i = way === 1 ? tops.findIndex((top) => top > from + 2) : tops.findLastIndex((top) => top < from - 2);
   return i === -1 ? undefined : i;
 }
+
+/** A file the server can show as a picture: it says by the first bytes whether it is one. Never an svg, which is text. */
+export const isPicture = (path: string): boolean => /\.(png|jpe?g|gif|webp)$/i.test(path);

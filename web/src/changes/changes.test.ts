@@ -21,7 +21,7 @@ import {
   openFindings,
   scrollDelta,
   showNote,
-  toldOf, sameFile } from "./changes.ts";
+  toldOf, sameFile, isPicture } from "./changes.ts";
 
 const sampleChanges: Changes = {
   added: 3,
@@ -204,4 +204,8 @@ test("a removed line stands beside the one that took its place", () => {
 test("only the words that changed are marked", () => {
   assert.deepEqual(changedWords("return round(a);", "return floor(a);"), [[[7, 12]], [[7, 12]]]);
   assert.deepEqual(changedWords("alpha", "beta"), [[], []]);
+});
+
+test("a picture is known by its name, and an svg is none", () => {
+  assert.deepEqual(["a/shelf.PNG", "b.jpeg", "c.webp", "d.gif", "e.svg", "png", "f.png.txt"].map(isPicture), [true, true, true, true, false, false, false]);
 });

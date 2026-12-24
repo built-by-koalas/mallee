@@ -8,6 +8,7 @@ import { Tip } from "../ui/Tip.tsx";
 import type { Link } from "../link.ts";
 import { DiffGap, DiffLine, extOf, FileIcon, useScrollable } from "../pieces/Cards.tsx";
 import { Empty, Rows } from "../pieces/Empty.tsx";
+import { Pictures } from "./Pictures.tsx";
 import { Top } from "../Top.tsx";
 import type { Changes as ChangesData, DiffRow, ThreadId } from "../wire.ts";
 import {
@@ -27,6 +28,7 @@ import {
   treeRows,
   findingsNote,
   inPlace,
+  isPicture,
   openFindings,
   scrollDelta,
   showNote,
@@ -169,6 +171,10 @@ const FileCard = memo(function FileCard(props: {
   onLook: (path: string, hash: string | undefined) => void;
   /** words for the message being written; none: nothing can be written to this thread */
   onSay?: ((words: string) => void) | undefined;
+  ask: Link["ask"];
+  /** a changed picture's card alone has these two: no other is drawn again for them */
+  thread?: ThreadId | undefined;
+  mark?: string | undefined;
 }): JSX.Element {
   const { parts, looked, folded } = props;
   const entry = parts[0]!;
@@ -242,7 +248,8 @@ const FileCard = memo(function FileCard(props: {
       </header>
       {about !== undefined && about.lines === undefined && form}
       {looked === "since" && <p class="ch-card-why">Changed since you looked at it.</p>}
-      {!folded && (
+      {!folded && props.thread !== undefined && !entry.gone && <Pictures thread={props.thread} mark={props.mark ?? ""} ask={props.ask} path={entry.path} />}
+      {!folded && (props.thread === undefined || entry.gone) && (
         <>
           {!lines && <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : parts.some((p) => p.cut) ? "Its lines aren’t shown here." : "No lines of it changed."}</p>}
           <div
@@ -647,7 +654,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
               const { path } = parts[0]!;
               const was = looks.of.get(path);
               const looked: Looked = was === undefined ? "no" : was === hashOf(parts) ? "yes" : "since";
-              return <FileCard key={path} parts={parts} looked={looked} folded={folds.get(path) ?? looked === "yes"} two={two && wide} onFold={onFold} onLook={onLook} onSay={onSay && said} />;
+              return <FileCard key={path} parts={parts} looked={looked} folded={folds.get(path) ?? looked === "yes"} two={two && wide} onFold={onFold} onLook={onLook} onSay={onSay && said} ask={ask} {...(isPicture(path) && { thread, mark })} />;
             })}
             {remaining > 0 && (
               <p class="ch-more">
