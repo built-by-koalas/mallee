@@ -1,5 +1,7 @@
 //! A person's own status line can hold a key: it reaches the claude mallee starts, and never a command line, which everybody on
 //! the computer can read. claude is a stand-in, in a pane of a private tmux, in a home of its own.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;

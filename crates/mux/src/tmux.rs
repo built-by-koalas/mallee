@@ -44,8 +44,9 @@ fn guard() {
     assert!(private(std::path::Path::new(&at)), "a test reached for a person's tmux ({at}): give it a socket of its own (TMUX_TMPDIR or MALLEE_MUX_TMUX_SOCKET)");
 }
 
+/// Whether a socket there is a test's own.
 #[cfg(any(test, feature = "test-guard"))]
-fn private(socket: &std::path::Path) -> bool {
+pub fn private(socket: &std::path::Path) -> bool {
     let temp = std::env::temp_dir();
     let temps = [std::fs::canonicalize(&temp).unwrap_or_else(|_| temp.clone()), temp, "/tmp".into(), "/private/tmp".into()];
     let own = |under: &std::path::Path| under.components().next().is_some_and(|first| first.as_os_str().to_string_lossy().starts_with("tmux-"));

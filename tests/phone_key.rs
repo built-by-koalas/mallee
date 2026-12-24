@@ -1,4 +1,6 @@
 //! The phone's key can run nothing but mallee: its line in `authorized_keys` as sshd runs it, whatever was asked.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};

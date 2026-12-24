@@ -1,4 +1,6 @@
 //! A factory run end to end, with a scripted agent in place of claude: the plan's list of paths to prove.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

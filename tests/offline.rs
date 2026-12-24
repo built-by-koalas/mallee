@@ -1,5 +1,7 @@
 //! A thread on a machine that is offline: every way of sending to it says so and types nothing. ssh is
 //! a stand-in whose machine is another home here, reached or not as the file `net` says.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use mallee::{asks, mux, remote::machine::can_send, session::{Msg, Session, Target}, sub};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};

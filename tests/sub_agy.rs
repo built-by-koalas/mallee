@@ -1,5 +1,7 @@
 //! Which conversation each agy sub is in, and that its reply is told once: agy is a stand-in (bash under
 //! its name) that holds a conversation's presence lock open, as agy does, each in a pane of a private tmux.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::fs::symlink;

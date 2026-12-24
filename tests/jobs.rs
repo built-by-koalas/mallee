@@ -1,3 +1,5 @@
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 mod lab;
 use std::process::{Command, Output};
 

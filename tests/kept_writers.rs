@@ -1,4 +1,6 @@
 //! Two mallees changing the kept lists at once: alone in this file, as it sets the environment.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use mallee::kept::{self, ListOptions, Sort};
 
 #[test]

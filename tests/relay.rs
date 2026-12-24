@@ -1,3 +1,5 @@
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mallee::relay::{Membership, Prompt, Roster, client::DeviceSource};
 use serde_json::{Value, json};
