@@ -6,3 +6,26 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 @media (max-width: 700px) { div.dock { padding-inline: 16px; } }
 /* (your sign stands 40 px left of the words) */
 .beside:not(.alone) .beside-talk .column, .beside:not(.alone) .beside-talk div.dock { padding-inline: 40px; }
+
+/* The two layouts' switch, in the head. */
+.layouts { display: inline-flex; flex: none; gap: 2px; font-size: 13px; }
+.layouts button { padding: 3px 8px; border-radius: 6px; color: var(--t3); }
+.layouts button[aria-pressed="true"] { background: var(--sel); color: var(--t1); }
+/* a narrow head has room for one: the other layout */
+@media (max-width: 700px) {
+  .layouts button[aria-pressed="true"] { display: none; }
+  .layouts button { min-height: 36px; padding-inline: 4px; font-size: 12px; }
+  /* (with "n waiting" there the head is full without this) */
+  .top:has(.waits) .layouts { display: none; }
+}
+
+/* Canvas reads like a page: your words a quiet band at the right, no round signs, the next line under the last reply. */
+:root[data-canvas] .avatar { display: none; }
+:root[data-canvas] .person { display: flex; flex-direction: column; align-items: flex-end; }
+:root[data-canvas] .person .prose { max-width: 86%; padding: 6px 14px; border-radius: 6px; background: var(--sel); }
+:root[data-canvas] .log { display: flex; flex-direction: column; flex: 0 1 auto; }
+:root[data-canvas] .log > .scroll { flex: 0 1 auto; height: auto; min-height: 0; }
+:root[data-canvas] .log .column { padding-bottom: 6px; }
+:root[data-canvas] .dock .box { padding-inline: 0; border: 0; background: none; }
+/* Read further up, an empty line isn't stuck to the window; Stop and what runs stay. */
+:root[data-canvas] .log:has(> .end) ~ .dock textarea:placeholder-shown { opacity: 0; }
