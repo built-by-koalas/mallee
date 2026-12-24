@@ -1,5 +1,5 @@
 import { render } from "preact";
-import { pictureOf } from "./Added.tsx";
+import { keepsDrops, pictureOf } from "./Added.tsx";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { withAdded } from "./places.ts";
@@ -18,6 +18,7 @@ import "./theme.css";
 import "./page.css";
 
 const KEY = "mallee-key";
+keepsDrops();
 
 /** The key for the code in the address, which leaves it at once, then the one that was good before: any page can open
  *  this address with a code of its own making, so that one stays until a new one was given. */
