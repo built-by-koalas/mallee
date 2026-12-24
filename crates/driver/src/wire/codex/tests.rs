@@ -192,3 +192,103 @@ fn a_request_does_not_outlive_its_turn_or_its_agent() {
     assert!(Codex.pending(&s.dir).is_none());
     assert_eq!(Codex.answer(&s.dir, "13", &Asks::default(), "Yes").unwrap_err(), "It no longer waits");
 }
+
+#[test]
+fn two_open_at_once_are_answered_one_after_the_other() {
+    let (_run, s) = run("two", "two", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    assert!(first.asks.text.contains("first"));
+    Codex.answer(&s.dir, &first.id, &first.asks, "No").unwrap();
+    // the stand-in ends the turn at an answer, so the second is closed with it
+    rests(&s.dir);
+    assert_eq!(Codex.answer(&s.dir, "2", &first.asks, "Yes").unwrap_err(), "It no longer waits");
+}
+
+#[test]
+fn a_permission_cancelled_while_the_person_presses_takes_no_answer() {
+    let (_run, s) = run("withdrawn", "run", &[]);
+    Codex.start(&s).unwrap();
+    let r = asked(&s.dir);
+    Codex.stop_turn(&s.dir).unwrap();
+    assert_eq!(Codex.answer(&s.dir, &r.id, &r.asks, "Yes").unwrap_err(), "It no longer waits");
+    assert!(std::fs::read_to_string(s.dir.join("in.jsonl")).unwrap().contains(r#""decision":"cancel""#));
+}
+
+#[test]
+fn a_turn_stopped_as_it_starts_has_stopped_when_it_says_so() {
+    let (_run, s) = run("early", "late", &[]);
+    Codex.start(&s).unwrap();
+    Codex.stop_turn(&s.dir).unwrap();
+    assert_eq!(Codex.state(&s.dir), Some(State::Resting));
+    assert!(read(&s.dir.join("out.jsonl"), 0).0.iter().any(|l| l["params"]["turn"]["status"] == "interrupted"));
+}
+
+#[test]
+fn an_unknown_request_is_answered_with_an_error_and_shown() {
+    let (_run, s) = run("unknown", "odd", &[]);
+    Codex.start(&s).unwrap();
+    // nobody asks `pending`: looking at it or at what it says is enough
+    let told = "codex asked for something mallee does not do, and was refused: item/tool/call";
+    until(|| Codex.events(&s.dir, 0).0.contains(&Event::Notice(told.into())).then_some(()));
+    rests(&s.dir);
+    assert!(Codex.last_said(&s.dir).contains("-32601"));
+}
+
+#[test]
+fn a_socket_is_used_only_in_a_folder_nobody_else_can_enter() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_run, s) = run("socket", "", &[]);
+    Codex.start(&s).unwrap();
+    let there = s.cwd.join("cx");
+    std::fs::create_dir(&there).unwrap();
+    std::fs::write(there.join("s"), "").unwrap();
+    std::fs::write(s.dir.join("sock"), there.to_str().unwrap()).unwrap();
+    let mode = |m| std::fs::set_permissions(&there, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o700);
+    assert!(Codex.can(&s.dir).both);
+    mode(0o750);
+    assert!(!Codex.can(&s.dir).both);
+    assert_eq!(Codex.terminal(&s.dir, "codex", "th-1").unwrap(), ["codex", "resume", "th-1"]);
+}
+
+#[test]
+fn bad_endless_and_halved_lines_are_passed_over_and_control_characters_shown() {
+    let (_run, s) = run("garbage", "garbage", &[]);
+    Codex.start(&s).unwrap();
+    rests(&s.dir);
+    assert_eq!(Codex.last_said(&s.dir), "after");
+    assert!(Codex.events(&s.dir, 0).0.contains(&Event::Words("a\\u{1b}[2J\\u{202e}b".into())));
+}
+
+#[test]
+fn killed_in_a_turn_and_in_an_answer_and_taken_up_again() {
+    let (_a, s) = run("killed", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let r = asked(&s.dir);
+    Codex.answer(&s.dir, &r.id, &r.asks, "Apple").unwrap();
+    let next = asked(&s.dir);
+    headless::stop(&s.dir).unwrap();
+    assert!(Codex.pending(&s.dir).is_none() && matches!(Codex.state(&s.dir), Some(State::Failed(_))));
+    assert_eq!(Codex.answer(&s.dir, &next.id, &next.asks, "x").unwrap_err(), "It no longer waits");
+    assert!(!Codex.can(&s.dir).both);
+    // (what a restart of the computer leaves: the folder, no process)
+    let id = Codex.session(&s.dir).unwrap();
+    let (_b, mut again) = run("again", "", &[]);
+    again.resume = Some(id);
+    Codex.start(&again).unwrap();
+    assert_eq!(Codex.session(&again.dir).as_deref(), Some("th-1"));
+    assert!(std::fs::read_to_string(again.dir.join("in.jsonl")).unwrap().contains(r#""method":"thread/resume""#));
+}
+
+#[test]
+fn dying_at_its_start_a_model_gone_and_no_eyes_for_pictures_are_said() {
+    let (_a, s) = run("dies", "", &[("STAND_IN", "dies")]);
+    assert_eq!(Codex.start(&s).unwrap_err(), "codex ended as it started: stand-in: no such command: app-server");
+    let (_b, mut s) = run("gone", "", &[]);
+    s.model = "gone".into();
+    assert_eq!(Codex.start(&s).unwrap_err(), "codex: model not found: gone");
+    let (_c, mut s) = run("blind", "look", &[("STAND_IN", "blind")]);
+    s.images = vec![Image { mime: "image/png".into(), data: "AA==".into() }];
+    assert_eq!(Codex.start(&s).unwrap_err(), "this codex model takes no pictures");
+}

@@ -3,7 +3,10 @@
 On stdio, or `--listen unix://PATH` (WebSocket). What a turn does is in its words: "run" asks to run a
 command, "edit" to change a file, "ask" two questions, "odd" something unknown, "slow" never ends,
 "limit" fails at the plan's limit, "die" dies. STAND_IN=signedout refuses the thread."""
-import base64, hashlib, json, os, socket, struct, sys
+import base64, hashlib, json, os, socket, struct, sys, time
+
+if os.environ.get("STAND_IN") == "dies":
+    sys.exit("stand-in: no such command: app-server")
 
 THREAD = "th-1"
 turns, waiting, out = 0, {}, None
@@ -42,7 +45,19 @@ def turn(words):
 
 
 def begin(t, words):
-    if words == "die":
+    if words == "two":
+        request(20, t, "item/commandExecution/requestApproval", command="first", cwd="/w")
+        request(21, t, "item/commandExecution/requestApproval", command="second", cwd="/w")
+    elif words == "garbage":
+        out("{not json")
+        out('"' + "x" * (9 << 20) + '"')
+        sys.stdout.write('{"method": "item/agentMessage/delta", "par')
+        sys.stdout.flush()
+        time.sleep(0.2)
+        sys.stdout.write('ams": {"threadId": "th-1", "delta": "a\\u001b[2J\\u202eb"}}\n')
+        say(t, "after")
+        done(t)
+    elif words == "die":
         sys.stderr.write("stand-in: died\n")
         os._exit(1)
     elif words == "limit":
@@ -69,7 +84,7 @@ def begin(t, words):
             {"id": "b", "header": "Note", "question": "Anything else?", "isOther": True}])
     elif words == "odd":
         request(10, t, "item/tool/call", tool="x", arguments={})
-    elif words != "slow":
+    elif words not in ("slow", "late"):
         say(t, "done: " + words)
         note("turn/plan/updated", threadId=THREAD, turnId=t, plan=[{"step": "stock", "status": "completed"}])
         note("thread/tokenUsage/updated", threadId=THREAD, turnId=t, tokenUsage={"modelContextWindow": 1000, "last": {"totalTokens": 10}, "total": {"totalTokens": 10}})
@@ -88,7 +103,9 @@ def got(line):
     elif method == "initialize":
         send({"id": i, "result": {"userAgent": "stand-in", "codexHome": "/none", "platformFamily": "unix", "platformOs": "linux"}})
     elif method in ("thread/start", "thread/resume", "thread/fork"):
-        if os.environ.get("STAND_IN") == "signedout":
+        if p.get("model") == "gone":
+            send({"id": i, "error": {"code": -32600, "message": "model not found: gone"}})
+        elif os.environ.get("STAND_IN") == "signedout":
             send({"id": i, "error": {"code": -32600, "message": "not signed in"}})
         else:
             kind = {"workspace-write": "workspaceWrite", "read-only": "readOnly"}.get(p.get("sandbox"), "dangerFullAccess")
@@ -97,11 +114,13 @@ def got(line):
                 held = {"approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": {"type": "dangerFullAccess"}}
             send({"id": i, "result": dict(held, thread={"id": "th-2" if method == "thread/fork" else THREAD}, model="shop-1", reasoningEffort="low", asked=m)})
     elif method == "model/list":
-        send({"id": i, "result": {"data": [{"id": "shop-1", "model": "shop-1", "displayName": "Shop 1", "description": "", "hidden": False, "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""}, {"reasoningEffort": "high", "description": ""}]}]}})
+        send({"id": i, "result": {"data": [{"id": "shop-1", "model": "shop-1", "displayName": "Shop 1", "description": "", "hidden": False, "inputModalities": ["text"] if os.environ.get("STAND_IN") == "blind" else ["text", "image"], "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""}, {"reasoningEffort": "high", "description": ""}]}]}})
     elif method == "account/rateLimits/read":
         send({"id": i, "result": {"rateLimits": {"primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 2000000000}}}})
     elif method == "turn/start":
         words = p["input"][-1]["text"]
+        if words == "late":  # the turn begins a second after it was asked for
+            time.sleep(1)
         send({"id": i, "result": {"turn": {"id": "tu-%d" % (turns + 1), "items": [], "status": "inProgress"}}})
         begin(turn(words), words)
     elif method == "turn/steer":

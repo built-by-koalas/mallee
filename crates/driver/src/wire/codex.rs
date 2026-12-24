@@ -73,6 +73,9 @@ impl Wire for Codex {
         if !alive(dir) {
             return Err("codex has ended".into());
         }
+        if !images.is_empty() && !sees(dir) {
+            return Err("this codex model takes no pictures".into());
+        }
         let mut input: Vec<Value> = images.iter().map(|i| json!({"type": "image", "url": format!("data:{};base64,{}", i.mime, i.data)})).collect();
         input.push(json!({"type": "text", "text": words}));
         let end = Instant::now() + Duration::from_secs(10);
@@ -98,15 +101,37 @@ impl Wire for Codex {
     }
 
     fn stop_turn(&self, dir: &Path) -> Result<(), String> {
-        let mut f = lock(dir)?;
-        let seen = Seen::of(dir);
+        // a turn asked for and not yet begun has no id to interrupt: waited for, as by tell
+        let end = Instant::now() + Duration::from_secs(10);
+        let (mut f, seen) = loop {
+            let f = lock(dir)?;
+            let seen = Seen::of(dir);
+            if !seen.starting || !alive(dir) {
+                break (f, seen);
+            }
+            if Instant::now() > end {
+                return Err("codex has not begun the turn yet: stop it again".into());
+            }
+            drop(f);
+            std::thread::sleep(Duration::from_millis(50));
+        };
         let (Some(thread), Some(turn)) = (seen.thread.as_ref(), seen.turn.as_ref()) else { return Ok(()) };
         for r in &seen.open {
             if let Some(result) = refusal(r) {
                 write(&mut f, &json!({"id": r["id"], "result": result}))?;
             }
         }
-        write(&mut f, &json!({"id": id("stop"), "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}}))
+        write(&mut f, &json!({"id": id("stop"), "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}}))?;
+        drop(f);
+        // stopped only when codex says the turn ended
+        let turn = turn.clone();
+        while alive(dir) && Seen::of(dir).turn.as_deref() == Some(&turn) {
+            if Instant::now() > end + Duration::from_secs(5) {
+                return Err("codex has not stopped the turn yet".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
 
     fn pending(&self, dir: &Path) -> Option<Request> {
@@ -166,6 +191,9 @@ impl Wire for Codex {
 
     fn state(&self, dir: &Path) -> Option<State> {
         let seen = Seen::of(dir);
+        if seen.open.iter().any(|r| !known(r)) {
+            refuse_unknown(dir);
+        }
         Some(if !alive(dir) {
             let log = std::fs::read_to_string(dir.join("err.log")).unwrap_or_default();
             let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("codex has ended");
@@ -209,6 +237,9 @@ impl Wire for Codex {
         let (lines, at) = read(&dir.join("out.jsonl"), from);
         if lines.is_empty() {
             return (Vec::new(), at);
+        }
+        if lines.iter().any(|l| l.get("id").is_some() && l.get("method").is_some() && !known(l)) {
+            refuse_unknown(dir);
         }
         // another thread's (its own helpers') are not this one's words
         let thread = Seen::of(dir).thread.unwrap_or_default();
@@ -255,7 +286,12 @@ impl Codex {
         let open = id("open");
         send(json!({"id": open, "method": method, "params": params}))?;
         held(&s.mode, &answer_to(dir, &open)?)?;
-        send(json!({"id": id("models"), "method": "model/list", "params": {}}))?;
+        let models = id("models");
+        send(json!({"id": models, "method": "model/list", "params": {}}))?;
+        // (the first turn's pictures wait to know whether its model takes them)
+        if !s.images.is_empty() {
+            answer_to(dir, &models)?;
+        }
         send(json!({"id": id("limits"), "method": "account/rateLimits/read"}))?;
         if !s.task.is_empty() {
             self.tell(dir, &s.task, &s.images)?;
@@ -302,8 +338,14 @@ fn nanos_of(id: &Value) -> String {
 
 fn socket(dir: &Path) -> Option<String> {
     let run = std::fs::read_to_string(dir.join("sock")).ok()?;
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata(dir).ok()?.uid();
+    if !bridge::private(Path::new(run.trim()), owner) {
+        return None;
+    }
     let sock = Path::new(run.trim()).join("s");
-    sock.exists().then(|| sock.to_string_lossy().into_owned())
+    // (a dead server's path under /tmp may be another's by now)
+    (alive(dir) && sock.exists()).then(|| sock.to_string_lossy().into_owned())
 }
 
 fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
@@ -372,6 +414,15 @@ fn choices(models: &Value, opened: &Value, kept: &Map<String, Value>) -> Vec<Set
         setting("effort", Kind::Effort, "Effort", now("effort", &opened["reasoningEffort"]), efforts.into_iter().flatten().map(|e| choice(&e["reasoningEffort"], &e["reasoningEffort"], &e["description"])).collect()),
         setting("mode", Kind::Mode, "Permissions", now("mode", &Value::Null), vec![mode("ask", "ask", "asks before it changes anything"), mode("auto", "auto", "codex's reviewer answers for the workspace")]),
     ]
+}
+
+/// Whether the model in use takes pictures; so, where codex doesn't say.
+fn sees(dir: &Path) -> bool {
+    let (lines, _) = read(&dir.join("out.jsonl"), 0);
+    let find = |kind: &str| lines.iter().rev().find(|l| l["id"].as_str().is_some_and(|i| i.starts_with(kind)));
+    let model = kept_settings(dir).get("model").cloned().or_else(|| Some(find("open-")?["result"]["model"].clone()));
+    let takes = find("models-").and_then(|m| m["result"]["data"].as_array()?.iter().find(|m| Some(&m["model"]) == model.as_ref())?["inputModalities"].as_array());
+    takes.is_none_or(|t| t.iter().any(|m| m == "image"))
 }
 
 /// What the stream says now.
@@ -591,6 +642,9 @@ fn events(dir: &Path, l: &Value) -> Vec<Event> {
             vec![]
         };
     };
+    if l.get("id").is_some() && !known(l) {
+        return vec![Event::Notice(format!("codex asked for something mallee does not do, and was refused: {}", clean(method, 200)))];
+    }
     match method {
         "item/agentMessage/delta" => vec![Event::Words(text(&p["delta"]))],
         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => vec![Event::Thought(text(&p["delta"]))],
