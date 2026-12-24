@@ -1,0 +1,306 @@
+//! An agent driven as data, not by its screen: the verbs and types every dialect stands behind, and
+//! the holder that owns its process. One **stream folder is one process life** (resume takes a fresh
+//! one): `wire` names the dialect, `in.jsonl` is what it is told (followed from its first line),
+//! `out.jsonl` what it says, `err.log`, `pid`. A process group of its own outlives mallee.
+//!
+//!   wire/claude.rs  claude's stream-json (headless.rs)
+//!   wire/acp.rs     Agent Client Protocol v1: grok, opencode, agy
+//!   wire/codex.rs   codex's app server
+//!
+//! All an agent sends is another's text: it is `clean`ed and bounded here or in its dialect. Nothing
+//! is allowed without the person: an answer goes to one open request, once; what is unknown is refused.
+
+mod acp;
+mod claude;
+mod codex;
+
+use std::io::{BufRead, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+use crate::{Asks, quote};
+
+/// What an agent is started with.
+#[derive(Debug, Clone, Default)]
+pub struct Start {
+    pub dir: PathBuf,
+    pub cwd: PathBuf,
+    pub agent: String,
+    /// "" where not named
+    pub model: String,
+    pub effort: String,
+    /// mallee's mode word (ask, edits, auto, plan); "" the agent's own
+    pub mode: String,
+    /// its first turn; "" none
+    pub task: String,
+    pub images: Vec<Image>,
+    /// a session of its own to take up, by the agent's id
+    pub resume: Option<String>,
+    /// with `resume`: a new session from it
+    pub fork: bool,
+    /// standing words beside the task (memory)
+    pub rules: String,
+    pub env: Vec<(String, String)>,
+    /// claude: its line as `agents::argv` made it; the others make their own
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub mime: String,
+    /// base64
+    pub data: String,
+}
+
+/// What its dialect and this agent can do; a verb it can't do is an `Err` that says so.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Can {
+    pub resume: bool,
+    pub fork: bool,
+    pub images: bool,
+    /// model, effort or mode changed while it runs
+    pub settings: bool,
+    /// its own terminal beside this one on the same session (else: closed first)
+    pub both: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
+    Working,
+    /// for the person
+    Waiting,
+    Resting,
+    /// why, in words
+    Failed(String),
+}
+
+/// A request open for the person: `asks` as every screen shows one, `id` for `answer`.
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub id: String,
+    pub asks: Asks,
+    /// takes words of one's own
+    pub custom: bool,
+    /// a plan to approve: only the person says yes
+    pub plan: bool,
+    /// a permission, not a question
+    pub permission: bool,
+    /// among `asks.options`: once, never, and for good (only where the agent offers it)
+    pub once: Option<usize>,
+    pub deny: Option<usize>,
+    pub always: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Model,
+    Effort,
+    Mode,
+    Other,
+}
+
+/// Something of the session to choose (`set`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Setting {
+    pub id: String,
+    pub kind: Kind,
+    pub name: String,
+    pub current: String,
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub value: String,
+    pub name: String,
+    pub about: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Status {
+    #[default]
+    Pending,
+    Running,
+    Done,
+    Failed,
+}
+
+/// One thing it said or did, in order (`events`). Its thread as kept is still read from its
+/// transcript; this is what is live.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// what it was told: a turn began
+    You(String),
+    /// added to the reply being written
+    Words(String),
+    Thought(String),
+    /// a tool: the latest with an `id` stands; "" keeps what was said before
+    Step { id: String, title: String, detail: String, status: Status },
+    /// the whole plan, replacing the last
+    Plan(Vec<(String, Status)>),
+    /// the context's fill, and the session's cost where told
+    Usage { used: u64, size: u64, cost_usd: Option<f64> },
+    /// a plan limit (codex): how much is used, and when it starts again (unix seconds)
+    Limit { name: String, used_pct: f64, resets_at: Option<i64> },
+    Settings(Vec<Setting>),
+    Notice(String),
+    /// the turn ended; `failed` says why when it did not end well
+    Ended { failed: Option<String> },
+}
+
+/// A dialect. Every verb reads and writes the stream folder only, so any mallee can call it.
+pub trait Wire: Sync {
+    fn name(&self) -> &'static str;
+    fn can(&self, dir: &Path) -> Can;
+    /// Starts it (`hold`), its session begun or taken up, its task given. Its process group's id.
+    fn start(&self, s: &Start) -> Result<u32, String>;
+    /// Words as its next turn (while it works: as the dialect takes them, else `Err`).
+    fn tell(&self, dir: &Path, words: &str, images: &[Image]) -> Result<(), String>;
+    /// Stops the turn, and it stays; open requests of the turn are cancelled.
+    fn stop_turn(&self, dir: &Path) -> Result<(), String>;
+    /// The first request open.
+    fn pending(&self, dir: &Path) -> Option<Request>;
+    /// Answers request `id` if it is still open and reads as `expected`; `said` is an option's words
+    /// (several joined by ", ") or the person's own. What went, to say.
+    fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, String>;
+    /// `None`: the dialect can't tell, its hooks do (claude).
+    fn state(&self, dir: &Path) -> Option<State>;
+    /// The agent's id of the session: how it is taken up again, here or in its own terminal.
+    fn session(&self, dir: &Path) -> Option<String>;
+    fn settings(&self, dir: &Path) -> Vec<Setting>;
+    /// Holds from the next turn.
+    fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String>;
+    /// What came after `from` (a byte of out.jsonl, 0 at first), and where to read on. Cheap to
+    /// call again and again: only the new bytes are read.
+    fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64);
+    /// What it said in its last turn.
+    fn last_said(&self, dir: &Path) -> String;
+    /// Its own terminal on session `id`, as a command line.
+    fn terminal(&self, agent: &str, id: &str) -> Result<Vec<String>, String>;
+}
+
+/// The dialect an agent speaks; None: it is driven by its screen only.
+pub fn of(agent: &str) -> Option<&'static dyn Wire> {
+    match agent {
+        "claude" => Some(&claude::Claude),
+        "grok" | "opencode" | "agy" => Some(&acp::Acp),
+        "codex" => Some(&codex::Codex),
+        _ => None,
+    }
+}
+
+/// The dialect of a stream folder; one without a `wire` file is claude's.
+pub fn at(dir: &Path) -> &'static dyn Wire {
+    let name = std::fs::read_to_string(dir.join("wire")).unwrap_or_default();
+    match name.trim() {
+        "acp" => &acp::Acp,
+        "codex" => &codex::Codex,
+        _ => &claude::Claude,
+    }
+}
+
+// The holder, shared by the dialects.
+
+/// Starts `argv` (where programs run, `at`) on a stream folder: in.jsonl followed into it, out.jsonl
+/// and err.log written, in a process group that outlives the caller; kept in `pid`.
+pub fn hold(dir: &Path, argv: &[String], cwd: &Path, env: &[(String, String)]) -> Result<u32, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    lock(dir)?; // in.jsonl is there to follow
+    let (program, args) = argv.split_first().ok_or("no command to start")?;
+    let agent = crate::at::command(Command::new(program).args(args).current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v))));
+    let env = agent.get_envs().filter_map(|(k, v)| Some(format!("{}={} ", k.to_string_lossy(), quote(&v?.to_string_lossy()))));
+    let run = env.collect::<String>() + &std::iter::once(agent.get_program()).chain(agent.get_args()).map(|w| quote(&w.to_string_lossy())).collect::<Vec<_>>().join(" ");
+    let mut sh = Command::new("sh");
+    sh.arg("-c").arg(crate::headless::pipe(dir, &run));
+    if let Some(d) = agent.get_current_dir() {
+        sh.current_dir(d);
+    }
+    use std::os::unix::process::CommandExt;
+    let child = sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("pid"), child.id().to_string()).map_err(|e| e.to_string())?;
+    Ok(child.id())
+}
+
+/// Whether the group `hold` started is there.
+pub fn alive(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("pid")).is_ok_and(|pid| {
+        Command::new("kill").args(["-0", "--", &format!("-{}", pid.trim())]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    })
+}
+
+/// in.jsonl, locked against every other mallee while this is held: what is checked under it
+/// (a request still open) holds for what is written under it.
+pub fn lock(dir: &Path) -> Result<std::fs::File, String> {
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("in.jsonl")).map_err(|e| e.to_string())?;
+    f.lock().map_err(|e| e.to_string())?;
+    Ok(f)
+}
+
+/// A line of in.jsonl, in one write: a mallee killed meanwhile leaves no half of it.
+pub fn write(f: &mut std::fs::File, line: &Value) -> Result<(), String> {
+    f.write_all(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
+}
+
+/// No line of an agent's is read past this.
+pub const LINE: usize = 8 << 20;
+
+/// The JSON lines of `file` from byte `from`, and where the next one starts. A line not yet ended is
+/// left for later; one that is not JSON, or longer than `LINE`, is passed over.
+pub fn read(file: &Path, from: u64) -> (Vec<Value>, u64) {
+    let (mut out, mut at) = (Vec::new(), from);
+    let Ok(mut f) = std::fs::File::open(file) else { return (out, at) };
+    if f.seek(std::io::SeekFrom::Start(from)).is_err() { return (out, at); }
+    let mut r = std::io::BufReader::new(f);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let Ok(n) = (&mut r).take(LINE as u64).read_until(b'\n', &mut line) else { break };
+        if n == 0 { break; }
+        let mut long = 0;
+        if line.last() != Some(&b'\n') {
+            if n < LINE { break; }
+            // the rest of one too long, without keeping it
+            loop {
+                let Ok(buf) = r.fill_buf() else { return (out, at) };
+                if buf.is_empty() { return (out, at); }
+                let end = buf.iter().position(|b| *b == b'\n');
+                let used = end.map_or(buf.len(), |i| i + 1);
+                r.consume(used);
+                long += used;
+                if end.is_some() { break; }
+            }
+        }
+        at += (n + long) as u64;
+        if long == 0 && let Ok(v) = serde_json::from_slice(&line) { out.push(v); }
+    }
+    (out, at)
+}
+
+/// Another's text as it may be shown: no control characters or hidden ones, and at most `max` characters.
+pub fn clean(text: &str, max: usize) -> String {
+    let cut: String = text.chars().take(max).collect();
+    let more = if cut.len() < text.len() { "…" } else { "" };
+    crate::asks::visible(&cut) + more
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_a_line_waits_bad_and_endless_ones_are_passed_over() {
+        let dir = std::env::temp_dir().join(format!("mallee-driver-wire-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("out.jsonl");
+        std::fs::write(&file, format!("{{\"a\":1}}\nnot json\n\"{}\"\n{{\"a\":2}}\n{{\"a\"", "x".repeat(LINE * 2))).unwrap();
+        let (lines, at) = read(&file, 0);
+        assert_eq!(lines.iter().map(|v| v["a"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2]);
+        std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b":3}\n").unwrap();
+        assert_eq!(read(&file, at).0[0]["a"], 3);
+        assert_eq!(clean("a\u{1b}[2Jb\u{202e}", 100), "a\\u{1b}[2Jb\\u{202e}");
+        assert_eq!(clean("abcdef", 3), "abc…");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -6,10 +6,11 @@
 //! put one at a time; their answers, kept beside the stream, go together.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::{Map, Value, json};
 
+use crate::wire::{lock, write};
 use crate::{Asks, quote};
 
 /// What claude is started with, after its own line, to be driven headless: turns in and its thread
@@ -30,19 +31,8 @@ pub fn pipe(dir: &Path, run: &str) -> String {
 pub fn start(dir: &Path, argv: &[String], cwd: &Path, task: &str) -> Result<u32, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     say(dir, task)?;
-    let (program, args) = argv.split_first().ok_or("no command to start")?;
-    // the agent where programs run, in cwd there; the pipe to its stream folder here
-    let agent = crate::at::command(Command::new(program).args(args).args(FLAGS).current_dir(cwd));
-    let run = std::iter::once(agent.get_program()).chain(agent.get_args()).map(|w| quote(&w.to_string_lossy())).collect::<Vec<_>>().join(" ");
-    let mut sh = Command::new("sh");
-    sh.arg("-c").arg(pipe(dir, &run));
-    if let Some(d) = agent.get_current_dir() {
-        sh.current_dir(d);
-    }
-    use std::os::unix::process::CommandExt;
-    let child = sh.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("pid"), child.id().to_string()).map_err(|e| e.to_string())?;
-    Ok(child.id())
+    let argv: Vec<String> = argv.iter().cloned().chain(FLAGS.map(String::from)).collect();
+    crate::wire::hold(dir, &argv, cwd, &[])
 }
 
 /// Ends what start started on a stream folder: its process group.
@@ -141,7 +131,7 @@ fn tool(name: &str, input: &Value) -> String {
 
 /// Serialize the decision and the write across clients, including intermediate questions.
 pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<String, String> {
-    let input = input(dir)?;
+    let mut input = lock(dir)?;
     let mut p = pending(dir).ok_or("it asks nothing now")?;
     if request.is_empty() || p.id != request || asks(&p) != *expected {
         return Err("The question changed. Check the new choices before answering.".into());
@@ -163,7 +153,7 @@ pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<
         let why = if said == "No" { "The user said no." } else { said };
         json!({"behavior": "deny", "message": why})
     };
-    append(input, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": p.id, "response": response}}))?;
+    write(&mut input, &json!({"type": "control_response", "response": {"subtype": "success", "request_id": p.id, "response": response}}))?;
     let _ = std::fs::remove_file(kept(dir, &p.id));
     Ok(said.to_owned())
 }
@@ -178,20 +168,9 @@ pub fn interrupt(dir: &Path, id: &str) -> Result<(), String> {
     send(dir, &json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}))
 }
 
-fn input(dir: &Path) -> Result<std::fs::File, String> {
-    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("in.jsonl")).map_err(|e| e.to_string())?;
-    f.lock().map_err(|e| e.to_string())?;
-    Ok(f)
-}
-
 /// A line appended to what it follows.
 fn send(dir: &Path, line: &Value) -> Result<(), String> {
-    append(input(dir)?, line)
-}
-
-fn append(mut f: std::fs::File, line: &Value) -> Result<(), String> {
-    use std::io::Write;
-    writeln!(f, "{line}").map_err(|e| e.to_string())
+    write(&mut lock(dir)?, line)
 }
 
 #[cfg(test)]

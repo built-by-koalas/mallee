@@ -7,6 +7,7 @@
 //!   live      its screen read: the reply being written, what it does, its mode, at work or not
 //!   asks      what its screen asks, and the keys that answer it
 //!   headless  claude driven over stream-json: started, told, interrupted, its questions answered
+//!   wire      an agent driven as data: the verbs, the holder, one file a dialect
 //!   accounts  an agent's several sign-ins, each its own folder, and which one to start with
 //!
 //! It depends on no other brick; what an agent has said is read from its transcript by mallee-threads.
@@ -18,6 +19,7 @@ pub mod asks;
 pub mod commands;
 pub mod headless;
 pub mod live;
+pub mod wire;
 pub use agents::{AgentInfo, Model};
 
 use serde::Deserialize;
