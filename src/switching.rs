@@ -348,10 +348,13 @@ fn of(kept: &[(String, String)], agent: &str, conv: &str) -> Option<Chosen> {
 /// An effort stands in no reply: it holds only until the next one, then the model alone does.
 fn holds(c: &Chosen, turns: &[readers::Turn]) -> Option<(String, String)> {
     let at = |t: &readers::Turn| crate::types::seconds(&t.at);
-    let (last, model) = turns.iter().rev().find_map(|t| t.usage.as_ref().filter(|u| !u.model.is_empty() && !u.model.starts_with('<')).map(|u| (t, &u.model)))?;
+    let last = turns.iter().rev().find_map(|t| t.usage.as_ref().filter(|u| !u.model.is_empty() && !u.model.starts_with('<')).map(|u| (t, &u.model)));
     let same = |t: &readers::Turn| t.text == format!("/model {}", c.model) || t.text == format!("/effort {}", c.effort);
     let typed = turns.iter().any(|t| t.kind == "command" && ["/model", "/effort", "/config"].iter().any(|c| t.text.starts_with(c)) && at(t).is_none_or(|at| at > c.at) && !same(t));
-    let replied = at(last)?;
+    // an older grok thread names no model, or not when: nothing says the choice was taken back, and it isn't dropped unsaid
+    let Some((replied, model)) = last.and_then(|(t, model)| Some((at(t)?, model))) else {
+        return (c.agent == "grok" && !typed).then(|| (c.model.clone(), c.effort.clone()));
+    };
     if typed || replied > c.at && !sub::same_model(&c.agent, &c.model, model) { return None; }
     Some((c.model.clone(), if replied <= c.effort_at { c.effort.clone() } else { String::new() }))
 }
@@ -1028,6 +1031,15 @@ mod tests {
             assert_eq!(holds(&opus("high"), &[before(), typed(110, line)]), None, "{line}");
             assert_eq!(holds(&opus("high"), &[before(), typed(110, line), reply(120, "claude-opus-5-6")]), None, "{line}");
         }
+        // an older grok thread names no model, or not when: the choice holds, unless one was typed since
+        let grok = Chosen { agent: "grok".into(), model: "grok-4.7".into(), ..opus("high") };
+        let kept = Some(("grok-4.7".to_string(), "high".to_string()));
+        let undated = readers::Turn { at: String::new(), ..reply(0, "grok-4.6") };
+        for turns in [vec![], vec![undated.clone()]] {
+            assert_eq!(holds(&grok, &turns), kept);
+            assert_eq!(holds(&opus("high"), &turns), None, "claude says when");
+        }
+        assert_eq!(holds(&grok, &[undated, typed(110, "/model grok-4.6")]), None);
         let codex = Chosen { agent: "codex".into(), model: "gpt-6-luna".into(), ..opus("high") };
         assert_eq!(holds(&codex, &[reply(90, "gpt-6-luna"), reply(120, "gpt-6-luna")]), Some(("gpt-6-luna".into(), String::new())));
         // the effort chosen later, alone: the model counts from its own time, and mallee's own line takes nothing back
