@@ -629,6 +629,7 @@ while True:
         n += 1
         continue
     typed += os.read(0, 65536).decode(errors="ignore")
+    if not typed: time.sleep(.3)   # (its terminal has hung up: a read comes back at once and empty, for ever)
     for part in re.findall(r"\033\[20[01]~|\033\[[0-9;]*[A-Za-z~]|\033|\r|[^\033\r]+", typed):
         if not asking and given and time.monotonic() < given + 5: write(home / "after", json.dumps(part) + "\n")
         if asking:

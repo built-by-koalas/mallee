@@ -179,7 +179,7 @@ LAST = '    write("assistant", [dict(type="text", text="Reply to " + words)])\n'
 
 # How often each of these words stands in the conversation, in every frame that is drawn: [ms, how often each] whenever that changes.
 LOOKS = """begins => { window.looks = []; let was = ""; const look = () => {
-    const words = document.querySelector('[role=region][aria-label=Conversation]')?.innerText ?? "";
+    const words = document.querySelector('[role=region][aria-label=Thread]')?.innerText ?? "";
     const now = begins.map(b => words.split(b).length - 1), text = String(now);
     if (text !== was) { was = text; window.looks.push([Math.round(performance.now()), now]); }
     requestAnimationFrame(look); }; look(); }"""
