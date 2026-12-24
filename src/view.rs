@@ -6236,6 +6236,8 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
                 draw_lines(app, frame, above, &app.shown, scroll + rows as usize);
                 // (drawn last: what it may send is noted as it is drawn)
                 draw_lines(app, frame, Rect { y: transcript.bottom() - rows, height: rows, ..transcript }, &app.shown, 0);
+                // (a selection reads the rows from the bottom up, and the card's were noted last)
+                app.rows.borrow_mut().sort_by_key(|(r, _)| std::cmp::Reverse(r.y));
                 pinned = Some(above.bottom());
             }
             None => draw_lines(app, frame, transcript, &app.shown, scroll),
