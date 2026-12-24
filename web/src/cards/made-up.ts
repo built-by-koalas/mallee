@@ -111,6 +111,7 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-anew", title: "A file written anew", asks: { ...edit, request: "r37", whole: false, change: { id: "c3", tool: "Write", path: "src/till.ts", new: "", replaces: true } } },
   { thread: "ask-held", title: "A permission that is held", asks: { ...leave("r38", "make water"), held: true }, then: { ms: 2500, asks: leave("r38", "make water") } },
   { thread: "ask-changes", title: "A question that changes", asks: which, then: { ms: 2500, asks: back } },
+  { thread: "ask-kept", title: "A permission after a question", asks: which, then: { ms: 2500, asks: water } },
   { thread: "ask-goes", title: "Answered somewhere else", asks: which, then: { ms: 2500 } },
   { thread: "ask-refused", title: "An answer that is refused", asks: which, told: { error: "The question changed or closed. Nothing was sent.", code: "changed" } },
   { thread: "ask-unsure", title: "An answer that may be there", asks: which, told: { error: "Check the write-in field in Terminal." } },
@@ -128,5 +129,4 @@ export const CARDS: MadeUp[] = [
   { thread: "ask-taken", title: "Open somewhere else", asks: { ...which, request: "r45" }, taken: true },
   { thread: "ask-line", title: "One very long line", asks: asks("r46", `Which of these is right? ${Array.from({ length: 90 }, (_, i) => `Shelf ${i + 1} by the door holds ${i + 3} pots.`).join(" ")}`, ["The first half", "The second half"]) },
   { thread: "ask-deaf", title: "An agent that asks on", asks: which, deaf: true },
-  { thread: "ask-kept", title: "A permission after a question", asks: which, then: { ms: 2500, asks: water } },
 ];
