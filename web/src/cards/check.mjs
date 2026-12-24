@@ -1131,6 +1131,12 @@ Object.assign(rules, {
     await p.locator(".q").waitFor({ state: "detached" });
     assert.equal(await p.locator(".q-over").count(), 0);
   },
+  async "a plan that waits for its answer stands once, in the question"() {
+    const p = await open("A plan to agree to");
+    await p.locator(".q .pl").first().waitFor();
+    assert.equal(await p.locator(".log .t-card").count(), 0);
+    assert.match(await p.locator(".q").innerText(), /Add the rows first[^]*Round the total[^]*till\.test\.ts/);
+  },
   async "what was asked and planned before stands there, and a long plan opens for the keyboard too"() {
     const p = await open("What was asked before");
     const cards = p.locator(".t-card");

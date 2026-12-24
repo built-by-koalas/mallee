@@ -11,6 +11,12 @@ export function planFor(q: Question, told: Told<"plan">): string | undefined {
 
 export type Given = Calls["plan"]["result"];
 
+/** The block whose plan the question below shows whole, so that it isn't read twice. Another version's words stay. */
+export function above(all: readonly { id: string; turns: readonly { plan?: string }[] }[], shown: string | undefined): string | undefined {
+  if (shown === undefined) return undefined;
+  return all.findLast((b) => b.turns[0]?.plan?.trim() === shown.trim())?.id;
+}
+
 /** Whether it can be started: not one that was, and none without words. */
 export const waits = (given: Given): boolean => !given.started && given.markdown.trim() !== "";
 

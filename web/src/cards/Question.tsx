@@ -20,6 +20,8 @@ import "./question.css";
 
 export interface QuestionProps {
   thread: ThreadId;
+  /** which plan's words the card shows whole now: none once it is answered */
+  onPlan?: (shown: string | undefined) => void;
   /** `state.asks` is `question`; `target` and the rest of what an answer needs. */
   state: OpenState;
   /** Missing: nothing is asked. What became of an answer begun before is said here still. */
@@ -135,7 +137,7 @@ function Part({ name, text }: { name: string; text: string }) {
 }
 
 /** `inside`: the keyboard is in the card, or was as what had it was taken away. */
-function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean }; last: { current: Opened | undefined } }) {
+function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside, last }: QuestionProps & { question: Question; now: Draft; inside: { current: boolean }; last: { current: Opened | undefined } }) {
   const q = drawable(question, state.agent);
   const card = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -195,6 +197,10 @@ function Card({ thread, state, question, ask, up, inbox, now: d, inside, last }:
     return () => clearTimeout(timer);
   }, [d.sent, thread]);
 
+  useLayoutEffect(() => {
+    onPlan?.(d.sent === undefined ? plan : undefined);
+    return () => onPlan?.(undefined);
+  }, [plan, d.sent === undefined]);
   useOpens(card, last, d, q);
   // An answer folds: from the row that was picked to where "You answered" stands. Both are measured within the card.
   const row = useRef<number | undefined>(undefined);
