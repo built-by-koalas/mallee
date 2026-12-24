@@ -637,7 +637,8 @@ fn found_models(q: &str, agents: &[(String, Vec<String>)], recent: &[(String, St
             }
         }
     }
-    found.sort_by_key(|f| f.0);
+    // (a name typed whole is that one, before any longer one used here)
+    found.sort_by_key(|f| (!f.2.eq_ignore_ascii_case(q.trim()), f.0));
     found.into_iter().map(|(_, a, m)| (a, m)).collect()
 }
 
@@ -9806,6 +9807,9 @@ mod tests {
         let recent = [("agy".to_string(), "gemini-4-neon-xhigh".to_string())];
         assert_eq!(names(super::found_models("neon", &agents, &recent))[0], "agy gemini-4-neon-xhigh");
         assert!(super::found_models("zzz", &agents, &[]).is_empty());
+        let claude = [("claude".to_string(), vec!["opus[1m]".to_string(), "opus".to_string()])];
+        let used = [("claude".to_string(), "opus[1m]".to_string())];
+        assert_eq!(super::found_models("opus", &claude, &used)[0].1, "opus");
         let far = vec![("opencode".to_string(), vec!["opencode/nemotron-3.5-lightning-free".to_string()])];
         assert!(super::found_models("neon", &far, &[]).is_empty());
     }
