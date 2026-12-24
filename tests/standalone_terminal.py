@@ -334,7 +334,13 @@ def named_mode(root: Path) -> None:
     refused = sub("start", "codex", "--mode", "edits", "Sweep the floor")
     assert refused.returncode != 0 and "no edits mode" in refused.stderr, refused
     assert "Sweep the floor" not in (home / "told").read_text()
-    print("PASS  a named mode starts fresh when an idle helper cannot confirm it")
+    pi = home / "bin/pi"
+    pi.write_text('#!/bin/sh\ntouch "$HOME/pi-started"\n')
+    pi.chmod(0o700)
+    refused = sub("start", "pi", "--mode", "ask", "Sweep the floor")
+    assert refused.returncode != 0 and "pi never asks" in refused.stderr, refused
+    assert not (home / "pi-started").exists()
+    print("PASS  a named mode starts fresh when an idle helper cannot confirm it, and a mode the agent lacks is refused")
 
 
 def interrupted_at_rest(root):
