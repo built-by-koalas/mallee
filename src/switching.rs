@@ -87,7 +87,10 @@ pub struct Switch {
     /// elsewhere a moment late, and what was left out by that would be said to run
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub browser: bool,
-    /// another agent takes the conversation over, with a message: "" for a switch of the one that runs
+    /// Send only a short handoff when the replacement starts, including after a busy turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
+    /// The agent starting a new conversation. Empty for a switch that keeps the thread.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent: String,
 }
@@ -481,6 +484,9 @@ pub fn keep(pane: &str, id: &str, seen: [(&str, u32); 2]) -> Result<(), String> 
 
 /// Whether the agent can be switched now. No lock is needed to ask.
 fn look(pane: &str, agent: &str, s: &Switch) -> Result<(), NotSwitched> {
+    if s.fresh && !mux::try_tagged(pane, "pending").map_err(NotSwitched::Failed)?.is_empty() {
+        return Err(NotSwitched::Unsupported("Not switched: the helper has an undelivered task.".into()));
+    }
     if !mux::tagged(pane, "stream").is_empty() { return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} takes its model only as it starts."))); }
     // the list and the person's rules as they are now, at work too: they can have changed since it was chosen
     let (to, own) = if s.agent.is_empty() { (agent, Some(s.was.0.as_str())) } else { (s.agent.as_str(), None) };
@@ -745,7 +751,7 @@ fn over_to(id: &str, over: &Over, text: &str, shown: Option<crate::session::Hand
     if read(&over.pane).map_err(NotSwitched::Failed)?.is_some_and(|s| s.at == At::Going) { return Err(going()); }
     if mux::pid(&over.pane) != Some(over.pid) { return Err(NotSwitched::Gone("The agent is gone. Nothing was sent.".into())); }
     let switch = Switch { id: id.into(), pid: over.pid, conv: over.conv.clone(), model: over.model.clone(), effort: over.effort.clone(),
-        was: over.was.clone(), at: At::Waits, why: None, put_away: false, browser: shown.is_none(), agent: over.agent.clone() };
+        was: over.was.clone(), at: At::Waits, why: None, put_away: false, fresh: false, browser: shown.is_none(), agent: over.agent.clone() };
     let job = held.begin(switch, Request::Message)?.ok_or_else(going)?;
     let said = match shown {
         Some(hand) => hands(Some(&job.switch), over, find(&over.from, &over.folder, &over.conv), Some(hand), text, pressed),
@@ -780,7 +786,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
     let mut s = Session::new(over.folder.clone().into(), over.from.clone(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
     (s.made_for, s.pressed) = (switch.map_or(String::new(), |s| s.id.clone()), Some(pressed));
     s.koala_project = Some(over.project.clone()).filter(|p| !p.is_empty()).map(Into::into);
-    let hand = match shown {
+    let mut hand = match shown {
         Some(hand) => hand,
         None => {
             let turns = conv.clone().map_or(vec![], |c| readers::Follower::new(c).changes());
@@ -789,6 +795,14 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
             crate::session::Hand { from: over.from.clone(), id: over.conv.clone(), turns, was: (over.from.clone(), over.was.0.clone(), over.was.1.clone()), fork: false }
         }
     };
+    let brief;
+    let text = if switch.is_some_and(|s| s.fresh) {
+        let context = crate::handoff::brief(&hand.turns).ok_or_else(|| failed("No readable task to hand over. Nothing was sent.".into()))?;
+        // Empty turns bypass the transcript file and recap in Session::hand_now.
+        hand.turns.clear();
+        brief = format!("{context}{}{text}", crate::handoff::SAID);
+        &brief
+    } else { text };
     s.conv = conv;
     s.pass_to(hand, &over.agent, &over.model, &over.effort);
     s.say(text);

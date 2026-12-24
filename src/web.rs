@@ -534,7 +534,7 @@ impl Switches {
                 (Ok(_), None) => json!({"result": {"at": "now", "id": id}}),
             };
         }
-        let switch = Switch { id: id.into(), pid: self.pid, conv: self.conv, model: self.model, effort: self.effort, was: self.was, at: At::Waits, why: None, put_away: false, browser: true, agent: String::new() };
+        let switch = Switch { id: id.into(), pid: self.pid, conv: self.conv, model: self.model, effort: self.effort, was: self.was, at: At::Waits, why: None, put_away: false, fresh: false, browser: true, agent: String::new() };
         match switching::choose(&self.pane, switch) {
             Ok(None) => json!({"result": {"at": "waits", "id": id}}),
             Ok(Some(job)) => {

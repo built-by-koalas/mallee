@@ -4312,7 +4312,7 @@ impl Session {
         let switch = crate::switching::Switch {
             id: match sub::session_id() { Ok(id) => id, Err(e) => return self.refuse(e) },
             pid: 0, conv: t.conversation.clone(), model, effort,
-            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, fresh: false, browser: false, agent: String::new(),
         };
         self.switch_chosen = switch.id.clone();
         thread::spawn(move || match crate::switching::choose(&t.pane, switch) {
@@ -4986,7 +4986,7 @@ impl Session {
         let (t, tx) = (self.target(), self.tx.clone());
         let switch = crate::switching::Switch {
             id: sub::session_id().map_err(NotSwitched::Failed)?, pid: 0, conv: conv.id.clone(), model: model.into(), effort: effort.into(),
-            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+            was: (self.model.clone(), self.effort.clone()), at: crate::switching::At::Waits, why: None, put_away: false, fresh: false, browser: false, agent: String::new(),
         };
         self.switch_chosen = switch.id.clone();
         self.starting = Some(Starting { agent: self.agent.clone(), model: model.into(), effort: effort.into(), words: None, replaces: Some((t.pane.clone(), String::new())), conv: Some(conv.clone()) });
@@ -6069,7 +6069,7 @@ mod tests {
         let mut s = Session::new("/x".into(), "claude".into(), Arc::new(Mutex::new(Target::default())), tx, rx);
         s.switch_chosen = "mine".into();
         let done = |id: &str, browser| crate::switching::Switch { id: id.into(), pid: 7, conv: "c1".into(), model: "opus".into(), effort: "high".into(), was: Default::default(),
-            at: crate::switching::At::Done, why: None, put_away: false, browser, agent: String::new() };
+            at: crate::switching::At::Done, why: None, put_away: false, fresh: false, browser, agent: String::new() };
         for (id, browser, says) in [("s1", true, "claude was switched to opus · high in the browser"), ("s2", false, "claude was switched to opus · high in another window of mallee"),
             ("mine", false, "claude is on opus · high")] {
             s.model.clear();

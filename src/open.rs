@@ -1468,7 +1468,7 @@ mod tests {
         // its agent ended in the middle of a switch: what is said next wakes it, and isn't refused as to one being switched
         // (there is nothing to wake here, which is said instead)
         s.cut = None;
-        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "opus".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Going, why: None, put_away: false, browser: false, agent: String::new() });
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "opus".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Going, why: None, put_away: false, fresh: false, browser: false, agent: String::new() });
         s.opened.as_mut().unwrap().t.head.conv.file = Default::default();
         let says = json!({"thread": "claude:a", "text": "Go on"});
         let error = |home: &mut Home, s: &mut Session| ask(home, s, 3, "say", says.clone())[0]["error"].clone();
@@ -1506,7 +1506,7 @@ mod tests {
         assert_eq!(code(&home, &s, &good), "unsupported", "a phone");
         home.web = true;
         assert_eq!(code(&home, &s, &good), json!({"pane": "%1", "pid": 7, "conv": "a", "model": "two", "effort": "high", "was": ["one", "high"], "waits": null}));
-        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Waits, why: None, put_away: false, browser: true, agent: String::new() });
+        s.switch = Some(crate::switching::Switch { id: "s1".into(), pid: 7, conv: "a".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: crate::switching::At::Waits, why: None, put_away: false, fresh: false, browser: true, agent: String::new() });
         assert_eq!(code(&home, &s, &but("to", choice("opencode", "one", "high")))["waits"], "s1", "back to what runs: the one it was shown is put away");
         s.switch = None;
         for (p, why) in [

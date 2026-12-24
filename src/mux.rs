@@ -3427,7 +3427,7 @@ esac
             let own = shown("on-its-way", "opencode", &opencode("And the plums"));
             let choose = || crate::switching::choose(&own, crate::switching::Switch {
                 id: "s1".into(), pid: 0, conv: "t1".into(), model: "one".into(), effort: "high".into(), was: ("one".into(), "low".into()),
-                at: crate::switching::At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+                at: crate::switching::At::Waits, why: None, put_away: false, fresh: false, browser: false, agent: String::new(),
             }).map(|job| job.is_none());
             crate::acts::mark(&own, crate::acts::Act::Began);
             let on_its_way = (choose(), crate::switching::read(&own).unwrap().map(|s| (s.at, s.why)));
@@ -3460,7 +3460,7 @@ esac
             let pane = there.id.as_str();
             let now = pid(pane).unwrap();
             let put = |at, pid, why| {
-                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false, browser: false, agent: String::new() };
+                let s = Switch { id: "s1".into(), pid, conv: "t1".into(), model: "opus $5".into(), effort: "high".into(), was: Default::default(), at, why, put_away: false, fresh: false, browser: false, agent: String::new() };
                 switching::write(pane, Some(&s)).unwrap();
                 (switching::read(pane) == Ok(Some(s))).to_string()
             };
@@ -3485,7 +3485,7 @@ esac
             // at its limit as well: a report would be lost there
             let limited = shown("limited", "claude", &format!("⏺ You've hit your limit · resets 4:59pm\n\n{0}\n❯ \n{0}\n  ? for shortcuts", "─".repeat(40)));
             tag(&limited, "state", "failed");
-            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false, browser: false, agent: String::new() };
+            let s = Switch { id: "s2".into(), pid: pid(&limited).unwrap(), conv: String::new(), model: "opus".into(), effort: String::new(), was: Default::default(), at: At::Failed, why: None, put_away: false, fresh: false, browser: false, agent: String::new() };
             switching::write(&limited, Some(&s)).unwrap();
             let report = crate::acts::why_no_report(&limited).unwrap_or_default();
             // chosen for the agent that ran there before
@@ -3547,8 +3547,8 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let it = || all_panes().into_iter().find(|p| p.id == pane).unwrap();
-            let other = crate::sub::switch_model(&it(), "codex", "shop-one").0;
-            let changed = (crate::sub::switch_model(&it(), "claude", "haiku").0, tagged(&pane, "model"));
+            let other = crate::sub::switch_model(&it(), "codex", "shop-one", false).0;
+            let changed = (crate::sub::switch_model(&it(), "claude", "haiku", false).0, tagged(&pane, "model"));
             // --now: the turn is cut off, the switch goes, and it is told to go on
             tmux::run(&["send-keys", "-t", &pane, "-l", "work"]).unwrap();
             tmux::run(&["send-keys", "-t", &pane, "Enter"]).unwrap();
@@ -3557,7 +3557,7 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             tag(&pane, "state", "busy");
-            let at_once = crate::sub::switch_now(&it(), "claude", "sonnet");
+            let at_once = crate::sub::switch_now(&it(), "claude", "sonnet", false);
             std::thread::sleep(std::time::Duration::from_secs(4));
             // one whose screen still draws work after the key isn't left stopped: it is told to go on, and switches after
             tmux::run(&["send-keys", "-t", &pane, "-l", "stuck"]).unwrap();
@@ -3567,7 +3567,7 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             tag(&pane, "state", "busy");
-            let stood = crate::sub::switch_now(&it(), "claude", "haiku");
+            let stood = crate::sub::switch_now(&it(), "claude", "haiku", false);
             std::thread::sleep(std::time::Duration::from_secs(4));
             // words typed there and not sent: no key, and nothing changes
             tmux::run(&["send-keys", "-t", &pane, "-l", "work"]).unwrap();
@@ -3582,10 +3582,10 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             tag(&pane, "state", "busy");
-            let drafted = crate::sub::switch_now(&it(), "claude", "haiku");
+            let drafted = crate::sub::switch_now(&it(), "claude", "haiku", false);
             let kept = capture(&pane).contains("half a thought");
             tag(&pane, "state", "busy");
-            let waits = crate::sub::switch_model(&it(), "claude", "opus").0;
+            let waits = crate::sub::switch_model(&it(), "claude", "opus", false).0;
             let lines = std::fs::read_to_string(dir.join("lines")).unwrap();
             let _ = tmux::run(&["kill-server"]);
             assert!(other.starts_with("not changed:") && !other.contains("keeps the kind"), "{other}");
@@ -3674,7 +3674,7 @@ while True:
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let chosen = |id: String, model: &str, effort: &str, was: (&str, &str)| Switch {
-                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, browser: false, agent: String::new(),
+                id, pid: 0, conv: "t1".into(), model: model.into(), effort: effort.into(), was: (was.0.into(), was.1.into()), at: At::Waits, why: None, put_away: false, fresh: false, browser: false, agent: String::new(),
             };
             let mut refused = 0;
             // (as if the three seconds were over in which what was typed last counts as a turn: by then its box has emptied too,
@@ -3821,7 +3821,7 @@ while True:
             std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
             let find: fn(&str, &str, &str) -> Option<Conversation> = |_, folder, id| Some(Conversation { agent: "opencode", id: id.into(), cwd: folder.into(), ..Default::default() });
             let put = |pane: &str, id: &str, at| switching::write(pane, Some(&Switch {
-                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false, browser: false, agent: String::new(),
+                id: id.into(), pid: pid(pane).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at, why: None, put_away: false, fresh: false, browser: false, agent: String::new(),
             })).unwrap();
             let is = |pane: &str| switching::read(pane).unwrap().map(|s| (s.at, s.why));
             let shows = |pane: &str| {
@@ -4099,7 +4099,7 @@ while True:
             let [old, new] = ["old", "new"].map(|name| shown(name, "opencode", "Done."));
             switching::write(&old, Some(&Switch {
                 id: "s1".into(), pid: pid(&old).unwrap(), conv: "ses_1".into(), model: "two".into(), effort: "high".into(), was: ("one".into(), "low".into()),
-                at: At::Going, why: None, put_away: false, browser: true, agent: String::new(),
+                at: At::Going, why: None, put_away: false, fresh: false, browser: true, agent: String::new(),
             })).unwrap();
             tag(&new, switching::MADE_FOR, "s1");
             tag(&new, "session", "ses_1");
@@ -4128,7 +4128,7 @@ while True:
             use crate::switching::{self, At, Switch};
             tag(&new, switching::MADE_FOR, "s1");
             let label = switching::made_for(&new).unwrap().is_none();
-            switching::write(&old, Some(&Switch { id: "s1".into(), pid: pid(&old).unwrap(), conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: At::Going, why: None, put_away: false, browser: false, agent: String::new() })).unwrap();
+            switching::write(&old, Some(&Switch { id: "s1".into(), pid: pid(&old).unwrap(), conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(), at: At::Going, why: None, put_away: false, fresh: false, browser: false, agent: String::new() })).unwrap();
             let stands = switching::made_for(&new).unwrap().is_some();
             switching::write(&old, None).unwrap();
             untag(&new, switching::MADE_FOR);
@@ -4569,7 +4569,7 @@ while True:
             let busy_helper = shown("bulk", "agy", AGY);
             for (k, v) in [("conv", "x1"), ("name", "bulk"), ("parent", other.as_str()), ("state", "busy")] { tag(&busy_helper, k, v); }
             let p = all_panes().into_iter().find(|p| p.id == busy_helper).unwrap();
-            assert_eq!(crate::sub::switch_model(&p, "claude", "sonnet").0, "after this turn");
+            assert_eq!(crate::sub::switch_model(&p, "claude", "sonnet", false).0, "after this turn");
             tag(&busy_helper, "state", "done");
             switching::carry_with(&busy_helper, find).unwrap();
             assert!(!alive(&busy_helper), "{:?}", switching::read(&busy_helper));
@@ -4580,7 +4580,7 @@ while True:
             let (left, half) = (shown("left", "agy", AGY), resting("half", "").id);
             tag(&left, "conv", "x1");
             switching::write(&left, Some(&switching::Switch { id: "h7".into(), pid: pid(&left).unwrap(), conv: "x1".into(), model: "sonnet".into(), effort: String::new(), was: Default::default(),
-                at: At::Going, why: None, put_away: false, browser: true, agent: "claude".into() })).unwrap();
+                at: At::Going, why: None, put_away: false, fresh: false, browser: true, agent: "claude".into() })).unwrap();
             tag(&half, switching::MADE_FOR, "h7");
             let untold = switching::choice(&left).unwrap().map(|(_, sides)| sides.map(|s| s.untold));
             tmux::run(&["set-option", "-p", "-t", &left, "remain-on-exit", "on"]).unwrap();
@@ -4771,7 +4771,7 @@ while True:
             tmux::run(&["set-option", "-p", "-t", &old, "remain-on-exit", "on"]).unwrap();
             let gone = pid(&old).unwrap();
             switching::write(&old, Some(&Switch { id: "s1".into(), pid: gone, conv: "x1".into(), model: "two".into(), effort: String::new(), was: Default::default(),
-                at: At::Going, why: None, put_away: false, browser: false, agent: String::new() })).unwrap();
+                at: At::Going, why: None, put_away: false, fresh: false, browser: false, agent: String::new() })).unwrap();
             std::process::Command::new("kill").args(["-KILL", &gone.to_string()]).status().unwrap();
             for _ in 0..250 { if !alive(&old) { break; } std::thread::sleep(std::time::Duration::from_millis(20)); }
             let ended = (alive(&old), there(&old));
