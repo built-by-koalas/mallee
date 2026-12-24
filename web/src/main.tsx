@@ -259,7 +259,7 @@ class Page implements Does {
     // One that was just started, or came back: it wasn't there a moment ago, and now it is.
     if (open?.refused?.code === "gone" && !had && find(this.world.threads, open.thread)) this.open(open.thread, false);
     if (open && was !== undefined && open.thread !== was) this.desk.rename(was, open.thread);
-    if (open && line.event === "opened" && !open.asked && !this.glance) {
+    if (open && line.event === "opened" && !open.asked && !this.glanced) {
       const older = find(this.world.threads, open.thread)?.was;
       if (older !== undefined) this.desk.wasCalled(older, open.thread);
       void this.desk.load(open.thread);
@@ -269,7 +269,7 @@ class Page implements Does {
       if (thread !== undefined) this.desk.failed(thread, line.error, line.key, line.typed);
     }
     // (what waits goes out where the person sees the thread)
-    if (open && !this.glance) {
+    if (open && !this.glanced) {
       const row = find(this.world.threads, open.thread);
       this.desk.look(open, endedEarly(open, row));
       if (this.goesOn && !open.asked && open.entries && !open.coming && open.state) void this.goes(open.thread);
