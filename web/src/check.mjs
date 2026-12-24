@@ -368,6 +368,28 @@ const rules = {
       await p.close();
     }
   },
+  async "the work stands in its place and at its width from the first frame, before the split's library is there"() {
+    for (const width of [1509, 1280]) {
+      const p = await browser.newPage({ viewport: { width, height: 860 } });
+      let come;
+      const held = new Promise((go) => { come = go; });
+      await p.route(/resizable/, async (r) => { await held; await r.continue(); });
+      await p.goto(`${AT}/t/till?sample=shop`);
+      await p.getByRole("button", { name: "Show the work" }).click();
+      const tab = p.getByRole("tab", { name: "Changes" });
+      await tab.waitFor();
+      const at = async () => [await tab.boundingBox(), await p.locator(".beside-files").boundingBox()];
+      const before = await at();
+      assert.equal(await p.evaluate(() => customElements.get("ui-resizable")), undefined, "the library was not held back");
+      come();
+      await p.waitForFunction(() => customElements.get("ui-resizable"));
+      await p.waitForTimeout(300);
+      (await at()).forEach((box, i) => {
+        for (const side of ["x", "width"]) assert.ok(Math.abs(box[side] - before[i][side]) <= 1, `${width}: ${side} from ${before[i][side]} to ${box[side]}`);
+      });
+      await p.close();
+    }
+  },
   async "nothing that can be pressed moves as the changes come"() {
     for (const width of [1199, 420]) for (const at of ["till", "shed"]) {
       const p = await browser.newPage({ viewport: { width, height: 860 } });
