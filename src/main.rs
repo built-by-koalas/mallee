@@ -637,7 +637,13 @@ fn found_models(q: &str, agents: &[(String, Vec<String>)], recent: &[(String, St
             }
         }
     }
-    found.sort_by_key(|f| f.0);
+    // (the name typed whole, then one that begins so, then one that has every word as typed, then scattered letters)
+    let typed = q.trim().to_lowercase();
+    found.sort_by_cached_key(|(score, a, m)| {
+        let (name, text) = (m.to_lowercase(), format!("{} {m}", agents[*a].0).to_lowercase());
+        let rank = if name == typed { 0 } else if name.starts_with(&typed) { 1 } else if typed.split_whitespace().all(|w| text.contains(w)) { 2 } else { 3 };
+        (rank, *score)
+    });
     found.into_iter().map(|(_, a, m)| (a, m)).collect()
 }
 
@@ -9806,6 +9812,12 @@ mod tests {
         let recent = [("agy".to_string(), "gemini-4-neon-xhigh".to_string())];
         assert_eq!(names(super::found_models("neon", &agents, &recent))[0], "agy gemini-4-neon-xhigh");
         assert!(super::found_models("zzz", &agents, &[]).is_empty());
+        let claude = [("claude".to_string(), vec!["opus[1m]".to_string(), "opus".to_string()])];
+        let used = [("claude".to_string(), "opus[1m]".to_string())];
+        assert_eq!(super::found_models("opus", &claude, &used)[0].1, "opus");
+        let many = [("claude".to_string(), ["my-opus", "opus-mini", "opus"].map(String::from).to_vec())];
+        let order: Vec<_> = super::found_models("opus", &many, &[("claude".into(), "my-opus".into())]).into_iter().map(|f| f.1).collect();
+        assert_eq!(order, ["opus", "opus-mini", "my-opus"]);
         let far = vec![("opencode".to_string(), vec!["opencode/nemotron-3.5-lightning-free".to_string()])];
         assert!(super::found_models("neon", &far, &[]).is_empty());
     }
