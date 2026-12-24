@@ -6077,12 +6077,15 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     }
     let mut below = if opened.is_empty() { top_y } else { grid::RULE + 2 + opened.len() as u16 };
     let editing = draft_visible(app) && asking(app).is_none();
-    let inline = editing && app.canvas_on();
+    // a sub's question that waits stands still right over the writing line: a canvas is laid out as Chat while one does,
+    // the line at the bottom and the agent's new words above the card (features/canvas-card/DRAWING.md)
+    let standing = if app.canvas_on() && asking(app).is_none() { crate::subs::last_card(&app.shown) } else { None };
+    let inline = editing && app.canvas_on() && standing.is_none();
     let modes = app.overlay == Overlay::Modes;
     let chips = composer_chips(app);
     let bottom = footer.saturating_sub(margin + if editing { gap } else { 0 });
     // the thread's text keeps its readable width; the card and the status line run to the margins
-    let wide = editing && !inline && !app.layout.centered && split_rule(app, full.width).is_none();
+    let wide = editing && !app.canvas_on() && !app.layout.centered && split_rule(app, full.width).is_none();
     let (cx, cw) = if wide || !editing && asking(app).is_none() { (px, pw) } else { (x, w) };
     let field = editing.then(|| draft(app, cw));
     let rows = field.as_ref().map_or(0, |d| d.lines.len().max(1));
@@ -6091,7 +6094,7 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     // ponytail: its card counted as in view by lines, not by wrapped rows
     let taken = if inline { rows as u16 } else if editing { rows.min(COMPOSER_ROWS as usize) as u16 } else { composer_rows(app, cw, full.height) + 1 };
     let free = bottom.saturating_sub(below + chips + taken + gap + 1) as usize;
-    let in_view = |pane: &str| app.scroll == 0 && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r <= free);
+    let in_view = |pane: &str| (app.scroll == 0 || standing.is_some()) && app.folds.iter().find(|(_, k)| k.split('|').any(|part| part == pane)).is_some_and(|(r, _)| app.shown.len() - r <= free);
     let asking_sub = (!side).then(|| app.session.tabs.iter().enumerate().skip(1).find(|(_, t)| t.state == "asks" && t.pane != app.session.pane() && !in_view(&t.pane))).flatten();
     // with the blank row over it, where rows are not short
     let notice = if asking_sub.is_some() { 1 + gap } else { 0 };
@@ -6182,11 +6185,27 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
         first_chip = queued - queue.height;
         if modes && app.scroll == 0 { picker = body.bottom() + u16::from(options > 1); }
     }
+    // scrolled up, the card stays where it is and the page goes by above it: drawn by itself, the thread over it
+    let mut pinned = None;
     if !welcome {
         let mut transcript = body;
         transcript.height -= visible.min(transcript.height as usize) as u16;
         let scroll = app.scroll.saturating_sub(tail);
-        draw_lines(app, frame, transcript, &app.shown, scroll);
+        let card = standing.as_ref().filter(|_| scroll > 0)
+            .map(|c| (c.start..app.shown.len()).map(|i| app.height(i, w)).sum::<u16>())
+            // (with three rows of the thread left over it, else it goes by with the page as before)
+            .filter(|rows| rows + 4 <= transcript.height);
+        match card {
+            Some(rows) => {
+                let mut above = transcript;
+                above.height -= rows + 1;
+                draw_lines(app, frame, above, &app.shown, scroll + rows as usize);
+                // (drawn last: what it may send is noted as it is drawn)
+                draw_lines(app, frame, Rect { y: transcript.bottom() - rows, height: rows, ..transcript }, &app.shown, 0);
+                pinned = Some(above.bottom());
+            }
+            None => draw_lines(app, frame, transcript, &app.shown, scroll),
+        }
     }
     app.composer_at.set(if inline { (queue.y, input.bottom()) } else { (top, bottom) });
     if let Some(field) = field {
@@ -6198,8 +6217,9 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     if app.scroll > 0 {
         let more = Line::styled(format!("↓ {} lines below · pgdn", app.scroll), HOME_META);
         let mw = w.min(more.width() as u16);
-        hit(app, x + w - mw, body.bottom(), mw, 1, Hit::Latest);
-        put_right(frame, x, body.bottom(), w, more);
+        let y = pinned.unwrap_or(body.bottom());
+        hit(app, x + w - mw, y, mw, 1, Hit::Latest);
+        put_right(frame, x, y, w, more);
     }
     if modes {
         if options == 1 {
