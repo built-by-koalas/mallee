@@ -1,5 +1,5 @@
 // What the panel offers, and what it says before anything is pressed. The server decides again at the press.
-import type { Agent, AgentName, Calls, Choice, Model, OpenState, Side } from "../wire.ts";
+import type { Agent, AgentName, Calls, Choice, Left, Model, OpenState, Side } from "../wire.ts";
 
 export type { Choice, Side };
 
@@ -17,6 +17,7 @@ export interface ModelOf extends Usable {
   about?: string;
   /** the person's own words for it, from models.toml */
   rule?: string;
+  left?: Left;
 }
 export interface AgentOf extends Usable {
   name: AgentName;
@@ -25,6 +26,7 @@ export interface AgentOf extends Usable {
   models: ModelOf[];
   /** how many more it has than are here */
   more: number;
+  left?: Left;
 }
 
 /** An agent as the `agents` event tells it (`catalog_agents` in src/serve.rs): what isn't known is left out, and a mallee from
@@ -35,11 +37,11 @@ const SIGN_IN = "needs a sign-in";
 
 /** What the panel can offer of them. None before the list says how each is switched: then there is no panel. */
 export function offered(agents: readonly Told[]): AgentOf[] {
-  return agents.flatMap(({ name, installed, signed_in, switches, usable = true, why, until, more = 0, models, efforts }) => {
+  return agents.flatMap(({ name, installed, signed_in, switches, usable = true, why, until, more = 0, models, efforts, left }) => {
     if (!installed || !switches) return [];
     const its = signed_in === false ? { usable: false, why: SIGN_IN } : { usable, ...(why !== undefined && { why }), ...(until !== undefined && { until }) };
     // (a model that says nothing of its efforts has its agent's; one that says [] has none)
-    return [{ name, switches, more, ...its, models: models.map((m) => ({ ...m, efforts: m.efforts ?? efforts, usable: m.usable ?? true })) }];
+    return [{ name, switches, more, ...(left && { left }), ...its, models: models.map((m) => ({ ...m, efforts: m.efforts ?? efforts, usable: m.usable ?? true })) }];
   });
 }
 
@@ -109,6 +111,10 @@ function clock(at: Date, now: Date): string {
 
 /** The list comes once, as the page opens: a limit that ended since holds nothing any more. The server decides at the press. */
 const over = ({ until }: Usable, now: Date): boolean => until !== undefined && new Date(until) <= now;
+
+/** "62% of the week left, as of 00:30": the terminal's words. */
+export const leftSays = (left: Left | undefined, today: Date): string | undefined =>
+  left && `${left.percent}% of the ${left.window} left, as of ${clock(new Date(left.as_of), today)}`;
 
 /** "limit reached: goes on 01:00" */
 export function whyNot(it: Usable, now: Date): string | undefined {

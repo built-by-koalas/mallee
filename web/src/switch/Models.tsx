@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { whyNotNamed, type AgentOf } from "./logic.ts";
+import { leftSays, whyNotNamed, type AgentOf } from "./logic.ts";
 import "./switch.css";
 
 /** The models a new thread can be given, as the panel's list has them: the agent's own first, then in the server's order,
  *  those that can't be chosen last. Typing finds one. */
-export function Models({ agent, value, own, models, onPick, onClose }: {
+export function Models({ agent, value, own, models, onPick, onEscape, onClose }: {
   agent: AgentOf | undefined;
   /** "": the agent's own */
   value: string;
@@ -12,6 +12,8 @@ export function Models({ agent, value, own, models, onPick, onClose }: {
   own: string;
   models: readonly { id: string; label: string }[];
   onPick: (model: string) => void;
+  onEscape: () => void;
+  /** the keyboard left the list: it stays where it went */
   onClose: () => void;
 }) {
   const list = useRef<HTMLDivElement>(null);
@@ -21,10 +23,10 @@ export function Models({ agent, value, own, models, onPick, onClose }: {
     (matchMedia("(pointer: coarse)").matches ? list.current : list.current?.querySelector("input"))?.focus();
   }, []);
   const today = new Date();
-  const all = [{ id: "", label: "default", about: own }, ...models.map(({ id, label }) => {
+  const all = [{ id: "", label: "default", about: own, left: agent?.left }, ...models.map(({ id, label }) => {
     const its = agent?.models.find((m) => m.id === id);
     const rule = its?.rule === undefined ? undefined : `Your rule: ${its.rule}`;
-    return { id, label: label || id, about: rule ?? its?.about, why: whyNotNamed(agent, id, today) };
+    return { id, label: label || id, about: rule ?? its?.about, left: its?.left, why: whyNotNamed(agent, id, today) };
   })];
   const asked = words.toLowerCase().split(/\s+/).filter(Boolean);
   const found = all.filter((m) => { const text = `${m.label} ${m.id} ${m.about ?? ""}`.toLowerCase(); return asked.every((w) => text.includes(w)); });
@@ -39,7 +41,7 @@ export function Models({ agent, value, own, models, onPick, onClose }: {
       onFocusOut={(e) => { if (e.relatedTarget instanceof Node && !list.current?.contains(e.relatedTarget)) onClose(); }}
       onKeyDown={(e) => {
         if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onEscape(); }
         else if (e.key === "ArrowDown") step(e, 1);
         else if (e.key === "ArrowUp") step(e, -1);
       }}>
@@ -49,7 +51,7 @@ export function Models({ agent, value, own, models, onPick, onClose }: {
         const why = "why" in m ? m.why : undefined;
         return (
           <button key={m.id} type="button" class="sw-row" aria-current={m.id === value ? "true" : undefined} aria-disabled={why === undefined ? undefined : "true"} onClick={() => why === undefined && onPick(m.id)}>
-            <span class="cut">{m.label} <small>{m.about}</small></span>
+            <span class="cut">{m.label} <small>{[m.about, leftSays(m.left, today)].filter(Boolean).join(" · ")}</small></span>
             <span class="sw-says">{why ?? (m.id === value ? "current" : "")}</span>
           </button>
         );

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side } from "./logic.ts";
+import { actsOf, butKnow, find, keepOf, keeps, lastDid, modelsOf, offered, planOf, rowsOf, toAgent, toModel, whyNot, whyNotNamed, type Choice, type Cut, type Now, type Side, leftSays } from "./logic.ts";
 import { AGENTS } from "./made-up.ts";
 
 const today = new Date(2026, 11, 23, 9, 0);
@@ -175,4 +175,10 @@ test("typing finds every word, what can be chosen first, and says how many more 
   assert.equal(find("  ", AGENTS, [], rows, today), undefined);
   assert.equal(find("sold claude", AGENTS, [], rows, today)?.threads.length, 0);
   assert.ok((find("model", AGENTS, [], [], today)?.more.models ?? 0) > 0);
+});
+
+test("what is left of a plan is said in the terminal's words, and nothing where it isn't known", () => {
+  const at = new Date(2026, 11, 24, 0, 30);
+  assert.equal(leftSays({ percent: 62, window: "week", as_of: at.toISOString() }, at), "62% of the week left, as of 00:30");
+  assert.equal(leftSays(undefined, at), undefined);
 });

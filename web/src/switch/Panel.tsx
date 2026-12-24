@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Logo } from "../Marks.tsx";
-import { butKnow, find, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
+import { butKnow, find, leftSays, modelsOf, nameOf, planOf, rowsOf, toAgent, toModel, whyNot, type Act, type AgentOf, type Choice, type Command, type Listed, type Now, type Plan } from "./logic.ts";
 import "./switch.css";
 
 export interface PanelProps {
@@ -51,6 +51,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
   const hidden = agent ? agent.models.filter((m) => !models.includes(m)).length : 0;
   const model = models.find((m) => m.id === to.model);
   const plan = planOf(now, to, agents, today, chosen);
+  const left = leftSays(model?.left ?? agent?.left, today);
   // As it was when it was typed: a list that comes anew must not put another one where Enter or a press goes.
   const found = useMemo(() => find(words, agents, commands, threads, today), [words]);
   const may = plan.does !== "nothing" && plan.does !== "refused" && (plan.yes === undefined || yes);
@@ -174,6 +175,7 @@ export function Panel({ now, agents, commands, threads, chosen, usage, acts, onS
               </fieldset>
             )}
             <p class="sw-about">{model?.rule ? `Your rule: ${model.rule}` : model?.about}</p>
+            {left !== undefined && <p class="sw-about">{left}</p>}
             {why.length > 0 && <p class="sw-about">Can’t be chosen: {why.join(", ")}.</p>}
             {know.length > 0 && <p class="sw-about">Can be tried: {know.join(", ")}.</p>}
             <div class="sw-go">

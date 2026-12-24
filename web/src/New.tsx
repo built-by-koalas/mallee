@@ -130,7 +130,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
               <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>
-          {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); unlist(); }} onClose={() => setListing(false)} />}
+          {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
           {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
           {box.sent.map((s) => (

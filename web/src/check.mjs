@@ -830,6 +830,7 @@ const rules = {
     assert.match(await fable.innerText(), /your rule: never/);
     assert.equal(await list.getByRole("button", { name: /^opus/i }).getAttribute("aria-disabled"), null);
     assert.equal(await list.getByRole("button").first().locator(".cut").innerText().then((t) => t.startsWith("default")), true);
+    assert.match(await list.getByRole("button", { name: /^default/ }).innerText(), /62% of the week left, as of /);
     // (its own button closes it, and it stays closed)
     const button = p.getByRole("button", { name: /^Model:/ });
     const onButton = () => button.evaluate((b) => b === document.activeElement);
