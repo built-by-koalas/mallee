@@ -21,6 +21,8 @@ fn named_socket() -> Option<String> {
 /// -u: with no UTF-8 locale (launchd's, ssh's, a bare env) tmux would read and write a screen's text as ASCII, `_` for
 /// each character it cannot say.
 fn tmux() -> Command {
+    #[cfg(any(test, feature = "test-guard"))]
+    guard();
     let mut c = Command::new("tmux");
     c.arg("-u");
     if let Some(s) = named_socket() {
@@ -30,6 +32,25 @@ fn tmux() -> Command {
         c.env_remove(k);
     }
     c
+}
+
+/// In a test build, a tmux with no socket of the test's own is a person's, and is never started: it panics. Its own is in
+/// the folder for temporary files, and not in tmux's own folder there.
+#[cfg(any(test, feature = "test-guard"))]
+fn guard() {
+    // (inside a tmux, and with no socket named, tmux goes to the one it is in)
+    let inside = named_socket().is_none().then(|| std::env::var("TMUX").ok()).flatten().filter(|t| !t.is_empty());
+    let at = inside.map_or_else(socket, |t| t.split(',').next().unwrap_or_default().to_string());
+    assert!(private(std::path::Path::new(&at)), "a test reached for a person's tmux ({at}): give it a socket of its own (TMUX_TMPDIR or MALLEE_MUX_TMUX_SOCKET)");
+}
+
+/// Whether a socket there is a test's own.
+#[cfg(any(test, feature = "test-guard"))]
+pub fn private(socket: &std::path::Path) -> bool {
+    let temp = std::env::temp_dir();
+    let temps = [std::fs::canonicalize(&temp).unwrap_or_else(|_| temp.clone()), temp, "/tmp".into(), "/private/tmp".into()];
+    let own = |under: &std::path::Path| under.components().next().is_some_and(|first| first.as_os_str().to_string_lossy().starts_with("tmux-"));
+    temps.iter().any(|t| socket.starts_with(t)) && !["/tmp", "/private/tmp"].iter().any(|t| socket.strip_prefix(t).is_ok_and(own))
 }
 
 /// Runs tmux; its output, or what it said went wrong. Asked through one control client kept for the
@@ -873,6 +894,13 @@ fn up() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_socket_of_a_tests_own_is_in_a_temporary_folder_and_not_tmuxs_own() {
+        let temp = std::env::temp_dir().join("t1");
+        for own in [temp.join("mux"), temp.join("tmux-1000/default"), "/tmp/x/tmux-1000/default".into()] { assert!(private(&own), "{own:?}"); }
+        for persons in ["/tmp/tmux-1000/default", "/private/tmp/tmux-501/mallee", "/home/a/.mallee/sock", "default"] { assert!(!private(persons.as_ref()), "{persons}"); }
+    }
 
     // tmux 3.8: neither a pid nor a folder of a pane whose program ended
     #[test]

@@ -391,7 +391,7 @@ while read -r line; do printf '%s\n' "$line" >> "$HOME/typed"; done
                                        env=env, text=True).strip()
 
     said = subprocess.run([BIN, "sub", "start", "pi", "--name", "late", "Trim the API"], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
-    assert said.returncode == 0 and "does not have its task yet" in said.stdout and "Nothing was sent" in said.stdout, said
+    assert said.returncode == 0 and "late has started but not its task: the task is kept, and goes when late is ready." in said.stdout, said
     assert pending() == "Trim the API" and not typed.exists(), pending()
     watching = [subprocess.Popen([BIN, "sub", "wait", "late", "--timeout", "30"], cwd=repo, env=env, stdout=subprocess.PIPE, text=True) for _ in range(2)]
     time.sleep(3)

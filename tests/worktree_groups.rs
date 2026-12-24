@@ -1,4 +1,6 @@
 //! A project's threads grouped by worktree: where each stands, in what order, what is open, who waits outside a focus.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use mallee::places::{Machine, Worktree};
 use mallee::sub::State::{self, *};
 use mallee::worktrees::*;

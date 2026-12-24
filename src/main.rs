@@ -11,6 +11,8 @@ pub use mallee::{agents, alone, asks, board, commands, compose, drafts, handoff,
 pub use mallee::session::*;
 use mallee::plan::{Reply, Said};
 use mallee::transcript::dropped_image;
+#[cfg(test)]
+mod no_tmux;
 mod ask_card;
 mod browser;
 mod cut;
@@ -94,6 +96,8 @@ pub enum Hit {
     NoteNew(usize),
     /// home's way to the koala agent
     MalleeAgent,
+    /// the note that offers a terminal
+    Offered,
     Home(HomeAction),
     /// the agent's plan for review beside the thread: its words (to scroll), Start, its ×
     PlanBody,
@@ -879,6 +883,10 @@ struct App {
     pub sub_answer: std::collections::HashMap<String, (u64, u64)>,
     /// where each choice and Send of the subs' cards was last drawn, and when it last moved from there
     pub card_rows: std::cell::RefCell<std::collections::HashMap<String, (u16, Option<Instant>)>>,
+    /// the lines of cards the frame now drawn has on it: what it hasn't, comes anew
+    card_seen: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// the subs that ask, the one asked first at the front, with each's question (a canvas draws one card at a time)
+    pub asked_order: std::cell::RefCell<Vec<(String, u64)>>,
     /// a sub's question last answered, kept where another had taken its place: its pane, which
     pub sub_changed: std::collections::HashMap<String, u64>,
     /// the sub whose card in the thread has the keys (its pane), and for which question, by Tab or a choice clicked; what the
@@ -1010,6 +1018,8 @@ struct App {
     pub vim_ed: mallee::vim::Vim,
     /// Viewport height and the editable rows after the transcript in Canvas.
     body_rows: u16,
+    /// the rows a card may have over the writing line, however the page is laid out just now
+    pub(crate) card_room: u16,
     inline_rows: usize,
     reveal_caret: bool,
     /// Screen rows of the thread, bottom up, and whether each wraps into the next.
@@ -1079,6 +1089,8 @@ struct App {
     address: Option<browser::Address>,
     /// when the question in front went by another's answer
     closed: Option<Instant>,
+    /// when the last frame was written out (`on_screen`)
+    written: Instant,
     /// when this window went on after it had stood still (`PAUSE`)
     stood: Option<Instant>,
     /// its loop's last step (`clocks`)
@@ -1093,6 +1105,8 @@ struct App {
     scroll: usize,
     shown_id: String,
     pick: usize,
+    /// the row of the `/` menu was moved to with the arrows
+    arrowed: bool,
     menu_shut: bool,
     quit_armed: Option<Instant>,
     /// the review, on mallee's screen while it is open
@@ -1257,6 +1271,7 @@ impl App {
             vim: false,
             vim_ed: mallee::vim::Vim::default(),
             body_rows: 20,
+            card_room: u16::MAX,
             inline_rows: 0,
             reveal_caret: false,
             rows: std::cell::RefCell::new(Vec::new()),
@@ -1305,6 +1320,7 @@ impl App {
             browser_jobs: Default::default(),
             address: None,
             closed: None,
+            written: Instant::now(),
             stood: None,
             step: clocks(),
             gone: None,
@@ -1315,6 +1331,8 @@ impl App {
             unfold_tools: false,
             sub_answer: Default::default(),
             card_rows: Default::default(),
+            card_seen: Default::default(),
+            asked_order: Default::default(),
             stop: None,
             halting: None,
             composer_at: Default::default(),
@@ -1334,6 +1352,7 @@ impl App {
             scroll: 0,
             shown_id: String::new(),
             pick: 0,
+            arrowed: false,
             menu_shut: false,
             quit_armed: None,
             review: None,
@@ -2866,6 +2885,14 @@ impl App {
         true
     }
 
+    /// The line about a screen mallee doesn't know, with the key (or a click) that opens its terminal.
+    fn offers_first_screen(&mut self) {
+        let line = format!("{}{}", self.session.agent, mallee::session::SHOWS_UNKNOWN);
+        self.session.note = format!("{line} · {}", self.keys.hint("ctrl-\\", "opens its terminal"));
+        (self.offered, self.offered_at) = (Some((self.session.pane(), self.session.note.clone())), None);
+        self.session.dirty = true;
+    }
+
     /// The terminal offered, while the note on the screen says so.
     fn takes_offer(&mut self) -> Option<String> {
         self.offered.take().filter(|(_, note)| self.session.note.starts_with(note.as_str())).map(|(pane, _)| pane)
@@ -2879,6 +2906,21 @@ impl App {
 
     /// Its thread is in front again: a key for what was there till now is no answer to what it asks.
     fn comes_back(&mut self) { self.question.up.set(None); }
+
+    /// A frame has been written out. What a key or a click has to wait 0.7 s for stands on the screen from now, not from
+    /// when it was drawn or heard of since the frame before: with a slow write the wait would run ahead of the eye.
+    fn on_screen(&mut self) {
+        let (written, now) = (self.written, Instant::now());
+        let seen = move |at: Instant| if at > written { now } else { at };
+        self.written = now;
+        self.question.up.set(self.question.up.get().map(seen));
+        self.question.send.set(self.question.send.get().map(|(rect, at)| (rect, seen(at))));
+        for (_, at) in self.card_rows.get_mut().values_mut() { *at = at.map(seen); }
+        if let Some((_, _, at)) = self.dash_shown.get_mut() { *at = seen(*at); }
+        if let Some(menu) = &self.halting { menu.asked.set(menu.asked.get().map(seen)); }
+        if let Some((_, page)) = &mut self.page { page.on_screen(&seen); }
+        (self.closed, self.gone) = (self.closed.map(seen), self.gone.map(seen));
+    }
 
     /// A draft stays with the conversation it was written for, including across subagent tabs.
     fn leave_thread(&mut self) -> bool { self.put_away().is_some() }
@@ -3096,6 +3138,8 @@ impl App {
                 self.ribbon_again(picked);
             }
             if began && self.session.starting.is_none() && self.session.pane() == pane { self.return_draft(); }
+            // never opened by itself: a key on its way would answer a screen nobody has seen
+            if self.session.note.ends_with(mallee::session::SHOWS_UNKNOWN) { self.offers_first_screen(); }
             if late { self.session.note = if self.sub_card.as_ref().is_some_and(|(pane, _)| pane.is_empty()) { CARD_GONE.into() } else { String::new() }; }
             // words for a thread whose agent ended, and none may be started for them
             if failed && self.session.disconnected() && let Some(c) = self.session.conv.clone() { self.offers_terminal(&c); }
@@ -3359,6 +3403,7 @@ impl App {
             // said where the note's place is the question's keys
             return self.question.error = Some("Answer the question before sending another message".into());
         }
+        if !command && self.session.unseen_screen() { return self.offers_first_screen(); }
         let mut left = false;
         if !command && !self.input.text.trim().is_empty() {
             let in_vain = self.session.waits_in_vain();
@@ -3614,6 +3659,8 @@ impl App {
                     }
                 _ => {}
             }
+            // (not a command of mallee's: where the agent has its own, that one goes to it)
+            if cmd.trim() == "plan" && slash::plan(&self.session.agent, &self.session.skills) == slash::Plan::Mode { return self.session.take_mode("plan"); }
             // Anything else is the agent's own command.
         }
         let commented = if command { None } else { self.plan_commented(text) };
@@ -5083,6 +5130,7 @@ impl App {
         self.menu_shut = false;
         self.sub_card = None;
         self.pick = 0;
+        self.arrowed = false;
         self.quit_armed = None;
         self.check_next_for();
     }
@@ -5493,6 +5541,7 @@ impl App {
     /// A line of a sub's card is drawn at this row.
     pub fn card_drawn(&self, key: &str, y: u16) {
         let Some(at) = card_line(key) else { return };
+        self.card_seen.borrow_mut().insert(at.into());
         let mut rows = self.card_rows.borrow_mut();
         let row = rows.entry(at.into()).or_insert((y, Some(Instant::now())));
         if row.0 != y { *row = (y, Some(Instant::now())); }
@@ -5506,6 +5555,12 @@ impl App {
 
     /// Tab: the keys to the card of the next sub up that asks in the thread, after the topmost one back to the message box.
     fn next_card(&mut self) -> bool {
+        // no room for its choices on a canvas: Tab goes to where they are
+        if let Some(pane) = self.folds.iter().find_map(|(_, k)| k.strip_prefix("fit|"))
+            && let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) {
+            self.to_tab(i);
+            return true;
+        }
         let mut cards: Vec<(String, u64)> = self.folds.iter().filter_map(|(_, k)| {
             let mut of = k.strip_prefix("pick|")?.split('|');
             Some((of.next()?.into(), of.next()?.parse().ok()?))
@@ -5513,6 +5568,8 @@ impl App {
         cards.dedup();
         // the lowest first: that is the one in view, whose words say Tab
         cards.reverse();
+        // on a canvas only one is drawn: the others are the ones that wait behind it
+        if self.canvas_on() { cards = self.asked_order.borrow().clone(); }
         let i = self.sub_card.as_ref().and_then(|on| cards.iter().position(|c| c.0 == on.0)).map_or(0, |i| i + 1);
         let (next, any) = (cards.get(i).cloned(), !cards.is_empty());
         // (its question gone, the card keeps them as its words say: till Esc)
@@ -5650,7 +5707,7 @@ impl App {
         self.session.dirty = true;
         match key.split_once('|') {
             Some(("sub", id)) => self.sub_open = Some(id.into()),
-            Some(("tab", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
+            Some(("tab" | "fit", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
             Some(("stage", words)) => {
                 if !self.input.text.trim().is_empty() { return self.session.note = "Send or clear your draft first".into(); }
                 self.input.set(words.to_owned());
@@ -5722,7 +5779,7 @@ impl App {
             }
             self.open_row(&f);
             // gone into a sub, or words put in the message box: reading is over
-            if f.starts_with("tab|") || f.starts_with("stage|") { return; }
+            if f.starts_with("tab|") || f.starts_with("fit|") || f.starts_with("stage|") { return; }
             (self.shown, self.folds) = view::lines(self);
             self.nav = Some(n);
             return self.follow_nav();
@@ -7222,6 +7279,7 @@ impl App {
                 }
             }
             Some(Hit::PlanClose) if self.note_open.is_some() => self.note_open = None,
+            Some(Hit::Offered) => self.offered_screen(),
             Some(Hit::PlanClose) => {
                 self.plan_closed = self.session.plan().map(|p| p.key());
                 self.plan_line = None;
@@ -7978,8 +8036,8 @@ impl App {
             // esc with nothing typed or said: back to koala, the work left running
             KeyCode::Esc if self.koala_first && !self.is_koala() && self.shown.is_empty() && self.input.text.is_empty() && self.session.note.is_empty() && menu.is_empty() => self.koala_agent(),
             KeyCode::Esc => self.session.note.clear(),
-            KeyCode::Up if !menu.is_empty() => self.pick = self.pick.checked_sub(1).unwrap_or(menu.len() - 1),
-            KeyCode::Down if !menu.is_empty() => self.pick = (self.pick + 1) % menu.len(),
+            KeyCode::Up if !menu.is_empty() => (self.pick, self.arrowed) = (self.pick.checked_sub(1).unwrap_or(menu.len() - 1), true),
+            KeyCode::Down if !menu.is_empty() => (self.pick, self.arrowed) = ((self.pick + 1) % menu.len(), true),
             KeyCode::Tab if !menu.is_empty() => {
                 self.fill(menu[self.pick.min(menu.len() - 1)].insert.clone());
                 self.pick = 0;
@@ -7987,12 +8045,23 @@ impl App {
             KeyCode::Enter => {
                 if let Some(item) = menu.get(self.pick.min(menu.len().saturating_sub(1)))
                     && item.insert.trim_end() != self.input.text.trim_end() {
+                        if !self.arrowed && slash::only_contains(&self.input.text, item) {
+                            let word = self.input.text.trim();
+                            self.session.note = match word {
+                                "/plan" => format!("{} has no plan mode · ↑↓ then Enter takes a model named with it", self.session.agent),
+                                _ => format!("no command {word} · ↑↓ then Enter takes a model named with it"),
+                            };
+                            return;
+                        }
                         self.fill(item.insert.clone());
                         self.pick = 0;
                         if !item.run {
                             return;
                         }
                     }
+                if self.input.text.trim() == "/plan" && slash::plan(&self.session.agent, &self.session.skills) == slash::Plan::None {
+                    return self.session.note = format!("{} has no plan mode", self.session.agent);
+                }
                 self.submit();
             }
             KeyCode::Backspace => {
@@ -8763,6 +8832,7 @@ fn run() -> Result<(), String> {
     } else {
         None
     };
+    hosted::found();
     let mut terminal = ratatui::init();
     let mut open = mallee::Open { agent: args.agent.clone(), model: args.model.clone(), effort: args.effort.clone(), new: args.new || args.thread.is_some() };
     let project = opened_in.clone();
@@ -8998,7 +9068,7 @@ fn run() -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         let exe = mallee::executable().map_err(|e| { let _ = ratatui::crossterm::terminal::disable_raw_mode(); hosted::cooked(); e.to_string() })?;
         let mut cmd = Command::new(exe);
-        cmd.env(hosted::BORN_RAW, "1");
+        cmd.env(hosted::BORN_RAW, hosted::born());
         if path == config_file("agent") {
             cmd.current_dir(app.checkout()).env("MALLEE_START", "koala");
         } else {
@@ -9369,7 +9439,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
             }
             view::lit(f.buffer_mut());
-        }).map_err(|e| e.to_string())?; }
+        }).map_err(|e| e.to_string())?;
+            app.on_screen();
+        }
         app.goes_on();
         if let Some(text) = copy && let Some(sel) = &mut app.selection {
             if !text.is_empty() {
@@ -9910,6 +9982,49 @@ mod tests {
         // together beats spread out, a short stretch beats a long one
         assert!(fuzzy("sol", "gpt-5.6-sol").unwrap() < fuzzy("sol", "gpt-5.6-s-o-l").unwrap());
         assert!(fuzzy("gaf", "gpt-6-astra-fast").unwrap() < fuzzy("gaf", "gpt-6-astra-healthcare-flex").unwrap());
+    }
+
+    /// A word after `/` takes a model only where the model's name begins with it, or the arrows chose it.
+    #[test]
+    fn enter_takes_no_model_that_only_contains_the_word() {
+        crate::plan_comments::alone("tests::enter_takes_no_model_that_only_contains_the_word", || {
+            use ratatui::crossterm::event::KeyCode;
+            let (mut app, _tx) = crate::plan_comments::app();
+            (app.session.state.asks, app.session.model) = (None, "sol".into());
+            let type_in = |app: &mut super::App, words: &str| {
+                app.input.clear();
+                app.edited();
+                words.chars().for_each(|c| app.key(KeyCode::Char(c).into()));
+            };
+            let with = |app: &mut super::App, agent: &str| {
+                app.session.agent = agent.into();
+                let model = mallee::agents::Model { id: "google-ai-plan/gemini".into(), label: "Gemini".into(), ..Default::default() };
+                app.session.agents = vec![mallee::agents::AgentInfo { name: agent.into(), installed: true, models: vec![model], ..Default::default() }];
+            };
+            // one with a plan mode and no command of its own for it: /plan is the mode
+            with(&mut app, "opencode");
+            type_in(&mut app, "/plan");
+            app.key(KeyCode::Enter.into());
+            assert_eq!(app.session.model, "sol", "{}", app.session.note);
+            assert!(app.session.note.contains("goes into plan"), "{}", app.session.note);
+            // one with none: nothing happens, and it says so
+            with(&mut app, "other");
+            type_in(&mut app, "/plan");
+            app.key(KeyCode::Enter.into());
+            assert_eq!((app.input.text.as_str(), app.session.model.as_str()), ("/plan", "sol"));
+            assert!(app.session.note.contains("no plan mode"), "{}", app.session.note);
+            type_in(&mut app, "/emin");
+            app.key(KeyCode::Enter.into());
+            assert_eq!((app.input.text.as_str(), app.session.model.as_str()), ("/emin", "sol"), "{}", app.session.note);
+            assert!(app.session.note.contains("↑↓"), "{}", app.session.note);
+            // chosen with the arrows, or begun by its name, it is taken
+            app.key(KeyCode::Down.into());
+            app.key(KeyCode::Enter.into());
+            assert_ne!(app.input.text, "/emin", "{}", app.session.note);
+            type_in(&mut app, "/gem");
+            app.key(KeyCode::Enter.into());
+            assert_ne!(app.input.text, "/gem", "{}", app.session.note);
+        });
     }
 
     /// An effort can be picked alone where the agent takes one beside its model; agy's is part of the name.

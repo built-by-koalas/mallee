@@ -7,3 +7,7 @@ publish = false
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 unicode-width = "0.2"
+
+[features]
+# a test build refuses to start tmux without a socket of the test's own
+test-guard = []

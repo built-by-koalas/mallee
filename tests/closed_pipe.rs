@@ -1,3 +1,5 @@
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use std::process::{Command, Stdio};
 
 #[test]

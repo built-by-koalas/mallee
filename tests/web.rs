@@ -1,5 +1,7 @@
 //! `mallee web`: who is answered, what is never shown, and a window's stream from the list to a thread at rest.
 //! With a home and a tmux of the test's own; no agent is there to be started.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;

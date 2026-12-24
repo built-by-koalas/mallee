@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import sys
 import tempfile
 import threading
@@ -481,7 +482,16 @@ def main(scenes: dict[str, Scene]) -> None:
     assert picked, f"no scene has {wanted} in its name"
     plays = [one for one in picked.items() for _ in range(times)]
     if share == 0 and side > 1:   # so many of this side by side, each with its share of the plays
-        ends = {p.wait() for p in [subprocess.Popen([sys.executable, *sys.argv, f"--share={i}"]) for i in range(1, min(side, len(plays)) + 1)]}
+        shares = [subprocess.Popen([sys.executable, *sys.argv, f"--share={i}"], stdout=subprocess.PIPE, text=True) for i in range(1, min(side, len(plays)) + 1)]
+        def relayed(share: subprocess.Popen[str]) -> int:
+            assert share.stdout
+            return sum(1 for line in share.stdout if print(line, end="", flush=True) or line.startswith(("PASS  ", "FAIL  ", "NOT PLAYED  ")))
+        with ThreadPoolExecutor(len(shares)) as pool: told_of = sum(pool.map(relayed, shares))
+        ends = {p.wait() for p in shares}
+        # none lost: as many lines as there were plays to make, or it is red whatever the shares say
+        due = len(plays) * len(engines)
+        print(f"{told_of} of {due} plays counted, in {len(shares)} shares", flush=True)
+        if told_of != due: sys.exit(1)
         sys.exit(1 if ends - {0, NOTHING} else 0 if 0 in ends else NOTHING)
     if share: plays = plays[share - 1::side]
     told: list[dict[str, str]] = []

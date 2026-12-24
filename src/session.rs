@@ -1461,13 +1461,13 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
-            let up = comes_up(&pane, &agent, replaces.is_some(), UP_WITHIN).map_err(|e| match &replaces {
-                Some((old, _)) if e == NOT_UP && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
-                Some((old, _)) if e == NOT_UP => format!("{agent} didn't come up. {old} stays."),
+            let up = comes_up(&pane, &agent, UP_WITHIN).map_err(|e| match &replaces {
+                Some((old, _)) if (e == NOT_UP || e == UNKNOWN) && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
+                Some((old, _)) if e == NOT_UP || e == UNKNOWN => format!("{agent} didn't come up. {old} stays."),
                 _ => e,
             });
             mux::untag(&pane, "starting");
-            if let Err(e) = up {
+            if let Err(e) = up && e != UNKNOWN {
                 mux::release(&pane);
                 // (one that was to take another's place was told nothing, and nobody would find it)
                 if replaces.is_some() || agent == "codex" && codex_locked(&mux::capture(&pane)) { mux::close(&pane); }
@@ -1506,19 +1506,26 @@ pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
 
 /// Waits until a just-started agent takes what is typed: its prompt drawn (the mode it shows under it,
 /// claude's shortcuts hint, what it asks first, a sign-in) and holding still for two looks 100 ms apart;
-/// an agent that shows none of those, its screen still for 900 ms (and 1.5 s gone), at most 30 s. An
+/// one that shows its box in another form, its screen still for 900 ms (and 1.5 s gone), at most 30 s. A screen that
+/// only stands still is no sign: one that is loading takes nothing typed, or takes it late, its Enter with it. An
 /// agent that ended as it started is closed, and why said.
-pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, false, UP_WITHIN) }
+pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, UP_WITHIN) }
 
 const UP_WITHIN: Duration = Duration::from_secs(30);
-const NOT_UP: &str = "It didn't come up.";
+pub(crate) const NOT_UP: &str = "It didn't come up.";
+/// What it draws is no box of its, and holds still: a screen of its own that a person answers (an update, a first run).
+pub(crate) const UNKNOWN: &str = "it waits at its first screen";
+/// What the person reads then, after the agent's name, their words back in the box.
+pub const SHOWS_UNKNOWN: &str = " shows something Mallee doesn't know";
+/// How many looks, 100 ms apart, such a screen holds still before it is taken for one. A loading screen holds less long.
+const UNKNOWN_AFTER: u32 = 80;
 
-/// `ready`. `replaces`: another agent is closed for it, so time alone never says that it is up: its box has to be there, or
-/// what it asks first. Slow, or never standing still, it is up by that all the same.
-// ponytail: one that needs longer than that for its box is given up and closed, told nothing: the old one stays, to be tried again
-pub(crate) fn comes_up(pane: &str, agent: &str, replaces: bool, within: Duration) -> Result<(), String> {
+/// `ready`, in another time. Slow, or never standing still, it is up once its box is there, or what it asks first. Else
+/// its pane says so (`BOXLESS`), and nothing is typed there till the box is.
+// ponytail: an agent whose box is drawn in a form not known here never comes up: its words stay, to be typed in Terminal
+pub(crate) fn comes_up(pane: &str, agent: &str, within: Duration) -> Result<(), String> {
     let (mut seen, mut same, began) = (String::new(), 0, Instant::now());
-    let there = || !replaces || box_there(agent, &tmux::screen(pane, agent));
+    let there = || box_there(agent, &tmux::screen(pane, agent));
     while began.elapsed() < within {
         thread::sleep(Duration::from_millis(100));
         check_started(pane, agent)?;
@@ -1526,18 +1533,23 @@ pub(crate) fn comes_up(pane: &str, agent: &str, replaces: bool, within: Duration
         if agent == "codex" && codex_locked(&screen) { return Err(CODEX_LOCKED.into()); }
         same = if screen == seen && !screen.trim().is_empty() { same + 1 } else { 0 };
         seen = screen;
-        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && !no_models(agent, &seen) && there() {
+        if same >= 2 && takes_words(agent, &seen) || same >= 9 && began.elapsed() > Duration::from_millis(1500) && there() {
             return Ok(());
         }
+        if same >= UNKNOWN_AFTER && !there() { break; }
     }
-    if there() { Ok(()) } else { Err(NOT_UP.into()) }
+    if there() { return Ok(()); }
+    mux::tag(pane, mux::BOXLESS, "1");
+    // nothing drawn at all is another matter: there is nothing to answer
+    Err(if seen.trim().is_empty() { NOT_UP } else { UNKNOWN }.into())
 }
 
 /// Whether the box an agent is written to in is on its screen, or what it asks before that. For one whose mode isn't known too.
-fn box_there(agent: &str, screen: &str) -> bool {
+/// Of any other program no box is known: none is looked for.
+pub(crate) fn box_there(agent: &str, screen: &str) -> bool {
     let lines: Vec<_> = screen.lines().collect();
     let starts = |mark: char| lines.iter().any(|l| l.trim_start().starts_with(mark));
-    !no_models(agent, screen) && (takes_words(agent, screen) || tmux::editor(agent, &lines).is_some_and(|r| r.start > 0) || agent == "codex" && starts('›') || agent == "opencode" && starts('┃'))
+    !mux::AGENTS.contains(&agent) || !no_models(agent, screen) && (takes_words(agent, screen) || tmux::editor(agent, &lines).is_some_and(|r| r.start > 0) || agent == "codex" && starts('›') || agent == "opencode" && starts('┃'))
 }
 
 /// opencode before its models are there.
@@ -2327,6 +2339,8 @@ impl Session {
     /// Says `text` to the agent: a number while it asks answers that (never with leave: `ON_CARD`), words where it takes your own
     /// go there, anything else is typed in as what you say.
     pub fn send(&mut self, text: &str) {
+        // (the browser's words come here without the card's commands)
+        if text.trim() == "/plan" && crate::slash::plan(&self.agent, &self.skills) == crate::slash::Plan::Mode { return self.take_mode("plan"); }
         // (sent after any Stop there was)
         self.hand_began = None;
         self.send_held(text, None);
@@ -4521,6 +4535,12 @@ impl Session {
     /// An agent mallee started is ready (or not): it is the one in hand now.
     pub fn started(&mut self, result: Result<String, String>) { self.started_as(result, false); }
 
+    /// Whether the thread's agent has shown no box yet: what would be typed to it would land in a screen nobody here has seen.
+    pub fn unseen_screen(&self) -> bool {
+        let (pane, agent) = (self.pane(), self.runs());
+        !pane.is_empty() && !mux::tagged(&pane, mux::BOXLESS).is_empty() && !box_there(agent, &tmux::screen(&pane, agent))
+    }
+
     /// The end of what `hand_on` or `starts_again` began. `here`: in the thread that is still in hand.
     fn handed_on(&mut self, here: bool, result: Result<Option<(String, String)>, String>) {
         self.passing = false;
@@ -4638,7 +4658,14 @@ impl Session {
         // said once it shows no question (claude asks to trust a new folder first, codex to update itself):
         // its screen read now, not the last pane's state, so a question already there holds the words
         let told = placed && !switched_on;
-        if let Some(words) = s.words.filter(|_| !told) {
+        // at a screen mallee doesn't know nothing is typed, and nothing goes by itself once its box comes
+        let unknown = !mux::tagged(&pane, mux::BOXLESS).is_empty() && !box_there(&self.agent, &tmux::screen(&pane, &self.agent));
+        if unknown {
+            (self.pending, self.hand_started) = (None, None);
+            self.note = format!("{}{SHOWS_UNKNOWN}", self.agent);
+            if s.words.is_some() && !told { let _ = self.tx.send(Msg::SendFailed(self.target().epoch, self.note.clone())); }
+        }
+        if let Some(words) = s.words.filter(|_| !told && !unknown) {
             if words != self.handed {
                 self.pending = Some(words.clone());
             }

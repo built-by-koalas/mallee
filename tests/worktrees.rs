@@ -1,4 +1,6 @@
 //! The worktree filter on real repositories: which worktree an agent is in, the picker's rows, and what one shows.
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
 use mallee::places::{Machine, Worktree};
 use mallee::sub::State::{self, *};
 use mallee::worktrees::{Agent, Entry, Key, Why, entries, matches, shown};

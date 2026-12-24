@@ -19,7 +19,7 @@ pub(super) fn alone(name: &str, test: impl FnOnce()) {
     // the test's own module, where the caller says none
     let whole = if name.contains("::") { name.to_string() } else { format!("{}::{name}", std::thread::current().name().unwrap().rsplit_once("::").unwrap().0) };
     run.args(["--exact", &whole, "--nocapture"]).current_dir(home.path()).env("MALLEE_PLAN_COMMENTS", "1");
-    for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+    for var in ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
     // (nor a person's own agents' folders)
     for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"] { run.env_remove(var); }
     let out = run.output().unwrap();
@@ -1011,7 +1011,7 @@ fn words_taken_back_before_their_agent_is_up_go_once_when_sent_again() {
 #[test]
 fn opencode_is_not_up_before_its_models_are_there() {
     alone("opencode_is_not_up_before_its_models_are_there", || {
-        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", r"echo No provider selected; sleep 4; printf '\033[2J\033[Hready\n'; exec sleep 60"]);
+        let pane = tmux(&["-f", "/dev/null", "new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "own", r"echo No provider selected; sleep 4; printf '\033[2J\033[H┃  Build\n'; exec sleep 60"]);
         let began = std::time::Instant::now();
         let up = mallee::session::ready(&pane, "opencode");
         let took = began.elapsed().as_secs_f32();

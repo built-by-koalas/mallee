@@ -219,7 +219,11 @@ pub(crate) fn resume(args: &[String]) -> Result<(), String> {
     drop(turn);
     println!("{:.80} ({} · {}) goes on in {pane}, in {to}", c.asked, c.agent, id_of(&c));
     // a mallee that opens it meanwhile types nothing before it is up
-    let up = crate::session::ready(&pane, c.agent);
+    let mut up = crate::session::ready(&pane, c.agent);
+    if matches!(&up, Err(e) if e == crate::session::UNKNOWN) {
+        println!("It {}: answer it in its terminal. Nothing was sent to it.", crate::session::UNKNOWN.trim_start_matches("it "));
+        up = Ok(());
+    }
     if up.is_err() && on_kept { crate::switching::unchosen(&c.id); }
     crate::mux::untag(&pane, "starting");
     up

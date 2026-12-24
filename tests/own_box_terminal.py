@@ -1,6 +1,7 @@
 """Words of the person's half written in the agent's OWN box: what mallee is given to say, in its window or in the browser, at rest or at
 work, is never put behind them. (koala, 23 December: where the box can't be read for sure nothing is typed, for every agent.) And with
-nothing in the box all of it goes, once. Scripted agents: python3 tests/own_box_terminal.py <mallee> --browser=chromium [scene …]"""
+nothing in the box all of it goes, once. Scripted agents: python3 tests/own_box_terminal.py <mallee> --browser=chromium [--side=10] [scene …]. With
+--side the scenes are shared out to that many at once, each scene with its own mallee and home, and all of them are counted."""
 import json
 import re
 import subprocess
@@ -11,7 +12,7 @@ from typing import Callable
 from playwright.sync_api import Browser
 
 from phone_home import Phone, mux
-from tui_terminal import BIN, Terminal, ends_cleanly
+from tui_terminal import BIN, Terminal, ends_cleanly, in_both_layouts
 import web_beside
 from web_harness import PHONE, WIDE, Mallee, Window, main, window
 from web_long import begins_in_terminal, once
@@ -451,6 +452,7 @@ def drafted(works: bool, how: str) -> Callable[[Browser, Mallee, str], None]: re
 
 
 if __name__ == "__main__":
+    in_both_layouts()
     ends_cleanly()
     known = tuple(form for form in FORMS if not form.startswith("strange") and form not in ("agy_past", "agy_kept") and "scrolled" not in form)   # (empty, a scrolled one is as the others)
     scenes = each(goes, "goes", known) | each(quiet, "quiet", known)

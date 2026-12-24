@@ -1001,8 +1001,12 @@ pub fn say_in(pane: &str, agent: &str, conversation: &str, text: &str, waited: b
     Ok(())
 }
 
-/// How many seconds an agent has to come up (`session::ready`).
-const STARTING: i64 = 30;
+/// How many seconds an agent has to come up (`session::ready`), and some over: who waits for it hears how that ended.
+const STARTING: i64 = 35;
+
+/// On the pane of an agent that didn't show its message box in the time it had. Taken off once a box is seen there.
+pub(crate) const BOXLESS: &str = "boxless";
+pub(crate) const NO_BOX: &str = "The agent hasn't shown its message box. Nothing was sent.";
 
 /// Says that whoever opened this pane still waits for its agent to take words. Taken off (`untag`) once it does.
 pub(crate) fn starts_up(pane: &str) { tag(pane, "starting", &crate::session::now().to_string()) }
@@ -1094,6 +1098,10 @@ fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, 
     let (pane, agent) = (&owner.id, &owner.agent);
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
     check_opencode_mode(pane, agent)?;
+    if !tagged(pane, BOXLESS).is_empty() {
+        if !crate::session::box_there(agent, &tmux::screen(pane, agent)) { return Err(NO_BOX.into()); }
+        untag(pane, BOXLESS);
+    }
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by, who); }
     crate::switching::may_type(pane, by)?;
     crate::halt::may(pane, who)?;
@@ -1621,6 +1629,13 @@ mod tests {
             assert!(crate::sub::back::answer(&offer.stamp, true, crate::halt::Who::now()).is_err());
             assert_eq!(of(conv).parent, of(lead_conv).id, "{said:?}");
             assert_eq!(std::fs::read_to_string(dir.join("typed")).unwrap(), "", "nothing is sent");
+            // one that comes back at a screen of its own (an update, a sign-in) waits there: it is not "not resumed"
+            tag(&of(conv).id, "state", "done");
+            drawn(&of(conv).id);
+            crate::sub::close::close(&here, &of(conv)).unwrap();
+            std::fs::write(bin.join("claude"), format!("#!/bin/sh\necho 'A new version is out.'\nexec cat > '{}/typed'\n", dir.display())).unwrap();
+            let said = crate::sub::close::resume(Some("painter"), Some(lead_conv), false).unwrap();
+            assert!(said.starts_with("painter waits at its first screen, under ") && said.contains(" again: answer it in its terminal.") && listed().iter().any(|p| p.conv == conv), "{said}");
             let _ = tmux::run(&["kill-server"]);
         });
     }
@@ -2131,6 +2146,92 @@ mod tests {
         });
     }
 
+    /// Whatever starts tmux by itself finds no way to a person's: it is gone from a test's environment before the test runs.
+    #[test]
+    fn a_test_is_never_left_with_a_persons_tmux() {
+        if std::env::var_os("MALLEE_TEST_PERSONS_TMUX").is_some() {
+            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { assert!(std::env::var_os(var).is_none(), "{var} is left"); }
+            // (nowhere a server can be: whoever names no socket of its own fails, and shares none with another test)
+            assert_eq!(std::env::var("TMUX_TMPDIR").unwrap(), "/dev/null");
+            return;
+        }
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", "mux::tests::a_test_is_never_left_with_a_persons_tmux", "--nocapture"]).env("MALLEE_TEST_PERSONS_TMUX", "1");
+        run.env("TMUX", "/tmp/tmux-1/default,1,0").env("TMUX_PANE", "%1").env("MALLEE_MUX_TMUX_SOCKET", "/tmp/tmux-1/mallee").env("TMUX_TMPDIR", "/tmp");
+        let out = run.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Who starts tmux by itself, and not through mallee-mux, is named here: a new one is looked at once, that no test reaches
+    /// a person's tmux by it. And every test binary takes in what keeps it so.
+    #[test]
+    fn nobody_new_starts_tmux_by_itself() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let ways = [concat!("new(\"tm", "ux\")"), concat!("(\"tm", "ux\", &"), concat!("![\"tm", "ux\"")];
+        let mut found = std::collections::BTreeMap::new();
+        let mut folders = vec![root.join("src"), root.join("crates")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
+                let path = entry.path();
+                if path.is_dir() { if entry.file_name() != "tests" { folders.push(path); } continue; }
+                if path.extension().is_none_or(|e| e != "rs") { continue; }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let n: usize = ways.iter().map(|w| text.matches(w).count()).sum();
+                if n > 0 { found.insert(path.strip_prefix(root).unwrap().to_string_lossy().into_owned(), n); }
+            }
+        }
+        let known: std::collections::BTreeMap<String, usize> = [
+            ("crates/branches/src/at.rs", 1),
+            ("crates/driver/src/at.rs", 1),
+            ("crates/mux/src/at.rs", 1),
+            ("crates/mux/src/tmux.rs", 2),
+            ("src/alone.rs", 1),
+            ("src/asks.rs", 1),
+            ("src/browser.rs", 1),
+            ("src/compose.rs", 1),
+            ("src/hosted.rs", 4),
+            ("src/in_hand.rs", 3),
+            ("src/jobs.rs", 1),
+            ("src/killed.rs", 4),
+            ("src/koala.rs", 1),
+            ("src/main.rs", 12),
+            ("src/models.rs", 1),
+            ("src/mux.rs", 1),
+            ("src/plan_comments.rs", 1),
+            ("src/popups.rs", 3),
+            ("src/review.rs", 1),
+            ("src/serve.rs", 2),
+            ("src/sidebar.rs", 2),
+            ("src/sidebar/worktrees.rs", 1),
+            ("src/sub/back.rs", 1),
+            ("src/subs.rs", 1),
+            ("src/terminal_link.rs", 1),
+            ("src/tmux.rs", 2),
+        ].map(|(path, n)| (path.to_string(), n)).into();
+        assert_eq!(found, known, "start tmux through mallee-mux; a direct start that must be is added here");
+        for entry in std::fs::read_dir(root.join("tests")).unwrap().map(Result::unwrap).filter(|e| e.path().extension().is_some_and(|x| x == "rs")) {
+            assert!(std::fs::read_to_string(entry.path()).unwrap().contains("mod no_tmux;"), "{:?} doesn't take in src/no_tmux.rs", entry.path());
+        }
+    }
+
+    /// No test reaches a person's tmux: with no socket of its own, the one place that starts tmux panics.
+    #[test]
+    fn a_test_with_no_socket_of_its_own_never_starts_tmux() {
+        if std::env::var_os("MALLEE_TEST_NO_SOCKET").is_some() {
+            let _ = mallee_mux::tmux::run(&["ls"]);
+            return;
+        }
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", "mux::tests::a_test_with_no_socket_of_its_own_never_starts_tmux", "--nocapture"]).env("MALLEE_TEST_NO_SOCKET", "1");
+        // (nor is there a tmux to start, should the guard be gone)
+        run.env("PATH", "/nonexistent");
+        for var in ["TMUX", "TMUX_PANE", "TMUX_TMPDIR", "MALLEE_MUX_TMUX_SOCKET"] { run.env_remove(var); }
+        let out = run.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains("a person's tmux"), "{said}");
+    }
+
     /// A lead's second task comes while the first is being given: its words are sent, and are looked for in the box still.
     #[test]
     fn a_second_task_comes_after_the_one_being_given_and_neither_is_lost() {
@@ -2165,6 +2266,8 @@ mod tests {
                 if !second.is_finished() { draw("Mend the fence"); }
                 (first, second.join().unwrap())
             });
+            // (the stand-in writes down what reached it a moment after that was sent: the second's Enter too)
+            if second == Ok(None) { until("the second's Enter", &|| enters() == 2); }
             let (went, kept) = (typed("own"), tagged(&p.id, "pending"));
             // a mallee killed at the first: whether that arrived nobody knows, so nothing is joined to it, and that is said
             for (k, v) in [("pending", "Paint the gate"), ("giving", "7")] { tag(&p.id, k, v); }
@@ -4543,10 +4646,11 @@ while True:
                 listed().map(|p| (p.parent, p.name, p.since))
             };
             let (me, other) = (std::process::id().to_string(), std::os::unix::process::parent_id().to_string());
-            // (up only by its box where another is closed for it, however long it takes)
-            let up = |pane: &str, replaces| crate::session::comes_up(pane, "agy", replaces, std::time::Duration::from_secs(3)).is_ok();
+            // (up only by its box, however long it takes: one that shows none is marked, and typed nothing)
+            let up = |pane: &str| crate::session::comes_up(pane, "agy", std::time::Duration::from_secs(3)).is_ok();
             let stuck = shown("stuck", "agy", "Loading");
-            let ups = [up(&new, true), up(&stuck, true), up(&stuck, false)];
+            let ups = [up(&new), up(&stuck)];
+            let marked = [&new, &stuck].map(|pane| tagged(pane, BOXLESS));
             let hidden = [is(&me, 60), is(&other, 60), is("", 1), is("", 0)];
             // (one takes another's place just now)
             let names = crate::sub::names::lock().unwrap();
@@ -4560,7 +4664,7 @@ while True:
             let target = crate::session::Target { pane: new.clone(), agent: "agy".into(), observing: Some((pid(&new).unwrap(), String::new())), opened: listed().map(std::sync::Arc::new), ..Default::default() };
             let takes = target.check_input();
             let _ = tmux::run(&["kill-server"]);
-            assert_eq!(ups, [true, false, true]);
+            assert_eq!((ups, marked), ([true, false], [String::new(), "1".to_string()]));
             assert_eq!((hidden, replacing), ([None, None, None, None], None));
             assert_eq!((claimed, stays, takes), (Ok(true), Some((true, String::new(), Some(0), true)), Ok(())));
             assert_eq!(says, (Some(("agy, from a switch that was cut off".into(), String::new())), true));

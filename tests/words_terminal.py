@@ -565,7 +565,8 @@ def ended(root: Path):
     g.signal_agent(signal.SIGKILL)
     g.t.expect("goes on")
     screen = g.t.expect("Message claude")
-    assert "Send" in screen, screen
+    # (beside an empty box Chat keeps its Send, a canvas shows none)
+    assert ("Send" in screen) != (os.environ.get("MALLEE_TEST_LAYOUT") == "canvas"), screen
     g.say("water the beans")
     g.t.expect("Done: water the beans")
     g.works("work on the beds")

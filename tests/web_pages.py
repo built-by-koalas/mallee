@@ -1295,6 +1295,51 @@ def reads_all_before_a_yes(browser: Browser, m: Mallee) -> None:
     assert m.log(pane, "keys") == b"1", m.log(pane, "keys")
 
 
+def a_send_that_stands_still_counts(browser: Browser, m: Mallee) -> None:
+    """The conversation glides to its end when the room under it changes. A second after that Send has stood still, and a
+    press of it counts."""
+    pane = m.agent("ask long")
+    with window(browser, m) as w:
+        w.thread("ask long").click()
+        expect(w.choice(NO)).to_be_enabled()
+        w.wait(.5)
+        w.card.get_by_role("button", name="Show the whole command").click()
+        w.conversation.hover(position={"x": 5, "y": 5})
+        for turn, there in ((-2000, "e.scrollTop <= 0"), (450, "e.scrollTop + e.clientHeight >= e.scrollHeight - 1")):
+            end = time.monotonic() + 20
+            while not w.conversation.evaluate("e => " + there):
+                assert time.monotonic() < end, "it does not scroll"
+                w.page.mouse.wheel(0, turn)
+                w.wait(.15)
+        w.pick(YES)
+        w.wait(2)
+        size = w.page.viewport_size
+        assert size
+        w.page.set_viewport_size({"width": size["width"], "height": size["height"] - 20})
+        w.wait(1)
+        w.card.get_by_role("button", name="Send answer").click()
+        w.until("it stood still for a second, and the press did nothing", lambda: m.log(pane, "keys"), 3)
+    assert m.log(pane, "keys") == b"1", m.log(pane, "keys")
+
+
+def opens_at_its_end_while_a_reply_is_written(browser: Browser, m: Mallee) -> None:
+    """A long thread opened while its agent writes: the reply, under the last thing said, not the thread's beginning."""
+    pane = m.agent("Count the pears")
+    [told] = (m.home / ".claude/projects").glob(f"*/chat-{m.home.name}-{pane[1:]}.jsonl")
+    with told.open("a") as out:
+        for n in range(1, 1001):
+            for role, said in (("user", f"And shelf {n}"), ("assistant", f"Step {n} of the long shelf.")):
+                out.write(json.dumps({"type": role, "version": "2.1.355", "cwd": str(m.repo), "sessionId": told.stem, "uuid": f"{role}-{n}",
+                    "message": {"role": role, "model": "opus", "content": said if role == "user" else [{"type": "text", "text": said}]}}) + "\n")
+    phone_home.mux(m.home, "send-keys", "-t", pane, "write on", "Enter")
+    with window(browser, m) as w:
+        w.thread("Count the pears").click()
+        expect(w.conversation).to_contain_text("counted one by one")
+        w.wait(2)
+        expect(w.conversation.get_by_text("counted one by one")).to_be_in_viewport()
+        expect(w.conversation.get_by_text("Step 1000 of the long shelf.")).to_be_attached()
+
+
 def says_only_no_to_what_is_cut(browser: Browser, m: Mallee) -> None:
     pane = m.agent("ask clip")
     with window(browser, m) as w:
@@ -1960,7 +2005,7 @@ def started(m: Mallee) -> int:
 
 ALONE: tuple[Scene, ...] = (list_and_thread, by_keyboard, lost_and_back, long_thread, names, stands_still, cards, looks)
 CUTS = tuple(cuts(act) for act in ("send", "send as it is named", "send when done", "take back", "put back", "send again"))
-REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission,
+REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission, opens_at_its_end_while_a_reply_is_written, a_send_that_stands_still_counts,
         a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, shows_pictures, says_only_no_to_what_is_cut,
         ends_a_word_without_sending, composes_words, stops_by_its_button_alone, stops_once, waits_its_turn, waits_after_a_failed_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
         named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, keeps_the_model_it_was_begun_on, a_label_makes_no_new_question, begins_with_no_project, begins_with_no_agent, one_agent_is_not_signed_in, inbox_shows_what_waits, inbox_has_what_the_terminal_left_unread, inbox_has_what_was_done_meanwhile, inbox_has_what_was_done_beside_a_terminal,
