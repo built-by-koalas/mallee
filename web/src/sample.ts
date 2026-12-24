@@ -490,7 +490,7 @@ class Host {
       if (this.up) {
         this.rows = this.rows.map((r) => (r.state === "working" ? { ...r, active: now(), doing: `${n} of 421 tests` } : r));
         const machines = this.machines();
-        this.hears.line({ event: "home", host: "macbook", changes: true, threads: this.rows.filter((r) => r.state === "working"), ...(machines !== undefined && { machines }) });
+        this.hears.line({ event: "home", host: "macbook", changes: true, threads: this.rows.filter((r) => r.state === "working"), ...(machines !== undefined && { machines }), ...(this.halts.length > 0 && { stopped: this.halts }) });
         if (this.open === "till") {
           this.hears.line({ event: "turn", turn: { ...TILL[10], ...turn(11, "tool", "Ran npm test -- till", { note: "npm test -- till", status: "running", lines: 5 + n, output: Array.from({ length: 5 + n }, (_, i) => `till: receipt ${i + 1} ... ok`).join("\n") }) } });
           this.state();
