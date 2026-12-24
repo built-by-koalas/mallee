@@ -4862,6 +4862,7 @@ fn subs_panel(app: &App, frame: &mut Frame) {
                 let state = match t.state {
                     "" => "the main agent".to_string(),
                     "working" => format!("{} {}", spin(), if t.doing.is_empty() { "working".into() } else { t.doing.to_lowercase() }),
+                    "queued" => "queued".into(),
                     "asks" => format!("asks you{}", helper_wait(app, &t.pane)),
                     "done" => "✓ done".into(),
                     "ended" => t.limit().unwrap_or("ended").into(),
@@ -5626,7 +5627,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
     let subs = app.session.tabs.get(1..).unwrap_or_default();
     let n = |s: &str| subs.iter().filter(|t| t.state == s).count();
     let mut head = vec![Span::styled("agents", Style::new().bold())];
-    let said: Vec<String> = [("asks", n("asks")), ("working", n("working")), ("done", n("done"))].iter().filter(|(_, k)| *k > 0).map(|(s, k)| format!("{k} {s}")).collect();
+    let said: Vec<String> = [("asks", n("asks")), ("working", n("working")), ("queued", n("queued")), ("done", n("done"))].iter().filter(|(_, k)| *k > 0).map(|(s, k)| format!("{k} {s}")).collect();
     if !said.is_empty() {
         head.push(Span::styled(format!("  {}", said.join(" · ")), Style::new().fg(if n("asks") > 0 { Color::Yellow } else { Color::DarkGray })));
     }
@@ -5733,6 +5734,7 @@ fn sidebar(app: &App, frame: &mut Frame) {
             put(frame, x, y, w as u16, Line::from(head));
             let inner = w.saturating_sub(4);
             let mut rows: Vec<Line> = match t.state {
+                "queued" => vec![Line::styled("queued", dim())],
                 "working" => vec![Line::styled(cut(if t.doing.is_empty() { "working" } else { &t.doing }, inner), Style::new().fg(BLUE))],
                 // its question, in two lines at most, and how to answer it
                 "asks" => {

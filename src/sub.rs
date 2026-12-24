@@ -135,7 +135,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let (phase, screen) = phase(&p);
             let now = match &phase {
                 Phase::Asks(a, request) => format!("asks:\n{}\n", said_asks(&p.name, &p, a, request.as_deref())),
-                phase => said_phase(phase),
+                phase => queue::shown(&p, phase),
             };
             println!("{} {} {now}\n{}", p.name, p.agent, reply(&root, &p, &screen).0);
             Ok(())
@@ -242,7 +242,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// left: only its agents' panes close, not the windows of yours beside them. One in a shell of yours ends alone.
 pub fn stop_all() -> Result<(), String> {
     let root = root()?;
-    let (subs, mains): (Vec<_>, Vec<_>) = mux::panes(&root).into_iter().partition(|p| !p.parent.is_empty());
+    let (mut subs, mains): (Vec<_>, Vec<_>) = mux::panes(&root).into_iter().partition(|p| !p.parent.is_empty());
+    // Cancel the queue before ending a working helper frees a slot.
+    subs.sort_by_cached_key(|p| tag(&p.id, "queued").is_empty());
     let mut stay = vec![];
     for p in &subs {
         match end(&root, p) { Ok(said) => println!("{said}"), Err(e) => stay.push((p.parent.as_str(), e)) }
@@ -1241,7 +1243,7 @@ pub(crate) fn tell_with_input(p: &mux::Pane, words: &str, who: Who, input: Optio
 
 /// Keeps a sub's task with its pane until it is told (`give_held`).
 fn keep(pane: &str, task: &str) -> Result<(), String> {
-    let kept = if mux::under() == mux::Mux::Tmux {
+    let kept = if !crate::wired::is(pane) && mux::under() == mux::Mux::Tmux {
         tmux::label_words(pane, "mallee_pending", task)
     } else {
         mux::tag(pane, "pending", task);
@@ -2059,14 +2061,15 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let panes = mux::try_all_panes()?;
         let name = names::choose(&panes, explicit, &shown, &branch, agent, compare)?;
         let queued = mux::factory_run().is_none() && !queue::room(&session, &panes, u128::MAX)?;
-        if queued && (headless || given) {
+        if queued && given {
             return Err("Helper limit reached. This start takes its task at launch and cannot queue. Nothing was started.".into());
         }
         // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
         // lines of out.jsonl, read by mallee as they are written; its pane only holds it
         let stream = if headless && !wired { Some(stream_dir()?) } else { None };
         if let Some(dir) = &stream {
-            crate::headless::say(dir, &task)?;
+            if queued { std::fs::File::create(dir.join("in.jsonl")).map_err(|e| e.to_string())?; }
+            else { crate::headless::say(dir, &task)?; }
             // (what Wire::mode reads)
             std::fs::write(dir.join("mode"), &mode).map_err(|e| format!("mallee sub: {e}"))?;
             // marked mallee's (entrypoint): mallee shows a headless run another program made (sdk-cli) as no thread
@@ -2096,7 +2099,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
         let pane = if wired {
             let start = mallee_driver::wire::Start {
-                cwd: local.into(), agent: agent.into(), model: model.clone(), effort: effort.clone(), mode: mode.clone(), task: task.clone(), argv: argv.clone(),
+                cwd: local.into(), agent: agent.into(), model: model.clone(), effort: effort.clone(), mode: mode.clone(), task: if queued { String::new() } else { task.clone() }, argv: argv.clone(),
                 rules: wired_rules(agent, &memory),
                 env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { acp_try() },
                 ..Default::default()
@@ -2109,7 +2112,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         // whoever tells it something meanwhile waits for `ready` below
         if given {
             mux::tag(&pane, "sent", &now().to_string());
-        } else if !headless {
+        } else if !headless || queued {
             mux::starts_up(&pane);
             if queued {
                 let ticket = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string();
@@ -2120,6 +2123,11 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 }
             }
             // From here on it has its task, whatever becomes of this mallee. Not on its command line, which any program can read
+            // ACP agents without a system prompt take these rules with the first task.
+            if wired && !matches!(agent.as_str(), "claude" | "codex" | "grok") {
+                let rules = wired_rules(agent, &memory);
+                if !rules.is_empty() { task = format!("{rules}\n{task}"); }
+            }
             if let Err(e) = keep(&pane, &task) {
                 // one that ended at once can have taken its pane with it: that is why, then
                 crate::check_started(&pane, agent)?;
@@ -2175,6 +2183,11 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if let Some(dir) = &stream && let Ok(code) = std::fs::read_to_string(dir.join("exit")) {
             mux::close(&pane);
             return Err(format!("{agent} ended as it started: status {}, see {}", code.trim(), dir.join("err.log").display()));
+        }
+        if !tag(&pane, "queued").is_empty() {
+            mux::untag(&pane, "starting");
+            let _ = writeln!(out, "{name} {agent} queued; mallee sub wait {name} for its reply");
+            return Ok(out);
         }
         let at = if headless && !wired && !branch.is_empty() { format!(" in {cwd} (branch {branch})") } else { String::new() };
         let how = if headless && !wired { ", headless" } else { "" };
@@ -2897,6 +2910,7 @@ impl Sub {
         };
         let Some((pane, tab)) = &self.live else { return told().unwrap_or(Now::Quiet("not running")) };
         let now = match tab.as_ref().map(|t| (t.state, t)) {
+            Some(("queued", _)) => Now::Quiet("queued"),
             Some(("working", t)) => Now::Working(t.doing.to_lowercase()),
             Some(("asks", t)) => Now::Asks(t.said.clone()),
             Some(("ended", t)) if t.limit().is_some() => Now::Failed(t.said.clone()),
@@ -3105,7 +3119,7 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
                 // a question holds its sub up until it is answered: back now, the others still at it
                 if key.contains(":asks:") {
                     for p in &left {
-                        println!("{} {} still {}: mallee sub wait {} after you answer", p.name, p.agent, said_phase(&phase(p).0), p.name);
+                        println!("{} {} still {}: mallee sub wait {} after you answer", p.name, p.agent, queue::shown(p, &phase(p).0), p.name);
                     }
                     left.clear();
                     break;
@@ -3119,7 +3133,7 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
         }
         if began.elapsed() >= Duration::from_secs(timeout) {
             for p in &left {
-                println!("{} {} still {}; mallee sub wait {} again, or end your turn: mallee tells you when it is done", p.name, p.agent, said_phase(&phase(p).0), p.name);
+                println!("{} {} still {}; mallee sub wait {} again, or end your turn: mallee tells you when it is done", p.name, p.agent, queue::shown(p, &phase(p).0), p.name);
             }
             break;
         }
@@ -3300,7 +3314,7 @@ pub struct Tab {
     /// Direct children, shown under this sub. Only their parent receives their reports.
     pub children: Vec<String>,
     pub task: String,
-    /// "" for the main agent; else working, resting, done, asks, ended
+    /// "" for the main agent; else queued, working, resting, done, asks, ended
     pub state: &'static str,
     pub doing: String,
     pub said: String,

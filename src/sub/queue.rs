@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 const LIMIT: &str = "sub-limit";
 
 pub(super) fn limit(session: &str) -> Option<usize> {
-    crate::kept::values(LIMIT).into_iter().find(|(s, _)| s == session)?.1.parse().ok()
+    crate::kept::values(LIMIT).into_iter().find(|(s, _)| s == session)?.1.parse().ok().filter(|n| *n > 0)
 }
 
 pub(super) fn configure(root: &str, args: &[String]) -> Result<(), String> {
@@ -33,6 +33,18 @@ pub(super) fn room(session: &str, panes: &[mux::Pane], ticket: u128) -> Result<b
             if super::state(p) == State::Failed { continue; }
             if queued.parse::<u128>().map_err(|_| "Invalid helper queue position")? < ticket { return Ok(false); }
             continue;
+        }
+        // A headless Claude without hooks still has a turn until its stream records a result.
+        if !p.stream.is_empty() && !crate::wired::is(&p.id) {
+            let dir = std::path::Path::new(&p.stream);
+            if dir.join("exit").exists() { continue; }
+            if dir.join("told").exists() {
+                use mallee_driver::wire::{self, State};
+                if matches!(wire::at(dir).state(dir), Some(State::Resting | State::Failed(_))) { continue; }
+                left -= 1;
+                if left == 0 { return Ok(false); }
+                continue;
+            }
         }
         if mux::starting(&p.id) || !mux::try_tagged(&p.id, "pending")?.is_empty()
             || crate::acts::just_sent(&p.id) || matches!(super::state(p), State::Working | State::Waiting) {
@@ -75,7 +87,7 @@ pub(super) fn dispatch(root: &str) -> Result<(), String> {
         let guard = names::lock()?;
         let mut first = None;
         for p in mux::try_all_panes()?.into_iter().filter(|p| p.session == session && !p.parent.is_empty() && p.alive != Some(false)) {
-            let Ok(ticket) = mux::try_tagged(&p.id, "queued")?.parse::<u128>() else { continue };
+            let Ok(ticket) = tag(&p.id, "queued").parse::<u128>() else { continue };
             if super::state(&p) != State::Failed && first.as_ref().is_none_or(|(n, _)| ticket < *n) {
                 first = Some((ticket, p));
             }

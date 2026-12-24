@@ -167,6 +167,7 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | Command | Does |
 | --- | --- |
 | `mallee sub start <agent> [--name <name>] "<task>"` | Give a task to an idle sub or start one. `--name` and `--new` always start fresh |
+| `mallee sub limit [n\|off]` | Show, set or remove this checkout’s limit on concurrent helper starts |
 | `mallee sub list [--all] [--json] [--week]` | List helpers here with thread tokens, recorded speed and a weekly total. Use `--all` for every checkout |
 | `mallee sub rename <name> <new-name>` | Change the live name while keeping the task, thread and IDs |
 | `mallee sub wait [<name>…] [--timeout s]` | Wait for a short completion report or a question |
@@ -188,6 +189,10 @@ Pick a short task name such as `relay-tests`. Otherwise Mallee uses the last par
 For two models of the same agent, omit `--name` or start them separately. On Herdr, `t<hex>` and `st<hex>` also identify terminals.
 
 Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused thread keeps its name. Stopping or renaming releases the old name.
+
+Run `mallee sub limit 4` to let four helpers work at once in this checkout. The setting persists locally. The default is `off`. With a limit, `sub start` opens fresh helpers and holds extra tasks in start order. Their terminals can open before their work begins. A helper asking for approval keeps its slot. Completion, failure or stopping a helper frees one.
+
+Use `mallee sub list` to see queued helpers and `mallee sub stop <name>` to cancel one. `mallee stop --work` pauses delivery until `mallee lift`. Lowering the limit leaves ongoing turns alone. The limit applies to helper starts, excluding factory runs, direct follow-up messages and manual input. Claude and Pi terminal tasks that require an image at launch are refused if all slots are occupied.
 
 For long replies, the manager and `sub wait` get the opening line, up to two likely failure or blocker lines, and the last four nonblank lines. Use `mallee sub read <name>` before sending another task to see the full reply. Commit IDs come from Git output recorded in that helper's latest turn. Quiet commits may be missing.
 

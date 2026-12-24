@@ -741,6 +741,41 @@ def marked_in_browser(browser: Browser, m: Mallee) -> None:
         assert all(switches(m, p) == ["/model sonnet"] for p in pair)
 
 
+def helper_limit_stream(browser: Browser, m: Mallee) -> None:
+    def run(*args: str) -> str:
+        return subprocess.check_output([tui_terminal.BIN, "sub", *args], cwd=m.repo, env=m.env, text=True, timeout=45)
+
+    switching(m, "codex")
+    (m.home / "bin/claude").write_text("""#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+home = Path.home()
+for line in sys.stdin:
+    words = json.loads(line)["message"]["content"]
+    (home / words).touch()
+    if words == "first":
+        while not (home / "finish").exists(): time.sleep(.1)
+        print(json.dumps({"type":"result","result":"Done"}), flush=True)
+    else: sys.exit(1)
+""")
+    run("limit", "1")
+    run("start", "claude", "--headless", "--name", "first", "first")
+    until("no headless task", lambda: (m.home / "first").exists())
+    assert "queued" in run("start", "claude", "--headless", "--name", "second", "second")
+    assert "queued" in run("start", "codex", "--name", "third", "ask about fruit")
+    assert not (m.home / "second").exists() and not any(got(m, "codex").values())
+    (m.home / "finish").touch()
+    until("a completed turn held the slot", lambda: (m.home / "second").exists(), 30)
+    until("a failed helper held the slot", lambda: any(got(m, "codex").values()), 30)
+    assert "queued" in run("start", "codex", "--name", "fourth", "Count fruit")
+    assert "asks" in run("list")
+    assert sum(map(len, got(m, "codex").values())) == 1
+    assert "queued" in run("wait", "fourth", "--timeout", "1")
+    subprocess.check_output([tui_terminal.BIN, "stop"], cwd=m.repo, env=m.env, text=True, timeout=45)
+    assert sum(map(len, got(m, "codex").values())) == 1
+    assert json.loads(run("list", "--json")) == []
+
+
 def helper_limit(browser: Browser, m: Mallee) -> None:
     from concurrent.futures import ThreadPoolExecutor
     switching(m, "codex")
@@ -809,7 +844,7 @@ def bulk_cli(browser: Browser, m: Mallee) -> None:
     assert not switches(m, other) and not switches(m, lead)
 
 
-SCENES = (helper_limit, codex_speed, bulk_cli, marked_in_terminal, marked_in_browser, opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
+SCENES = (helper_limit_stream, helper_limit, codex_speed, bulk_cli, marked_in_terminal, marked_in_browser, opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
           not_over_words_in_its_own_box, waits_on_over_words_in_its_own_box, after_a_stop_it_goes_and_no_message_does, never_is_never, started_again_it_asks_as_before,
           the_old_one_stays_where_the_new_one_fails, handed_over_with_the_message, a_hand_over_that_fails_gives_the_words_back,
           another_agent_not_while_it_works, to_one_that_never_asks_takes_a_second_yes, new_thread_gets_models_late, a_new_conversation_keeps_the_old_one,
