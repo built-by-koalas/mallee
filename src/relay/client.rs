@@ -1342,6 +1342,10 @@ pub(super) fn run(root: &Path, args: &[&str]) -> Result<(), String> {
             if io::stdin().is_terminal() || io::stdout().is_terminal() || !is_pipe(io::stdout()) {
                 return Err("--kit-pipe is for a program that reads the kit through a pipe".into());
             }
+            // (an agent's tool shell reads pipes too: the kit is a person's alone)
+            if crate::sub::by_an_agent() || crate::notes::writer() != "you" {
+                return Err("--kit-pipe is refused where an agent runs: a recovery kit is for a person".into());
+            }
             Operation::KitPiped(command)
         }
         _ if piped => return Err(super::HELP.into()),

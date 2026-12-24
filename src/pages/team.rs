@@ -50,6 +50,18 @@ struct Index {
 #[derive(Deserialize)]
 struct Text {
     text: String,
+    #[serde(default)]
+    omitted: usize,
+}
+
+impl Text {
+    /// What is shown of it, and how much is not: all of it is what a held post sends.
+    fn shown(&self) -> String {
+        match self.omitted {
+            0 => self.text.clone(),
+            more => format!("{}\n… {more} more characters not shown here", self.text),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -115,7 +127,7 @@ struct Held {
 fn held(log: &str, relay: Run) -> Option<Held> {
     let drafts = relay(&["drafts", log, "--json"], "").and_then(parsed::<Drafts>).ok()?;
     let (ids, texts): (Vec<String>, Vec<String>) =
-        drafts.drafts.into_iter().filter(|d| d.held).map(|d| (d.id, d.text.map_or_else(String::new, |t| t.text))).unzip();
+        drafts.drafts.into_iter().filter(|d| d.held).map(|d| (d.id, d.text.map_or_else(String::new, |t| t.shown()))).unzip();
     (!ids.is_empty()).then_some(Held { epoch: drafts.epoch, head: drafts.head, readers: drafts.recipients, ids, texts })
 }
 
@@ -320,6 +332,19 @@ struct Open {
 }
 
 impl Open {
+    /// Others read this than were shown: who is new is named, their code with them, and Enter waits.
+    fn readers_changed(&mut self, readers: Vec<Person>) {
+        let Some(seen) = &mut self.seen else { return };
+        for p in &readers {
+            let shown = seen.readers.as_ref().is_ok_and(|r| r.iter().any(|s| s.fingerprint == p.fingerprint));
+            if !shown && !seen.added.iter().any(|a| a.fingerprint == p.fingerprint) {
+                seen.added.push(p.clone());
+            }
+        }
+        seen.readers = Ok(readers);
+        self.readers_new = Some(Instant::now());
+    }
+
     fn show(&mut self, seen: Seen) {
         let before = self.seen.as_ref().and_then(|s| s.readers.as_ref().ok());
         let other = match (before, &seen.readers) {
@@ -404,9 +429,8 @@ impl Team {
             Msg::Sent(log, sent, readers) => {
                 self.sending = false;
                 let Some(open) = self.open.as_mut().filter(|o| o.log == log) else { return };
-                if let (Some(seen), Some(readers)) = (&mut open.seen, readers) {
-                    seen.readers = Ok(readers);
-                    open.readers_new = Some(Instant::now());
+                if let Some(readers) = readers {
+                    open.readers_changed(readers);
                 }
                 match sent {
                     Ok(queued) => {
@@ -562,7 +586,7 @@ impl Team {
                 }
                 let (text, style) = match (&post.body, &post.rejected) {
                     (_, Some(why)) => (format!("not shown: {why}"), WARN),
-                    (Some(body), None) => (body.text.clone(), HOME_TEXT),
+                    (Some(body), None) => (body.shown(), HOME_TEXT),
                     (None, None) => ("written before you joined".into(), HOME_META),
                 };
                 if post.mine {
