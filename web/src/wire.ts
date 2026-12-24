@@ -340,6 +340,8 @@ export interface Changes {
     rows: DiffRow[];
     /** some of its lines, or all, aren't in `rows` */
     cut: boolean;
+    /** of a picture file: git's id of its new side, another whenever its bytes are */
+    blob?: string;
     findings?: Finding[];
   }[];
 }

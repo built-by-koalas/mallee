@@ -80,7 +80,9 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
         };
         let mut files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &root, &rows)).collect();
         keep_shut(&mut files, &mut []);
-        return Ok(told(&files, &[], &[]));
+        let mut all = told(&files, &[], &[]);
+        ids(&mut all, &root, None);
+        return Ok(all);
     };
     let reviews = Reviews::at(&root).on(&state.slug);
     let mut path = if state.path.is_empty() { reviews.propose_path().unwrap_or_default() } else { state.path };
@@ -93,7 +95,30 @@ pub(crate) fn read(folder: &str) -> Result<Value, String> {
     let rows = |path: &str| reviews.file(path).map_err(|e| e.to_string());
     let mut files: Vec<File> = names.into_iter().enumerate().map(|(i, (path, n))| load(i, path, n, &at, &rows)).collect();
     keep_shut(&mut files, &mut path);
-    Ok(told(&files, &path, &state.threads))
+    let mut all = told(&files, &path, &state.threads);
+    ids(&mut all, &at, Some(state.head.as_str()).filter(|h| !h.is_empty()));
+    Ok(all)
+}
+
+/// A picture has no lines to tell a later change by: its stop gets `blob`, git's id of the new side. None where that
+/// side isn't there, or the name is one kept shut.
+fn ids(told: &mut Value, at: &Path, head: Option<&str>) {
+    for stop in told["stops"].as_array_mut().into_iter().flatten() {
+        let Some(path) = stop["file"].as_str().filter(|p| pictured(p) && !shut(p)) else { continue };
+        let id = match head {
+            Some(rev) if !rev.starts_with('-') => git(at, &["rev-parse", "--verify", "-q", &format!("{rev}:{path}")]),
+            Some(_) => continue,
+            // (as it lies there: no filter of the repository's is run)
+            None if within(at, path) && at.join(path).symlink_metadata().is_ok_and(|m| m.is_file()) => git(at, &["hash-object", "--no-filters", "--", path]),
+            None => continue,
+        };
+        if let Ok(Some(id)) = id { stop["blob"] = json!(String::from_utf8_lossy(&id).trim()); }
+    }
+}
+
+/// By its name, as the page chooses which card draws a picture.
+fn pictured(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, end)| ["png", "jpg", "jpeg", "gif", "webp"].iter().any(|e| end.eq_ignore_ascii_case(e)))
 }
 
 /// A side of a changed picture is told up to this many bytes, and no more pixels than this.
@@ -338,7 +363,15 @@ mod tests {
         assert_eq!(of("link.png", false).unwrap(), json!({}), "a link leads nowhere");
         // only files of this change, none kept shut, no way out of the checkout
         for path in ["same.png", ".env", "../shelf.png", "/etc/hosts", "./shelf.png", ""] { assert!(of(path, false).is_err(), "{path}"); }
+        // the review names each picture's bytes, so that one looked at says when it is another
+        let blob = |path: &str| read(folder).unwrap()["stops"].as_array().unwrap().iter().find(|s| s["file"] == path).map(|s| s["blob"].clone()).unwrap_or_default();
+        let was = blob("shelf.png");
+        assert!(was.as_str().is_some_and(|id| id.len() >= 40), "{was}");
+        std::fs::write(root.join("shelf.png"), png(4)).unwrap();
+        assert_ne!(blob("shelf.png"), was);
+        assert_eq!((blob("link.png"), blob(".env")), (Value::Null, Value::Null));
         std::fs::remove_file(root.join("shelf.png")).unwrap();
+        assert_eq!(blob("shelf.png"), Value::Null);
         assert_eq!((of("shelf.png", false).unwrap(), of("shelf.png", true).unwrap()["width"].clone()), (json!({}), json!(1)));
     }
 
