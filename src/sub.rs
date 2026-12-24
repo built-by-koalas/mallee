@@ -34,7 +34,7 @@ On hc, t<hex> and st<hex> are terminal IDs too.
 
 mallee sub list [--all] [--json] [--week]  tokens and speed, --week includes the weekly total in JSON
 mallee sub rename <name> <new-name>        change a live name, keeping its ID and thread
-mallee sub wait [<name>…] [--timeout s]    wait for replies or a question (default 540 s)
+mallee sub wait [<name>…] [--timeout s]    wait for short reports or a question (default 540 s)
 mallee sub ask <name> <words…>             tell a sub more as its next turn
 mallee sub answer <name> --ask <id> <n | words…>
                                           answer by option number or in your own words;
@@ -3105,6 +3105,34 @@ fn wait(root: &str, rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Only shorten what goes to the manager. The tab, sub read and sub pass use the full reply.
+fn report(said: &str, commits: &[String], target: &str) -> String {
+    let mut out = if said.len() <= 1000 && said.lines().count() <= 6 {
+        said.to_owned()
+    } else {
+        let lines: Vec<_> = said.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
+        let tail = lines.len().saturating_sub(4);
+        let mut kept = Vec::new();
+        let mut warnings = 0;
+        for (i, line) in lines.iter().enumerate() {
+            if i > 0 && i < tail {
+                let lower = line.to_ascii_lowercase();
+                if !["fail", "error", "block", "unable", "cannot", "could not", "denied", "not run"].iter().any(|w| lower.contains(w)) {
+                    continue;
+                }
+                warnings += 1;
+                if warnings > 2 { continue; }
+            }
+            kept.push(readers::one_line(line));
+        }
+        if warnings > 2 { kept.push(format!("{} more possible problems in the full reply", warnings - 2)); }
+        kept.push(format!("Full reply: mallee sub read {target}"));
+        kept.join("\n")
+    };
+    if !commits.is_empty() { out.push_str("\nCommits: "); out.push_str(&commits.join(" ")); }
+    out
+}
+
 /// One sub followed through its turn: whether it was seen at work since it was last told something,
 /// since when it rests, and since when its screen has not moved.
 #[derive(Default)]
@@ -3201,7 +3229,7 @@ impl Watch {
                     return None;
                 }
                 // no words found (its transcript not read yet, its screen bare): say where to look, not nothing
-                let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {target} shows its screen)") } else { self.said.clone() };
+                let words = if self.said.trim().is_empty() { format!("(no words of its reply found: mallee sub read {target} shows its screen)") } else { report(&self.said, &self.commits, target) };
                 done.then(|| (format!("{sent}:{}replied:{}", if old { "nothing new:" } else { "" }, self.turn), format!("{name} {agent} replied:\n{words}")))
             }
             Phase::Asks(a, request) => {
@@ -3371,6 +3399,15 @@ fn carried_on(thread: &str, task: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_report_keeps_blockers_and_bounds_a_long_line() {
+        let said = format!("Partial result\nworking\nBlocked on approval\nTests failed\n{}\n\nA\nB\nC\nD", "ø".repeat(900));
+        let brief = super::report(&said, &["123abcd".into()], "s42");
+        assert_eq!(brief, "Partial result\nBlocked on approval\nTests failed\nA\nB\nC\nD\nFull reply: mallee sub read s42\nCommits: 123abcd");
+        assert!(super::report(&"ø".repeat(900), &[], "s42").chars().count() < 250);
+        assert_eq!(super::report("Done", &[], "one"), "Done");
+    }
+
     #[test]
     fn only_commits_in_the_latest_helper_task_are_reported() {
         use crate::readers::{Conversation, Turn};

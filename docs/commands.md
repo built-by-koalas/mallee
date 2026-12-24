@@ -169,11 +169,11 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub start <agent> [--name <name>] "<task>"` | Give a task to an idle sub or start one. `--name` and `--new` always start fresh |
 | `mallee sub list [--all] [--json] [--week]` | List helpers here with thread tokens, recorded speed and a weekly total. Use `--all` for every checkout |
 | `mallee sub rename <name> <new-name>` | Change the live name while keeping the task, thread and IDs |
-| `mallee sub wait [<name>…] [--timeout s]` | Wait until a sub replies or asks something |
+| `mallee sub wait [<name>…] [--timeout s]` | Wait for a short completion report or a question |
 | `mallee sub ask <name> "<more>"` | Send its next message |
 | `mallee sub answer <name> --ask <id> <n \| words>` | Answer its question; the id is printed with it. A yes to a plan is refused, and so is any answer to an agent of a factory run: those are yours, in the Inbox |
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
-| `mallee sub read <name>` · `mallee sub screen <name>` | Read its reply or see its terminal |
+| `mallee sub read <name>` · `mallee sub screen <name>` | Read its full latest reply or see its terminal |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
 | `mallee sub close <name> [--with-helpers]` | With `--with-helpers`, a person can also give the full thread ID of a top-level lead. End a sub but keep its worktree and thread. It must be at rest, and have no helpers of its own unless you add `--with-helpers`, which closes those too. All of them must be at rest, or nothing is closed. A sub on another machine, or a headless one, can’t be closed yet |
 | `mallee sub resume [<name>] [--with-helpers]` | Take a closed sub up again on its thread; without a name, list them. With `--with-helpers`, those closed under it come back too. Nothing is sent to it. An agent sees and resumes only its own |
@@ -188,6 +188,8 @@ Pick a short task name such as `relay-tests`. Otherwise Mallee uses the last par
 For two models of the same agent, omit `--name` or start them separately. On Herdr, `t<hex>` and `st<hex>` also identify terminals.
 
 Use the full name from any checkout on the same server, including for nested subs. Automatic duplicates get `-2`, `-3` and so on. A taken explicit name is an error. A new task in a reused thread keeps its name. Stopping or renaming releases the old name.
+
+For long replies, the manager and `sub wait` get the opening line, up to two likely failure or blocker lines, and the last four nonblank lines. Use `mallee sub read <name>` before sending another task to see the full reply. Commit IDs come from Git output recorded in that helper's latest turn. Quiet commits may be missing.
 
 For a fresh Codex terminal use `mallee sub start codex --fast "Check the diff"` or `--no-fast` for standard speed. These flags override the service tier for that launch only. Without either flag the usual settings and idle helper reuse apply. The agent and account must support the requested tier.
 

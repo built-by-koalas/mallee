@@ -161,6 +161,22 @@ fn an_agy_another_started_is_not_taken_for_it() {
 }
 
 #[test]
+fn short_wait_keeps_the_full_reply_available() {
+    let lab = Lab::new();
+    lab.sub("one", "");
+    let said = format!("Partial result\n{}Blocked on approval\nA\nB\nC\nD", "detail\n".repeat(100));
+    lab.turn("aaaa", &said);
+    lab.holds("one", "aaaa");
+    soon("its own", || lab.session("one") == "aaaa");
+    assert!(lab.command("git").args(["-c", "user.name=Other", "-c", "user.email=other@example.org",
+        "commit", "--allow-empty", "-m", "Unrelated"]).status().unwrap().success());
+    let brief = lab.mallee(&["sub", "wait", "one", "--timeout", "10"]);
+    assert!(brief.contains("Partial result\nBlocked on approval\nA\nB\nC\nD\nFull reply: mallee sub read one"), "{brief}");
+    assert!(!brief.contains("detail") && !brief.contains("Commits:"), "{brief}");
+    assert!(lab.mallee(&["sub", "read", "one"]).contains(&said));
+}
+
+#[test]
 fn a_reply_is_told_once() {
     let lab = Lab::new();
     let pane = lab.sub("one", "");
