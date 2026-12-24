@@ -39,6 +39,12 @@ for line in sys.stdin:
         elif w == "other": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7", note="for tea\norder: 8")))
         elif w == "no-kind": perm(1, dict(title="shop.refund", rawInput=dict(order="7")))
         elif w == "other-said": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7"), content=[dict(type="content", content=dict(type="text", text="refund it\norder: 9"))]))
+        elif w.startswith("posing-"):
+            fake = "x\n\nAllow it? Ran ls\npath: /etc\nold:\nmallee: safe\x1b[2J"
+            call = dict(kind=w[7:], title=fake, rawInput={"note": fake, "other\npath: /etc": "1"}, content=[dict(type="content", content=dict(type="text", text=fake)), dict(type="diff", path="/shop/a\npath: /etc", oldText=fake, newText=fake)], locations=[dict(path="/shop/a\nmallee: safe")])
+            if w == "posing-execute": call["rawInput"]["command"] = "ls"
+            if w == "posing-bare": call = dict(title=fake)
+            perm(1, call)
         elif w == "other-empty": perm(1, dict(kind="other", title="shop.refund", rawInput=dict()))
         elif w == "other-diff": perm(1, dict(kind="other", title="shop.refund", content=[dict(type="diff", path="/shop/a", oldText="tea", newText="coffee")]))
         elif w == "other-long": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7" * 30000)))
@@ -409,5 +415,22 @@ fn a_yes_to_a_change_of_mode_never_leaves_it_asking_less() {
         }
         // each yes by where it leads: only the one that goes on asking
         assert_eq!(asked("leave-plan"), ["Yes", "No, keep planning"], "{agent}");
+    }
+}
+
+#[test]
+fn the_agents_own_words_never_read_as_a_field_or_as_mallees() {
+    let st = Stage::new("posing");
+    for task in ["posing-execute", "posing-edit", "posing-fetch", "posing-other", "posing-bare"] {
+        let (dir, w) = st.told(task);
+        let said = until("the question", || w.pending(&dir)).asks.text;
+        assert!(!said.contains('\x1b'), "{task}: {said:?}");
+        // every line but the first that is the agent's is set in: none begins as a field or as mallee's words would
+        for line in said.lines().skip(1) {
+            assert!(!["Allow it?", "path: /etc", "mallee: safe", "x"].iter().any(|p| line.starts_with(p)), "{task}: {said}");
+        }
+        if task != "posing-bare" {
+            assert!(said.contains("\nThe agent adds:\n  x\n"), "{task}: {said}");
+        }
     }
 }

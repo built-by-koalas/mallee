@@ -232,35 +232,40 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Requ
     let mut whole = call["toolCallId"].as_str().and_then(|id| tools.get(id)).cloned().unwrap_or_else(|| json!({}));
     merge(&mut whole, call);
     let input = &whole["rawInput"];
-    let title = whole["title"].as_str().unwrap_or("this");
+    let title = &super::one_line(whole["title"].as_str().unwrap_or("this"));
     let kind = whole["kind"].as_str().unwrap_or("");
     let has_input = input.as_object().is_some_and(|o| !o.is_empty());
     // a command, and nothing said to it: anything more (words typed into it, say) is no plain "run X"
     let command = input["command"].as_str().filter(|c| kind == "execute" && !c.is_empty()
         && input.as_object().is_some_and(|o| o.keys().all(|k| RUNS.contains(&k.as_str()))));
     let mut what = if has_input {
-        crate::headless::tool(if kind == "execute" { "bash" } else { title }, input)
+        // a value's further lines set in, but a command that is drawn as one is left as it is
+        let said: serde_json::Map<String, Value> = input.as_object().into_iter().flatten().map(|(k, v)| {
+            let value = v.as_str().filter(|_| !(command.is_some() && k == "command"))
+                .map_or_else(|| v.clone(), |v| json!(super::set_in(v)));
+            (super::one_line(k), value)
+        }).collect();
+        crate::headless::tool(if kind == "execute" { "bash" } else { title }, &Value::Object(said))
     } else {
-        crate::asks::visible(title)
+        title.to_string()
     };
     // nor is anything else said as one, whatever its title is
     if command.is_none() && what.starts_with("Ran ") {
-        what = format!("{}: {what}", crate::asks::visible(if kind.is_empty() { "other" } else { kind }));
+        what = format!("{}: {what}", super::one_line(if kind.is_empty() { "other" } else { kind }));
     }
     let unknown = matches!(kind, "" | "other");
     if unknown {
-        let line = |s: &str| crate::asks::visible(s).replace('\n', "\n  ");
-        what = format!("Allow {}?\nmallee doesn't know what kind of call this is.", crate::asks::visible(title).replace('\n', " "));
+        what = format!("Allow {title}?\nmallee doesn't know what kind of call this is.");
         for (k, v) in input.as_object().into_iter().flatten() {
-            what += &format!("\n{}: {}", line(k), line(&v.as_str().map_or_else(|| v.to_string(), String::from)));
+            what += &format!("\n{}: {}", super::one_line(k), super::set_in(&v.as_str().map_or_else(|| v.to_string(), String::from)));
         }
     }
-    let fields = what.len();
     let mut paths = false;
     for place in whole["locations"].as_array().into_iter().flatten() {
         if let Some(path) = place["path"].as_str() {
             paths = true;
-            if !what.contains(path) { what += &format!("\npath: {}", crate::asks::visible(path)); }
+            let path = super::one_line(path);
+            if !what.contains(&path) { what += &format!("\npath: {path}"); }
         }
     }
     // what it would change, where it says so beside the input
@@ -269,17 +274,12 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Requ
         match (c["type"].as_str(), c["content"]["text"].as_str()) {
             (Some("diff"), _) => {
                 diffs = true;
-                let text = |k: &str| crate::asks::visible(c[k].as_str().unwrap_or(""));
-                what += &format!("\npath: {}\nold:\n{}\nnew:\n{}", text("path"), text("oldText"), text("newText"));
+                let text = |k: &str| super::set_in(c[k].as_str().unwrap_or(""));
+                what += &format!("\npath: {}\nold:\n  {}\nnew:\n  {}", super::one_line(c["path"].as_str().unwrap_or("")), text("oldText"), text("newText"));
             }
-            (Some("content"), Some(text)) => what += &format!("\n{}", crate::asks::visible(text)),
+            (Some("content"), Some(text)) => what += &format!("\nThe agent adds:\n  {}", super::set_in(text)),
             _ => unshown = true,
         }
-    }
-    // of such a one, all that follows its fields is set in, so that none of it reads as one more
-    if unknown {
-        let beside = what.split_off(fields);
-        what += &beside.replace('\n', "\n  ");
     }
     let shown = match kind {
         "execute" => input["command"].is_string(),
