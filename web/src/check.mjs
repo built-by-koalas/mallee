@@ -18,7 +18,7 @@ async function open(path) {
   return page;
 }
 const box = (p) => p.getByRole("textbox");
-const stop = (p) => p.getByRole("button", { name: /^Stop/ });
+const stop = (p) => p.getByRole("button", { name: /^Stop (?!all)/ });
 const send = (p) => p.getByRole("button", { name: "Send", exact: true });
 const said = (p, text) => p.locator(".person", { hasText: text });
 const project = (p) => p.getByLabel("Project").evaluate((e) => e.selectedOptions[0].textContent);
