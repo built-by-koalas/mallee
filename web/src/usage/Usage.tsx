@@ -42,6 +42,7 @@ export interface UsageProps {
 
 const POLL_MS = 2000;
 const ASK_POLL_MS = 1000;
+const REREAD_MS = 15_000;
 
 function AgentNameCell({ name, subtitle }: { name: AgentName; subtitle?: string }): JSX.Element {
   return (
@@ -184,9 +185,13 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const [threads, setThreads] = useState<{ agent: AgentName; days: UsageDays; rows: UsageUsed[]; error?: string }>();
   const seq = useRef(0);
   const threadSeq = useRef(0);
+  const readAt = useRef(Date.now());
+  const [round, setRound] = useState(0);
+  const [, setBeat] = useState(0);
 
   const load = (wantDays: UsageDays, wantBy: UsageBy): void => {
     const id = ++seq.current;
+    readAt.current = Date.now();
     setError(undefined);
     void ask("usage", { days: wantDays, by: [wantBy] }).then((told) => {
       if (id !== seq.current) return;
@@ -224,6 +229,32 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   }, [up, days, by]);
 
   const counting = isCounting(counted30);
+
+  // While the page is seen: its age goes on, and every 15 s it reads anew without a word (at once when seen again).
+  // What can't be read then leaves the numbers as they are, growing older. Nobody is asked for limits by this.
+  const quiet = !up || counting || asking;
+  useEffect(() => {
+    const beat = (): void => {
+      if (document.hidden) return;
+      setBeat((b) => b + 1);
+      if (quiet || Date.now() - readAt.current < REREAD_MS) return;
+      readAt.current = Date.now();
+      const id = ++seq.current;
+      void ask("usage", { days, by: [by] }).then((told) => {
+        if (id !== seq.current || "error" in told) return;
+        setError(undefined);
+        setData(told.result);
+        setCounted30((prev) => nextCounted30(prev, days, told.result.counted));
+        setRound((r) => r + 1);
+      });
+    };
+    const timer = setInterval(beat, 1000);
+    document.addEventListener("visibilitychange", beat);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", beat);
+    };
+  }, [quiet, days, by]);
   const fits = fitsChoice(data, days, by);
   const currentIncomplete = fits.sum && data?.counted !== undefined;
   // While counting, switch off windows that aren't whole yet (keep 30 only when nothing is ready).
@@ -310,7 +341,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
       const of = { agent: openAgent, days };
       setThreads("error" in told ? { ...of, rows: [], error: told.error } : { ...of, rows: told.result.used.filter((r) => r.agent === openAgent) });
     });
-  }, [up, by, days, openAgent, currentIncomplete]);
+  }, [up, by, days, openAgent, currentIncomplete, round]);
 
   const rows = data?.used ?? [];
   const under = threads?.agent === openAgent && threads?.days === days ? threads : undefined;
@@ -320,7 +351,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const plans = planText(data?.plan_times);
   const own = ownCostText(data?.own_cost);
   const byTitle = BY_OPTIONS.find((o) => o.value === by)?.label ?? "Agent";
-  const status = data ? usageStatusText(counted30, data.as_of, now) : "";
+  const status = data ? usageStatusText(counted30, data.as_of, new Date()) : "";
 
   return (
     <>

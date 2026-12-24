@@ -164,6 +164,10 @@ test("counted=0 and partial counts stay counting across smaller windows", () => 
 
   assert.equal(usageStatusText(0, asOf, now), "Counting, 0 of 30 days");
   assert.equal(usageStatusText(12, asOf, now), "Counting, 12 of 30 days");
-  assert.equal(usageStatusText(undefined, asOf, now), "Counted at 11:42");
-  assert.equal(asOfText(asOf, now), "Counted at 11:42");
+  const after = (s: number): string => usageStatusText(undefined, asOf, new Date(Date.parse(asOf) + s * 1000));
+  assert.deepEqual([0, 9, 10, 59, 60, 3599, 3600, 172_799, 172_800].map(after), [
+    "updated just now", "updated just now", "updated 10 s ago", "updated 59 s ago", "updated 1 min ago", "updated 59 min ago",
+    "updated 1 h ago", "updated 47 h ago", "updated 2 d ago",
+  ]);
+  assert.equal(asOfText("not a time", now), "");
 });
