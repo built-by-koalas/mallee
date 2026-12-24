@@ -395,6 +395,13 @@ const rules = {
       const p = await browser.newPage({ viewport: { width, height: 844 } });
       await p.goto(`${AT}/t/till?sample=shop`);
       await p.getByRole("button", { name: "Show the work" }).click();
+      const tabs = p.getByRole("tab");
+      const places = () => tabs.evaluateAll((all) => all.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
+      const stood = await places();
+      for (const name of ["Command", "Changes", "Plan", "Agents"]) {
+        await p.getByRole("tab", { name }).click();
+        assert.deepEqual(await places(), stood, `${width}: a sign moved as ${name} was chosen`);
+      }
       const buttons = p.locator(".wk-head button:visible");
       await p.waitForFunction(() => customElements.get("ui-tooltip"));
       for (const button of await buttons.all()) {
