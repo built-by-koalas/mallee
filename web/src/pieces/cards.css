@@ -234,4 +234,9 @@
 .an-bold { font-weight: 600; }
 .an-dim { opacity: 0.65; }
 /* (a command is code, also as a name) */
-.mc-title.mc-cmd { font: var(--ui)/var(--ui-l) var(--mono); min-width: 0; }
+/* The command stands here alone when it is one line: all of it can be read, however long. */
+.mc-title.mc-cmd { font: var(--ui)/var(--ui-l) var(--mono); min-width: 0; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mc-head:has(> .mc-cmd) { height: auto; min-height: 32px; align-items: flex-start; }
+.mc-head > .mc-cmd { padding-block: 6px; }
+/* (its signs stay on the first line: each a line of the head's height) */
+.mc-head:has(> .mc-cmd) > :not(.mc-cmd) { height: 32px; min-height: 0; display: inline-flex; align-items: center; }
