@@ -728,17 +728,28 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
 
 /// Compare members can start in the same process and second. Each needs its own input.
 fn stream_dir() -> Result<std::path::PathBuf, String> {
-    let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
-    let dir = base.join("mallee").join("streams");
+    let dir = crate::wired::streams();
     std::fs::create_dir_all(&dir).and_then(|()| tempfile::Builder::new().prefix("sub-").tempdir_in(&dir))
         .map(tempfile::TempDir::keep).map_err(|e| format!("mallee sub: {}: {e}", dir.display()))
+}
+
+/// Stops the turn of one driven over its protocol.
+pub(crate) fn wire_stop(stream: &str) -> Result<(), String> {
+    let dir = std::path::Path::new(stream);
+    mallee_driver::wire::at(dir).stop_turn(dir)
+}
+
+/// What one driven over its protocol asks, the first still open.
+pub(crate) fn wire_pending(stream: &str) -> Option<mallee_driver::wire::Request> {
+    let dir = std::path::Path::new(stream);
+    mallee_driver::wire::at(dir).pending(dir)
 }
 
 pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     p.current(&mux::all_panes())?;
     mux::reach(&p.id)?;
     match p.stream.as_str() {
-        s if !s.is_empty() => crate::headless::interrupt(std::path::Path::new(s), &format!("mallee-{}", now())),
+        s if !s.is_empty() => wire_stop(s),
         _ => {
             let input = mux::queued_input(&p.id)?;
             mux::may_key(&p.id, &p.agent)?;
@@ -1536,6 +1547,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !machine.is_empty() && branch.is_empty() {
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
+    // over its protocol, with no terminal, where tui.toml names it (`protocol`)
+    let wired = !headless && machine.is_empty() && mode != "plan" && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent);
+    let headless = headless || wired;
     crate::trace("sub args");
     model = held_model(root, &lead_of(&me()), agent, &model)?;
     let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
@@ -1627,7 +1641,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     // top of its first task
     crate::trace("sub memory");
     let memory = crate::memory::facts_here();
-    if !memory.is_empty() && (agent == "agy" || (!machine.is_empty() && agent != "grok")) {
+    if !wired && !memory.is_empty() && (agent == "agy" || (!machine.is_empty() && agent != "grok")) {
         task = format!("{memory}\n{task}");
     }
     let mut argv = crate::agents::with_mode(agent, &mode, crate::agents::argv(agent, &model, &effort, &then)).map_err(|e| format!("mallee sub: {e}"))?;
@@ -1655,7 +1669,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         let name = names::choose(&mux::try_all_panes()?, explicit, &shown, &branch, agent, compare)?;
         // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
         // lines of out.jsonl, read by mallee as they are written; its pane only holds it
-        let stream = if headless { Some(stream_dir()?) } else { None };
+        let stream = if headless && !wired { Some(stream_dir()?) } else { None };
         if let Some(dir) = &stream {
             crate::headless::say(dir, &task)?;
             // marked mallee's (entrypoint): mallee shows a headless run another program made (sdk-cli) as no thread
@@ -1674,7 +1688,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             let run = format!("{{ {run}; rc=$?; echo $rc > {exit}; exit $rc; }}");
             let line = format!("echo 'mallee: {agent} headless; its thread is in mallee'; {}", crate::headless::pipe(dir, &run));
             argv = vec!["sh".into(), "-c".into(), line];
-        } else {
+        } else if !wired {
             argv = interactive_argv(argv, given.then_some(task.as_str()), &on, &cwd, &own);
             // a sub is an agent: the review takes what it says as the agent's, and keeps a person's verbs from it
             argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
@@ -1683,7 +1697,19 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         crate::trace("sub opening");
         // A sub started from a shell still has a parent marker.
         let parent = Some(me()).filter(|m| !m.is_empty()).unwrap_or_else(|| "-".into());
-        let pane = mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), "", who)?;
+        let pane = if wired {
+            let start = mallee_driver::wire::Start {
+                cwd: local.into(), agent: agent.into(), model: model.clone(), effort: effort.clone(), mode: mode.clone(), task: task.clone(), argv: argv.clone(),
+                // (claude and codex take memory in through mallee's hook)
+                rules: if matches!(agent.as_str(), "claude" | "codex") { String::new() } else { memory.clone() },
+                env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { Vec::new() },
+                ..Default::default()
+            };
+            mux::open_wired(root, &parent, &name, start, who)?
+        } else {
+            mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), "", who)?
+        };
+        let stream = if wired { Some(crate::wired::dir(&pane)) } else { stream };
         // whoever tells it something meanwhile waits for `ready` below
         if given {
             mux::tag(&pane, "sent", &now().to_string());
@@ -1731,13 +1757,18 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             std::thread::sleep(Duration::from_millis(100));
         }
         std::thread::sleep(Duration::from_millis(1500));
+        if wired && !mux::alive(&pane) {
+            let why = std::fs::read_to_string(crate::wired::dir(&pane).join("err.log")).unwrap_or_default();
+            mux::close(&pane);
+            return Err(format!("{agent} ended as it started: {}", why.lines().rev().find(|l| !l.trim().is_empty()).map_or_else(|| "it said nothing".into(), |l| mallee_driver::wire::clean(l, 300))));
+        }
         crate::check_started(&pane, agent)?;
         if let Some(dir) = &stream && let Ok(code) = std::fs::read_to_string(dir.join("exit")) {
             mux::close(&pane);
             return Err(format!("{agent} ended as it started: status {}, see {}", code.trim(), dir.join("err.log").display()));
         }
-        let at = if headless && !branch.is_empty() { format!(" in {cwd} (branch {branch})") } else { String::new() };
-        let how = if headless { ", headless" } else { "" };
+        let at = if headless && !wired && !branch.is_empty() { format!(" in {cwd} (branch {branch})") } else { String::new() };
+        let how = if headless && !wired { ", headless" } else { "" };
         let _ = writeln!(out, "{name} {agent} started on its task{how}{at}; mallee sub wait {name} for its reply");
         return Ok(out);
     }
@@ -1956,7 +1987,7 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
         asks::Reply::Words(text) => text.trim().to_owned(),
         asks::Reply::Note(..) => return Err("This question does not take notes".into()),
     };
-    crate::headless::answer(dir, request, a, &words)
+    mallee_driver::wire::at(dir).answer(dir, request, a, &words)
 }
 
 pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
@@ -2027,7 +2058,7 @@ pub(crate) fn by_an_agent() -> bool {
 fn asks_for_plan(p: &mux::Pane, a: &Asks, request: Option<&str>) -> bool {
     match request {
         // (one that is no longer asked is refused as it is answered)
-        Some(id) => crate::headless::pending(std::path::Path::new(&p.stream)).is_some_and(|now| now.id == id && now.tool == "ExitPlanMode"),
+        Some(id) => wire_pending(&p.stream).is_some_and(|now| now.id == id && now.plan),
         None => crate::plan::wants_yes(&p.agent, a),
     }
 }
@@ -2428,8 +2459,8 @@ impl Sub {
 }
 
 fn stream_question(stream: &str) -> Option<Question> {
-    let q = crate::headless::pending(std::path::Path::new(stream))?;
-    Some(Question { asks: crate::headless::asks(&q), request: Some(q.id), custom: q.tool == "AskUserQuestion" })
+    let q = wire_pending(stream)?;
+    Some(Question { asks: q.asks, request: Some(q.id), custom: q.custom })
 }
 
 /// Read the selected agent's actual screen even when its last hook still says busy.
@@ -2517,7 +2548,8 @@ fn reply(root: &str, p: &mux::Pane, screen: &str) -> (String, String) {
     }
     // a headless one whose thread is on another machine: its stream, here, has it
     let stream = tag(&p.id, "stream");
-    let said = if stream.is_empty() { String::new() } else { crate::headless::last_said(std::path::Path::new(&stream)) };
+    let dir = std::path::Path::new(&stream);
+    let said = if stream.is_empty() { String::new() } else { mallee_driver::wire::at(dir).last_said(dir) };
     if !said.trim().is_empty() {
         return (said, String::new());
     }

@@ -5,6 +5,7 @@
 //! MALLEE_MUX picks another: hc, herdr-core's terminals; kitty; rex.
 
 use crate::halt::Who;
+use crate::wired;
 use crate::{readers::Conversation, tmux};
 pub use mallee_mux::Mux;
 
@@ -364,9 +365,14 @@ fn key(k: &str) -> String {
     format!("mallee_{k}")
 }
 
+/// The id of a thread that has no terminal, told to what runs in it.
+pub const PANE: &str = "MALLEE_PANE";
+
 /// The terminal this runs in (an agent's shell runs in its), "" in none of mallee's.
 pub fn here() -> String {
-    under().this_pane()
+    let pane = under().this_pane();
+    // one driven over its protocol has no terminal, and is told its own id
+    if pane.is_empty() { std::env::var(PANE).unwrap_or_default() } else { pane }
 }
 
 /// The terminal a sub's id names: s23 is tmux's pane %23, st5f hc's terminal t5f, smallee:claude-k1
@@ -479,6 +485,30 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
         env = first.chain(mine.iter().flat_map(|(k, v)| [k.to_string(), v.to_string()])).chain(env).collect();
     }
     mux.open(&place, &name, cwd, &labels, &env)
+}
+
+/// An agent started to be driven over its protocol, in no terminal: its pane's id (wired). `start` carries what it is
+/// started with; its folder, its place in mallee and the words its process is told are put in here.
+pub(crate) fn open_wired(root: &str, parent: &str, name: &str, mut start: mallee_driver::wire::Start, who: Who) -> Result<String, String> {
+    let cwd = start.cwd.to_string_lossy().into_owned();
+    folder(&cwd)?;
+    crate::halt::may_start(&cwd, who)?;
+    let wire = mallee_driver::wire::of(&start.agent).ok_or_else(|| format!("mallee drives {} by its screen", start.agent))?;
+    let (id, dir) = wired::fresh()?;
+    let (space, factory) = (tmux::session(root), factory_run().unwrap_or_default());
+    let labels: Vec<(String, String)> = [("mallee", "1"), ("started", "1"), ("space", &space), ("cwd", &cwd), ("agent", &start.agent), ("name", name), ("parent", parent), ("factory", &factory), ("stream", &dir.to_string_lossy())]
+        .into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (if k == "mallee" { k.into() } else { key(k) }, v.into())).collect();
+    // (before it starts, or what its hooks say first would be lost)
+    wired::open(&id, &labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>())?;
+    let path = std::env::var_os("PATH").and_then(|path| std::env::join_paths(cli_dir().into_iter().chain(std::env::split_paths(&path))).ok()).and_then(|p| p.into_string().ok());
+    start.env = [(PANE, id.as_str()), ("TMUX_PANE", ""), ("MALLEE_MUX", under().name()), ("MALLEE_REVIEW_AGENT", "1"), ("MALLEE_REVIEW_AUTHOR", &start.agent)]
+        .into_iter().map(|(k, v)| (k.to_string(), v.to_string())).chain(path.map(|p| ("PATH".into(), p))).chain(start.env.clone()).collect();
+    start.dir = dir;
+    if let Err(e) = wire.start(&start) {
+        wired::close(&id);
+        return Err(e);
+    }
+    Ok(id)
 }
 
 /// An agent started by hand in a terminal (not by mallee): its pane is labelled as mallee labels its
@@ -597,6 +627,23 @@ fn found(pane: &str) -> bool {
     true
 }
 
+/// The threads that are no multiplexer's (wired), as its listing has a pane.
+fn wired_panes(keys: &[&str]) -> Vec<mallee_mux::Pane> {
+    wired::all().into_iter().filter_map(|id| {
+        let labels = wired::labels(&id)?;
+        Some(mallee_mux::Pane {
+            place: labels.get(&key("space")).cloned().unwrap_or_default(),
+            pid: wired::pid(&id).unwrap_or_default(),
+            cwd: labels.get(&key("cwd")).cloned().unwrap_or_default(),
+            alive: Some(wired::alive(&id)),
+            title: labels.get(&key("task")).cloned().unwrap_or_default(),
+            labels: keys.iter().map(|k| (k.to_string(), wired::labelled(&id, k))).collect(),
+            id,
+            ..Default::default()
+        })
+    }).collect()
+}
+
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
@@ -605,10 +652,11 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
     let only = (mux != Mux::Tmux).then_some(("mallee", "1"));
-    Ok(mux.try_panes(only, &keys)?
-        .into_iter()
+    let mut all = mux.try_panes(only, &keys)?;
+    all.extend(wired_panes(&keys));
+    Ok(all.into_iter()
         // A native screen links the original windows, never a second set of agents. tmux 3.8 gives no pid once a program ended.
-        .filter(|p| mux != Mux::Tmux || ((p.pid != 0 || p.alive == Some(false)) && !p.place.starts_with("mallee-native-")))
+        .filter(|p| wired::is(&p.id) || mux != Mux::Tmux || ((p.pid != 0 || p.alive == Some(false)) && !p.place.starts_with("mallee-native-")))
         .filter_map(|p| {
             let l = |i: usize| p.labels.get(keys[i]).cloned().unwrap_or_default();
             // Don't probe a shell in every unrelated project when opening one session.
@@ -621,7 +669,7 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 if !left_alone(&p.id, &l(4)) || !found(&p.id) { return None; }
                 parent.clear();
             }
-            let terminal = if mux == Mux::Tmux && p.place.starts_with("mallee-") && l(8).is_empty() {
+            let terminal = if mux == Mux::Tmux && !wired::is(&p.id) && p.place.starts_with("mallee-") && l(8).is_empty() {
                 if crate::terminal_link::not_a_thread(&p.place) { return None; }
                 let sh = tmux::terminal(&p.id)?;
                 // (another one, begun there since)
@@ -692,17 +740,19 @@ impl Pane {
 
 /// Labels a terminal: its `key` is `value`.
 pub fn tag(pane: &str, k: &str, value: &str) {
+    if wired::is(pane) { return wired::label(pane, &key(k), value); }
     under().label(pane, &key(k), value)
 }
 
 /// A terminal's label, "" when it has none.
 pub fn tagged(pane: &str, k: &str) -> String {
+    if wired::is(pane) { return wired::labelled(pane, &key(k)); }
     under().labelled(pane, &key(k))
 }
 
 /// `tagged`, where tmux not answering is no empty label.
 pub(crate) fn try_tagged(pane: &str, k: &str) -> Result<String, String> {
-    if under() != Mux::Tmux { return Ok(tagged(pane, k)); }
+    if wired::is(pane) || under() != Mux::Tmux { return Ok(tagged(pane, k)); }
     mallee_mux::tmux::try_labelled(pane, &key(k))
 }
 
@@ -811,17 +861,21 @@ pub fn can_resume(c: &Conversation, panes: &[Pane]) -> Result<(), String> {
 
 /// Takes a terminal's label off.
 pub fn untag(pane: &str, k: &str) {
+    if wired::is(pane) { return wired::unlabel(pane, &key(k)); }
     under().unlabel(pane, &key(k))
 }
 
 /// What the terminal shows, as text.
 pub fn capture(pane: &str) -> String {
+    // nothing is read off a screen it doesn't have: an agent's words would be taken for its prompts
+    if wired::is(pane) { return String::new(); }
     under().capture(pane)
 }
 
 /// What an ended terminal's program said last, "" for nothing. tmux writes under it that the pane is dead, and moves the screen up
 /// a row for that: the only line of a program that ended at once stands above what is shown.
 pub(crate) fn last_said(pane: &str) -> String {
+    if wired::is(pane) { return wired::screen(pane).lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string(); }
     let said = if under() == Mux::Tmux { tmux::run(&["capture-pane", "-p", "-J", "-S", "-1", "-t", pane]).unwrap_or_default() } else { capture(pane) };
     said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string()
 }
@@ -835,6 +889,7 @@ pub(crate) fn may_key(pane: &str, agent: &str) -> Result<(), String> {
 
 /// Presses keys, by tmux's names: Enter, Escape, C-c, Down.
 pub fn keys(pane: &str, keys: &[&str]) -> Result<(), String> {
+    if wired::is(pane) { return Err("This thread has no screen to press keys on.".into()); }
     may_key(pane, &tagged(pane, "agent"))?;
     under().keys(pane, keys)
 }
@@ -976,7 +1031,8 @@ pub(crate) fn say_if(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, 
 /// Words to an agent without a screen: a line of what it reads.
 pub(crate) fn say_stream(p: &Pane, words: &str, who: Who) -> Result<(), String> {
     crate::halt::may(&p.id, who)?;
-    crate::headless::say(std::path::Path::new(&p.stream), words)
+    let dir = std::path::Path::new(&p.stream);
+    mallee_driver::wire::at(dir).tell(dir, words, &[])
 }
 
 /// Why words are not typed to an agent that left the conversation they were written for.
@@ -1041,7 +1097,7 @@ fn input_lock(pane: &str, agent: &str) -> Result<std::fs::File, String> {
 }
 
 pub(crate) fn say_locked(pane: &str, agent: &str, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
-    if under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text, by, who); }
+    if !wired::is(pane) && under() != Mux::Tmux { return say_elsewhere(pane, agent, None, text, by, who); }
     let owner = all_panes().into_iter().find(|p| p.id == pane && p.agent == agent)
         .ok_or("The agent changed or exited. Check Terminal.")?;
     say_to_locked(&owner, text, by, who)
@@ -1074,6 +1130,10 @@ pub(crate) fn send_typed(owner: &Pane, words: &str, who: Who) -> Result<bool, St
 fn say_to_locked(owner: &Pane, text: &str, by: Option<&crate::switching::Held>, who: Who) -> Result<(), String> {
     let (pane, agent) = (&owner.id, &owner.agent);
     if by.is_none() { crate::models::check_slash_model(agent, text)?; }
+    if wired::is(pane) {
+        owner.current(&try_all_panes()?)?;
+        return say_stream(owner, text, who);
+    }
     if under() != Mux::Tmux { return say_elsewhere(pane, agent, Some(owner), text, by, who); }
     crate::switching::may_type(pane, by)?;
     crate::halt::may(pane, who)?;
@@ -1273,21 +1333,25 @@ fn say_elsewhere(pane: &str, agent: &str, owner: Option<&Pane>, text: &str, by: 
 /// Ends the terminal and its program.
 /// Only a pane that mallee opened, by the mark it got then: any other is the person's shell, with all that runs in it.
 pub fn close(pane: &str) {
+    if wired::is(pane) { return wired::close(pane); }
     if try_tagged(pane, "started").is_ok_and(|mark| mark == "1") { under().close(pane); }
 }
 
 /// Whether the terminal's program still runs.
 pub fn alive(pane: &str) -> bool {
+    if wired::is(pane) { return wired::alive(pane); }
     under().alive(pane)
 }
 
 /// Whether the terminal is still there (closed, it is gone; its program ended, it stays).
 pub fn there(pane: &str) -> bool {
+    if wired::is(pane) { return wired::there(pane); }
     under().there(pane)
 }
 
 /// The process the terminal runs (its shell, or the agent it was opened with).
 pub fn pid(pane: &str) -> Option<u32> {
+    if wired::is(pane) { return wired::pid(pane); }
     under().pid(pane)
 }
 
@@ -1300,11 +1364,13 @@ pub fn server_began() -> Option<String> {
 
 /// The folder the terminal is in now, "" when it cannot say.
 pub fn cwd(pane: &str) -> String {
+    if wired::is(pane) { return wired::labelled(pane, &key("cwd")); }
     under().cwd(pane)
 }
 
 /// What the agent's hooks last said it does, and its title: None when the terminal is gone.
 pub fn state_and_title(pane: &str) -> Option<(String, String)> {
+    if wired::is(pane) { return wired::there(pane).then(|| (tagged(pane, "state"), tagged(pane, "task"))); }
     let title = under().title(pane)?;
     // its hooks label only a terminal mallee started (or tmux's): else what Herdr says of it, at work
     // or not (an agent writing its answer shows no spinner, and would read as idle)

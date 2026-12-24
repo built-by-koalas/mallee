@@ -3661,7 +3661,7 @@ impl Session {
             }
             if let Some(p) = t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
                 if mux::tagged(&t.pane, "state") != "busy" { return Err("The turn has ended".into()); }
-                return crate::headless::interrupt(Path::new(&p.stream), &format!("mallee-{}", now()));
+                return sub::wire_stop(&p.stream);
             }
             if let Some(p) = &t.recipient {
                 let panes = mux::all_panes();

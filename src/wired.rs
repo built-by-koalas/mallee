@@ -1,0 +1,208 @@
+//! A thread driven over its agent's protocol (mallee_driver::wire): no terminal of any multiplexer. Its id is `w-…`, its
+//! stream folder is named for it, and its labels, a pane's on tmux, are a file in there. mux.rs sends such ids here.
+// ponytail: the folders are the computer's, not one tmux server's: two servers here list the same ones
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use mallee_driver::headless;
+use mallee_driver::wire::{self, Event, State, Status};
+
+/// The labels, kept in the folder. A folder without them is no thread: closed, or another's stream.
+const LABELS: &str = "labels.json";
+
+/// The words of its screen that are kept: what a screen would show.
+const SHOWN: usize = 4000;
+
+pub fn is(pane: &str) -> bool {
+    pane.strip_prefix("w-").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Whether tui.toml names this agent to be driven over its protocol (`protocol = ["grok"]`).
+pub(crate) fn on(agent: &str) -> bool {
+    let table = std::fs::read_to_string(crate::config_file("tui.toml")).ok().and_then(|t| toml::from_str::<toml::Table>(&t).ok());
+    table.and_then(|t| t.get("protocol")?.as_array().map(|all| all.iter().any(|a| a.as_str() == Some(agent)))).unwrap_or(false)
+}
+
+/// Where the stream folders are, mallee's headless claude ones among them.
+pub(crate) fn streams() -> PathBuf {
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache"));
+    base.join("mallee").join("streams")
+}
+
+pub fn dir(pane: &str) -> PathBuf {
+    streams().join(pane)
+}
+
+/// A new, empty folder for one, named as its id.
+pub(crate) fn fresh() -> Result<(String, PathBuf), String> {
+    let base = streams();
+    let dir = std::fs::create_dir_all(&base).and_then(|()| tempfile::Builder::new().prefix("w-").tempdir_in(&base))
+        .map(tempfile::TempDir::keep).map_err(|e| format!("{}: {e}", base.display()))?;
+    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| is(n)).ok_or("no name for its folder")?;
+    Ok((id, dir))
+}
+
+fn read(dir: &Path) -> Option<BTreeMap<String, String>> {
+    serde_json::from_slice(&std::fs::read(dir.join(LABELS)).ok()?).ok()
+}
+
+/// Every label it has, or None where it is no thread.
+pub(crate) fn labels(pane: &str) -> Option<BTreeMap<String, String>> {
+    is(pane).then(|| read(&dir(pane))).flatten()
+}
+
+/// Changes its labels, one mallee at a time, the file always whole. `make` begins them where there are none.
+fn change(pane: &str, make: bool, with: impl FnOnce(&mut BTreeMap<String, String>)) -> Result<(), String> {
+    let dir = dir(pane);
+    let said = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let lock = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("labels.lock")).map_err(said)?;
+    lock.lock().map_err(said)?;
+    let mut all = match read(&dir) { Some(all) => all, None if make => BTreeMap::new(), None => return Ok(()) };
+    with(&mut all);
+    let new = dir.join("labels.new");
+    std::fs::write(&new, serde_json::to_vec(&all).map_err(|e| e.to_string())?).and_then(|()| std::fs::rename(&new, dir.join(LABELS))).map_err(said)
+}
+
+/// It is a thread from now on, with these labels.
+pub(crate) fn open(pane: &str, labels: &[(&str, &str)]) -> Result<(), String> {
+    change(pane, true, |all| all.extend(labels.iter().map(|(k, v)| (k.to_string(), v.to_string()))))
+}
+
+/// A label of a pane's by mux's key (mallee_x). Its state is its protocol's where that can tell (claude's hooks do),
+/// and its conversation too.
+pub(crate) fn labelled(pane: &str, key: &str) -> String {
+    let Some(mut all) = labels(pane) else { return String::new() };
+    if let Some(said) = told(pane, key) { return said; }
+    all.remove(key).unwrap_or_default()
+}
+
+fn told(pane: &str, key: &str) -> Option<String> {
+    let dir = dir(pane);
+    let wire = wire::at(&dir);
+    match key {
+        "mallee_state" => wire.state(&dir).map(|s| match s {
+            State::Working => "busy".into(),
+            State::Waiting => "asks".into(),
+            State::Failed(_) => "failed".into(),
+            // at rest after a turn: done, as a hook says it
+            State::Resting => if wire.last_said(&dir).is_empty() { "idle".into() } else { "done".into() },
+        }),
+        "mallee_session" => wire.session(&dir),
+        _ => None,
+    }
+}
+
+pub(crate) fn label(pane: &str, key: &str, value: &str) {
+    let _ = change(pane, false, |all| { all.insert(key.into(), value.into()); });
+}
+
+pub(crate) fn unlabel(pane: &str, key: &str) {
+    let _ = change(pane, false, |all| { all.remove(key); });
+}
+
+/// Every one of them.
+pub(crate) fn all() -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(streams()) else { return Vec::new() };
+    entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| is(n) && dir(n).join(LABELS).exists()).collect()
+}
+
+pub(crate) fn alive(pane: &str) -> bool {
+    there(pane) && wire::alive(&dir(pane))
+}
+
+pub(crate) fn there(pane: &str) -> bool {
+    is(pane) && dir(pane).join(LABELS).exists()
+}
+
+pub(crate) fn pid(pane: &str) -> Option<u32> {
+    there(pane).then(|| std::fs::read_to_string(dir(pane).join("pid")).ok()?.trim().parse().ok()).flatten()
+}
+
+/// Ends its process and it is a thread no more; what it said stays in the folder.
+pub(crate) fn close(pane: &str) {
+    if !there(pane) { return; }
+    let _ = headless::stop(&dir(pane));
+    let _ = std::fs::remove_file(dir(pane).join(LABELS));
+}
+
+/// What it says and does, gathered as its stream grows: `from` is where to read on.
+#[derive(Default)]
+pub(crate) struct Heard {
+    pub from: u64,
+    /// the reply being written, emptied as a turn ends
+    pub writing: String,
+    /// the tool it runs
+    pub doing: String,
+    step: String,
+    /// the context's fill and size, where it says them
+    pub full: Option<(u64, u64)>,
+    pub failed: Option<String>,
+}
+
+impl Heard {
+    /// Takes in what came since; whether anything did.
+    pub fn hear(&mut self, pane: &str) -> bool {
+        let dir = dir(pane);
+        let (events, at) = wire::at(&dir).events(&dir, self.from);
+        let news = at != self.from;
+        self.from = at;
+        events.into_iter().for_each(|e| self.take(e));
+        news
+    }
+
+    fn take(&mut self, e: Event) {
+        match e {
+            Event::You(_) => (self.writing, self.doing, self.failed) = (String::new(), String::new(), None),
+            Event::Words(words) => {
+                self.writing.push_str(&words);
+                if self.writing.len() > SHOWN * 4 {
+                    let cut = self.writing.char_indices().rev().nth(SHOWN).map_or(0, |(i, _)| i);
+                    self.writing.drain(..cut);
+                }
+            }
+            Event::Step { id, title, status, .. } => {
+                // what it wrote before the tool is in its transcript by now
+                self.writing.clear();
+                if matches!(status, Status::Pending | Status::Running) {
+                    if !title.is_empty() { (self.step, self.doing) = (id, title); }
+                } else if id == self.step { self.doing.clear(); }
+            }
+            Event::Usage { used, size, .. } => self.full = (size > 0).then_some((used, size)),
+            Event::Ended { failed } => (self.writing, self.doing, self.failed) = (String::new(), String::new(), failed),
+            Event::Thought(_) | Event::Plan(_) | Event::Limit { .. } | Event::Settings(_) | Event::Notice(_) => {}
+        }
+    }
+}
+
+/// What `mallee sub screen` shows of one: it has no screen, so its last words and what it does.
+pub(crate) fn screen(pane: &str) -> String {
+    let mut heard = Heard::default();
+    heard.hear(pane);
+    let dir = dir(pane);
+    let said = if heard.writing.is_empty() { wire::at(&dir).last_said(&dir) } else { heard.writing };
+    let mut shown: String = said.chars().skip(said.chars().count().saturating_sub(SHOWN)).collect();
+    if !heard.doing.is_empty() { shown = format!("{shown}\n· {}", heard.doing); }
+    shown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_is_no_multiplexers() {
+        assert!(is("w-3fAc9") && !["w-", "w3", "%3", "t5f", "web:claude-k1", "w-../x", ""].iter().any(|p| is(p)));
+    }
+
+    #[test]
+    fn what_it_does_is_gathered() {
+        let step = |id: &str, title: &str, status| Event::Step { id: id.into(), title: title.into(), detail: String::new(), status };
+        let mut h = Heard::default();
+        for e in [Event::Words("one".into()), step("a", "Read x", Status::Running), Event::Words("two".into())] { h.take(e); }
+        assert_eq!((h.writing.as_str(), h.doing.as_str()), ("two", "Read x"));
+        h.take(step("a", "", Status::Done));
+        h.take(Event::Ended { failed: Some("limit".into()) });
+        assert_eq!((h.writing.as_str(), h.doing.as_str(), h.failed.as_deref()), ("", "", Some("limit")));
+    }
+}
