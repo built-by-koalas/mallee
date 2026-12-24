@@ -190,6 +190,29 @@ pub(super) fn typed(turn: &str, sent: impl Fn(&str) -> bool) -> Typed {
     Typed::Words(if more { format!("{own}\n{LEFT_OUT}") } else { own })
 }
 
+const SENT: &str = "CREATE TABLE IF NOT EXISTS thread_sent(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, conversation TEXT NOT NULL, words TEXT NOT NULL, after INTEGER NOT NULL,
+    turn INTEGER, UNIQUE(conversation, turn))";
+
+/// The person sent `words` by mallee to this conversation, whose last message was number `after` then.
+pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64) -> Result<(), String> {
+    db.execute_batch(SENT).map_err(|e| e.to_string())?;
+    db.execute("INSERT INTO thread_sent(conversation, words, after) VALUES (?1,?2,?3)", params![conversation, words, after])
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+/// Whether message `turn` of the conversation is one the person sent.
+pub(super) fn claim(db: &Connection, conversation: &str, _turn: i64, words: &str) -> Result<bool, String> {
+    db.execute_batch(SENT).map_err(|e| e.to_string())?;
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND words=?2)",
+        [conversation, words],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// What goes out while the agent waits. `own`: a question known to be the agent's own, with its choices.
 /// Anything else (permission, plan, trust, sign-in, unknown) sends only that it waits.
 pub(super) fn waits(agent: &str, own: Option<(&str, &[String])>) -> String {
@@ -310,6 +333,22 @@ mod tests {
         assert_eq!(typed("delete the shop", sent), Typed::Held);
         let with_file = "delete the shop\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'";
         assert_eq!(typed(with_file, sent), Typed::Held);
+    }
+
+    /// koala: a recorded send stands for one message, used up once, never for any same text.
+    #[test]
+    fn an_agent_that_repeats_the_persons_yes_does_not_go_out_as_the_person() {
+        let db = Connection::open_in_memory().unwrap();
+        sent(&db, "c1", "yes", 4).unwrap();
+        let is = |conversation: &str, turn: i64, words: &str| claim(&db, conversation, turn, words).unwrap();
+        assert!(!is("c1", 3, "yes"), "from before the person pressed");
+        assert!(!is("c2", 5, "yes"), "another conversation");
+        assert!(is("c1", 5, "yes"));
+        assert!(is("c1", 5, "yes"), "the same message read again");
+        assert!(!is("c1", 9, "yes"), "repeated by an agent");
+        assert_eq!(typed("yes", |words| is("c1", 9, words)), Typed::Held);
+        sent(&db, "c1", "yes", 9).unwrap();
+        assert!(is("c1", 11, "yes") && !is("c1", 12, "yes"), "said again by the person: once more");
     }
 
     /// SHARE.md's one safety rule, as far as a test can hold it: this module names nothing that reaches an agent.
