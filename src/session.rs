@@ -2120,6 +2120,18 @@ impl Session {
         self.starting = Some(Starting { agent: h.agent.clone(), model, effort, words: None, replaces: None, conv: Some(h.conv.clone()) });
         launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, None, Some((turn, h.conv.id)), false, String::new());
     }
+    /// The words of a thread being taken up, at once: its agent can take seconds to come up. For a window of mallee's own: what a
+    /// browser or a phone streams is told of the thread once its agent is there. (Read again then: turns go by their number.)
+    pub fn show_waking(&mut self) {
+        let Some(s) = &self.starting else { return };
+        let Some(c) = s.conv.clone() else { return };
+        // (of the woken thread from here on: it is named so, and a start that fails leaves it that agent's)
+        (self.agent, self.model, self.effort) = (s.agent.clone(), s.model.clone(), s.effort.clone());
+        self.skills = slash::skills(&self.agent, &self.root);
+        self.retarget(String::new());
+        self.found(head(c, &[]));
+    }
+
     fn pressed_at(&self) -> u128 { self.pressed.unwrap_or_else(crate::acts::now) }
 
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
@@ -4567,6 +4579,9 @@ impl Session {
                 self.handed.clear();
                 self.withheld_context = None;
                 self.plan_not_sent();
+                // taken up, its words already here: they stay, as of an agent that ended, and what is said takes it up again
+                let shown = s.conv.as_ref().is_some_and(|c| self.conv.as_ref().is_some_and(|here| here.id == c.id));
+                if shown && s.replaces.is_none() && self.home() { self.stopped = Some(Instant::now()); }
                 return self.note = e;
             }
         };

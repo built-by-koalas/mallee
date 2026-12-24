@@ -1587,7 +1587,7 @@ impl App {
     /// Show Koala until there is a conversation, but leave home as soon as a message is sent.
     fn welcome(&self) -> bool {
         (self.session.home() || self.is_koala() && self.shown.is_empty() && !self.session.working())
-            && !self.session.disconnected() && !self.session.starting.as_ref().is_some_and(|s| s.words.is_some())
+            && !self.session.disconnected() && !self.session.starting.as_ref().is_some_and(|s| s.words.is_some() || s.conv.is_some())
     }
 
     fn koala_welcome(&self) -> bool {
@@ -2722,6 +2722,10 @@ impl App {
         let Some(agent) = agents.get(self.ribbon.0).cloned() else { return };
         let mut model = self.session.models_of(&agent).get(self.ribbon.1).cloned().filter(|m| !m.is_empty());
         let effort = self.ribbon_effort.take();
+        // (what is being taken up would overwrite it)
+        if self.session.home() && self.session.starting.as_ref().is_some_and(|s| s.conv.is_some()) {
+            return self.session.note = "Its agent is starting: pick once it is up.".into();
+        }
         // (one that ended here still has its conversation: another agent takes that over)
         if self.session.home() && !(self.session.disconnected() && agent != self.session.agent) {
             if let Some(m) = model.as_deref() {
@@ -2774,6 +2778,7 @@ impl App {
         let Some(draft) = self.put_away() else { return };
         let epoch = self.session.target().epoch;
         self.session.take_up(h, hand_to_mine);
+        self.session.show_waking();
         // refused all the same: this thread stays, and what was written in it
         if !hand_to_mine && self.session.starting.is_none() && self.session.target().epoch == epoch {
             // (nothing is put back anew: why it was refused stays to be read)
@@ -8853,6 +8858,7 @@ fn run() -> Result<(), String> {
     }
     if let Some(slug) = &args.review { app.show_named_review(slug); }
     // a first task: said as you would say it, which starts the agent with it
+    app.session.show_waking();
     if (args.thread.is_none() || app.session.starting.is_some() || app.session.conv.is_some())
         && let Some(say) = args.say.clone().filter(|s| !s.trim().is_empty())
     {
