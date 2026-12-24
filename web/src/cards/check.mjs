@@ -316,8 +316,10 @@ const rules = {
     await p.clock.runFor(800);
     assert.deepEqual(await answers(p), [{ to: "r31", n: [3] }]);
     assert.match(await p.locator(".q").innerText(), /keep blue/);
-    await p.clock.runFor(2500);
-    await p.locator(".q-over", { hasText: "keep blue" }).waitFor();
+    await p.clock.runFor(12_000);
+    const over = p.locator(".q-over", { hasText: "keep blue" });
+    await over.getByRole("button", { name: "Discard draft" }).click();
+    assert.equal(await p.locator(".q-kept").count(), 0);
   },
   async "answered somewhere else is said, with the words that were written"() {
     const p = await open("Answered somewhere else");

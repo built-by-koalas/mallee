@@ -197,6 +197,7 @@ test("words that were given aren't shown again as the question goes, only others
   const still = stands(given);
   assert.deepEqual([still.text, leaves(still)], ["Green", undefined], "the words stay for one who is asked still");
   assert.equal(leaves(write(still, q, "Blue"))?.text, "Blue");
+  assert.equal(leaves(write(write(still, q, ""), q, "Green"))?.text, "Green", "written again");
   const picked = pick(write(fresh(q), q, "Green"), q, 1);
   const sent = settles(flies(picked, "k"), "k", { result: true }, "Long");
   assert.equal(sent && leaves(sent)?.text, "Green", "only the number went");
@@ -213,6 +214,8 @@ test("unsent words survive the next permission and its answer", () => {
   const sending = flies(no, "k");
   const sent = settles(sending, "k", { result: true }, "No");
   assert.equal(sent && leaves(sent)?.text, "keep blue");
+  const over = leaves(sending);
+  assert.equal(over && settles(over, "k", { result: true }, "No")?.text, "keep blue");
   for (const was of [sending, sent]) {
     const later = meets(was, at, asks({ request: "r3" }));
     assert.deepEqual([later.text, later.own, later.picks], ["keep blue", false, []]);

@@ -266,7 +266,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
     if (!up || !state.target || version === undefined || !on || !mine || mine.id !== d.id || mine.flies || !counts(repeat, false)) return;
     if (line !== undefined && begun(on, line).trim() !== (on.made.find((m) => m.at === line)?.words ?? "")) return setUnsaid(true);
     const key = crypto.randomUUID();
-    change(thread, () => flies(mine, key));
+    change(thread, () => flies(mine, key, false));
     void ask("plan_comment", { thread, target: state.target, version, comments: goes }, key).then((was) => {
       const now = comments(named(thread));
       if (!("error" in was) && now) keep(named(thread), went(now, goes));
@@ -277,7 +277,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
     });
   };
 
-  if (d.sent !== undefined) return <section class="q" ref={card} tabIndex={-1} aria-label="Your answer"><p class="q-sent"><span aria-hidden="true">✓</span> You answered: <b><Exact of={d.sent} /></b></p></section>;
+  if (d.sent !== undefined) return <section class="q" ref={card} tabIndex={-1} aria-label="Your answer"><p class="q-sent"><span aria-hidden="true">✓</span> You answered: <b><Exact of={d.sent} /></b></p>{kept(d)}</section>;
 
   const [, ...more] = q.text.split("\n");
   const under = q.kind === "permission" || q.plan ? q.text : more.join("\n").trim();
@@ -286,6 +286,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
   return (
     <section class="q" ref={card} aria-labelledby="q-title">
       {d.note && <Noted note={d.note} agent={who(q)} text={d.text} />}
+      {(!whole.words || says) && kept(d)}
       <div
         onClickCapture={(e) => {
           if (performance.now() - born.current >= OPENS || !(e.target as Element).closest(ANSWERS)) return;
@@ -405,7 +406,7 @@ function hint(q: Question, d: Draft, is: { up: boolean; ready: boolean; seen: bo
 function Noted({ note, agent, text }: { note: Note; agent: string; text: string }) {
   const answer = "before" in note && note.before ? "Your answer to the question before" : "Your answer";
   const says =
-    note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still in the last line, but not picked."}`
+    note.of === "new" ? `This is a new question. The one before is gone, and nothing was sent.${text.trim() === "" ? "" : " What you wrote is still here."}`
     : note.of === "maybe" ? `The connection was lost on the way. Nobody knows whether ${answer.toLowerCase()} arrived. Look at the thread before you answer again.`
     : note.of === "answered" ? (note.before ? "Nobody knows whether your answer to the question before arrived. Look at the thread before you answer this one." : note.error)
     : note.of === "taken" ? "What can be shown of this change is different now, so your choice was taken back. Read it before you choose again."
@@ -435,7 +436,11 @@ function Elsewhere({ agent, why }: { agent: string; why: "drawn" | "held" | "uns
   );
 }
 
-/** The question went away, without an answer from here. */
+function kept(d: Draft) {
+  if (d.text.trim() !== "" && d.text !== d.gave) return <p class="q-kept">Your draft “<bdi>{d.text}</bdi>”</p>;
+}
+
+/** The question went away. */
 function Over({ now: d, at, close }: { now: Draft; at: "terminal" | "elsewhere" | undefined; close: () => void }) {
   const [there, show] = useState(false);
   const stays = touched(d) || d.flies !== undefined;
@@ -458,7 +463,8 @@ function Over({ now: d, at, close }: { now: Draft; at: "terminal" | "elsewhere" 
       document.removeEventListener("visibilitychange", looked);
     };
   }, [stays]);
-  if (d.flies) return <p class="q-sent">Sending your answer…</p>;
+  const words = kept(d);
+  if (d.flies) return <><p class="q-sent">Sending your answer…</p>{words}</>;
   const says =
     at === "terminal" && d.went === "maybe" && d.note?.of !== "failed" ? "This was answered in the terminal."
     : d.note?.of === "maybe" ? "The connection was lost on the way. Nobody knows whether your answer arrived, but the question is closed now."
@@ -470,13 +476,13 @@ function Over({ now: d, at, close }: { now: Draft; at: "terminal" | "elsewhere" 
     : "This question has closed: it was answered somewhere else, or taken back. Nothing was sent from here.";
   return (
     <div role="status">
-      {there && (
+      {there ? (
         <div class="q-over">
           <p>{says}</p>
-          {d.text.trim() !== "" && <p class="q-kept">You had written: “{d.text.trim()}”</p>}
-          <button type="button" class="plain" onClick={close}>Close</button>
+          {words}
+          <button type="button" class="plain" onClick={close}>{words ? "Discard draft" : "Close"}</button>
         </div>
-      )}
+      ) : words}
     </div>
   );
 }

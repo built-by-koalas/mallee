@@ -59,7 +59,7 @@
 .q-sent b { color: var(--t1); font-weight: 400; }
 .q-over { margin-top: 20px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--code); color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
 .q-over .plain { margin: 8px 0 0; }
-.q-kept { margin-top: 4px; color: var(--t1); white-space: pre-wrap; }
+.q-kept { margin: 4px 0 8px; color: var(--t1); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 @media (max-width: 720px) {
   .q-option { flex-wrap: wrap; row-gap: 0; min-height: 44px; padding: 8px 12px; }
