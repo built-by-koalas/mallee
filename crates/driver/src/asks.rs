@@ -1547,6 +1547,19 @@ mod tests {
         }
     }
 
+    /// As seen at a fresh folder with grok 2.0.25: each key at the right, and no line of hints under them. It is no
+    /// step's approval, so no rule answers it: a yes is the person's pick, which presses y.
+    #[test]
+    fn groks_trust_of_a_folder_is_known_without_its_hint() {
+        let screen = "   Do you trust the contents of this directory?\n        /private/tmp/shop\n   Grok Build may run or modify contents in this directory,\n       posing security risks.\n      Yes, proceed                 y\n      No, quit                     n\n\n                         Grok Build  2.0.25 [unified]\n";
+        let a = by("grok", screen).expect("the question");
+        assert_eq!((a.text.as_str(), &a.keys), ("Do you trust the contents of this directory?", &vec!["y".to_string(), "n".into()]));
+        assert!(!approval("grok", &a));
+        let pressed = std::cell::RefCell::new(Vec::new());
+        answer("grok", 1, || screen.into(), |k: &[&str]| { pressed.borrow_mut().push(k.join(" ")); Ok(()) }).unwrap();
+        assert_eq!(*pressed.borrow(), ["y"]);
+    }
+
     /// grok's docs: a plan with comments on it offers "approve w/ comments", and an empty plan the same keys.
     #[test]
     fn groks_plan_review_with_comments_is_asked() {
