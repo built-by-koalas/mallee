@@ -28,7 +28,17 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/app.js")),
     // (loaded by app.js when the right side is first opened)
     ("/resizable.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/resizable.js")),
+    // (what tooltips are made of, loaded with the first button that has one)
+    ("/tooltip.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/tooltip.js")),
+    ("/define-element.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/define-element.js")),
     ("/app.css", "text/css; charset=utf-8", include_bytes!("../web/dist/app.css")),
+    // (IBM Plex, web/THIRD_PARTY_LICENSES.txt: the page asks no other server for letters)
+    ("/sans-400.woff2", "font/woff2", include_bytes!("../web/dist/sans-400.woff2")),
+    ("/sans-600.woff2", "font/woff2", include_bytes!("../web/dist/sans-600.woff2")),
+    ("/sans-ext-400.woff2", "font/woff2", include_bytes!("../web/dist/sans-ext-400.woff2")),
+    ("/sans-ext-600.woff2", "font/woff2", include_bytes!("../web/dist/sans-ext-600.woff2")),
+    ("/mono-400.woff2", "font/woff2", include_bytes!("../web/dist/mono-400.woff2")),
+    ("/mono-ext-400.woff2", "font/woff2", include_bytes!("../web/dist/mono-ext-400.woff2")),
     ("/agy.png", "image/png", include_bytes!("../web/dist/agy.png")),
     ("/claude.png", "image/png", include_bytes!("../web/dist/claude.png")),
     ("/codex.png", "image/png", include_bytes!("../web/dist/codex.png")),
@@ -39,7 +49,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/opencode.png", "image/png", include_bytes!("../web/dist/opencode.png")),
     ("/pi.png", "image/png", include_bytes!("../web/dist/pi.png")),
 ];
-const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
+const HEADERS: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; \
 base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\n\
 X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
