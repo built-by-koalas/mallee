@@ -296,7 +296,8 @@ pub(crate) fn queued_input(pane: &str) -> Result<std::fs::File, String> {
 /// Every pane with this label, hidden ones too (a helper in the middle of its switch), and what it says.
 pub(crate) fn by_label(k: &str) -> Result<Vec<(String, String)>, String> {
     let (mux, k) = (under(), key(k));
-    let all = mux.try_panes((mux != Mux::Tmux).then_some(("mallee", "1")), &[k.as_str()])?;
+    let mut all = mux.try_panes((mux != Mux::Tmux).then_some(("mallee", "1")), &[k.as_str()])?;
+    all.extend(wired_panes(&[k.as_str()]));
     Ok(all.into_iter().filter_map(|p| p.labels.get(&k).filter(|v| !v.is_empty()).map(|v| (p.id.clone(), v.clone()))).collect())
 }
 

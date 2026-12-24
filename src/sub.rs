@@ -614,6 +614,13 @@ fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
 }
 
+/// Says on the new pane that it took the old one's place with this conversation: a screen showing the old one moves
+/// over to it (switching::follows).
+fn takes_over(old: &str, new: &str, id: &str) {
+    mux::tag(new, "conv", id);
+    mux::tag(new, "replaced", &format!("{old} {} {id}", mux::pid(old).unwrap_or_default()));
+}
+
 /// What goes along as a thread moves between its protocol and a terminal of its own.
 const MOVES: [&str; 14] = ["task", "since", "model", "effort", "mode", "worktree", "base", "ssh", "machine", "branch", "forked", "sent", "boards", "replied"];
 
@@ -640,7 +647,7 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let pane = mux::open_with_parent(root, &cwd, &p.agent, &argv, Some((&p.parent, &p.name)), "", who)
         .map_err(|e| format!("{e}. {} has ended here; its conversation is kept.", called(p)))?;
     for (k, v) in &labels { mux::tag(&pane, k, v); }
-    mux::tag(&pane, "conv", &id);
+    takes_over(&p.id, &pane, &id);
     mux::close(&p.id);
     Ok(pane)
 }
@@ -657,11 +664,13 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let of = |k: &str| labels.iter().find(|l| l.0 == k).map_or_else(String::new, |l| l.1.clone());
     let argv = crate::agents::argv(&p.agent, &of("model"), &of("effort"), &[]);
     let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, resume: Some(id.clone()), ..Default::default() };
+    let old_pid = mux::pid(&p.id).unwrap_or_default();
     mux::close(&p.id);
     let pane = mux::open_wired(root, &p.parent, &p.name, start, who)
         .map_err(|e| format!("{e}. {}'s terminal is closed; its conversation {id} is kept.", called(p)))?;
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     mux::tag(&pane, "conv", &id);
+    mux::tag(&pane, "replaced", &format!("{} {old_pid} {id}", p.id));
     Ok(pane)
 }
 
