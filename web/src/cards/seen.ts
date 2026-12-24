@@ -1,5 +1,6 @@
 // Whether a press on what is asked counts: only where all of it was in view, and it stood still for a moment.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { gliding } from "../motion.ts";
 import { Steady } from "../question.ts";
 import { Sight } from "./answer.ts";
 
@@ -42,6 +43,16 @@ export function useSeen(shown: string, up: boolean, there: boolean) {
     if (sight.current.sees(Math.max(v.top, 0) - r.top, Math.min(v.bottom, innerHeight) - r.top, r.height)) {
       steady.seen(time);
       setSeen(true);
+    }
+    // A glide of the conversation moves it and tells nobody. Meanwhile nothing stands, and the wait begins where it ends.
+    const column = body.current?.closest(".column");
+    const glide = column ? gliding(column) : undefined;
+    if (glide) {
+      steady.moved(time);
+      setStill(false);
+      // (also where it is cut short for another one: that one is then looked at)
+      const ended = (): void => { steady.moved(performance.now()); looks.current(); };
+      void glide.finished.then(ended, ended);
     }
   };
   const looks = useRef(look);
