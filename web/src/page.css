@@ -263,6 +263,8 @@ th { font-weight: 600; }
   :root[data-canvas] .first .box .line-sign { display: none; }
   .picks .branch { min-height: 44px; }
   .picks .branch input { flex: 1; font-size: var(--read); }
+  /* (beside the photo sign and Start its words would be cut) */
+  .first .under:has(.attach):has(.branch) .picks { flex: 1 0 100%; }
 }
 
 /* As narrow as a phone: the list or a thread, not both. */
@@ -362,7 +364,8 @@ th { font-weight: 600; }
 .queue .added { margin: 0; }
 .person .added { margin-bottom: 4px; }
 .added .count { flex: none; color: var(--t3); font-size: var(--small); }
-.attach { cursor: pointer; color: var(--t3); font-size: var(--read); }
+.attach { cursor: pointer; color: var(--t3); }
+@media (min-width: 721px) { .attach { display: none; } }
 .attach:focus-within { outline: 2px solid var(--tint); }
 /* (a narrow head: the thread's title keeps its room) */
 @media (max-width: 720px) { .top .title { min-width: 50vw; } .top .waits { margin-left: 0; } }

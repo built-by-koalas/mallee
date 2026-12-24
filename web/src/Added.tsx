@@ -121,12 +121,12 @@ export function useDrop(take: (files: File[]) => void): void {
   }, []);
 }
 
-/** The button that opens the computer's own chooser. */
+/** A phone's own chooser: elsewhere pictures are pasted or dropped, and page.css shows no sign. */
 export function Attach({ off, onAdd }: { off: boolean; onAdd: (files: File[]) => void }) {
   return (
-    <label class="tic attach" title="Add a picture or a file, at most 20 MB">
-      <span aria-hidden="true">+</span>
-      <input type="file" multiple class="hidden" disabled={off} aria-label="Add a picture or a file, at most 20 MB" onChange={(e) => { onAdd([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
+    <label class="tic attach" title="Add a photo">
+      <Icon of="photo" />
+      <input type="file" accept="image/*" multiple class="hidden" disabled={off} aria-label="Add a photo" onChange={(e) => { onAdd([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />
     </label>
   );
 }
