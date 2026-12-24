@@ -2136,8 +2136,8 @@ mod tests {
     fn a_test_is_never_left_with_a_persons_tmux() {
         if std::env::var_os("MALLEE_TEST_PERSONS_TMUX").is_some() {
             for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX_TMUX_SOCKET"] { assert!(std::env::var_os(var).is_none(), "{var} is left"); }
-            let folder = std::env::var("TMUX_TMPDIR").unwrap();
-            assert!(mallee_mux::tmux::private(&std::path::Path::new(&folder).join("tmux-1/default")), "{folder}");
+            // (nowhere a server can be: whoever names no socket of its own fails, and shares none with another test)
+            assert_eq!(std::env::var("TMUX_TMPDIR").unwrap(), "/dev/null");
             return;
         }
         let mut run = std::process::Command::new(std::env::current_exe().unwrap());
