@@ -314,10 +314,10 @@ const rules = {
     const line = await failed.boundingBox();
     assert.ok(line.y > 0 && line.y + line.height <= 700, `told out of sight, at ${line.y}`);
     assert.ok(Math.abs((await at()) - before) <= 1, `failed again: from ${before} to ${await at()}`);
-    assert.equal(await p.locator(".ch-card").count(), 6);
+    assert.equal(await p.locator(".ch-card").count(), 5);
     await again.focus();
     await p.keyboard.press("Enter");
-    await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
+    await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 7);
     assert.equal(await has(), "Changed lines", "the keyboard, as the line at the edge went");
     assert.ok(Math.abs((await at()) - before) <= 1, `and as it was read: from ${before} to ${await at()}`);
     assert.equal(await p.getByText("Could not refresh changes.").count(), 0);
@@ -334,8 +334,8 @@ const rules = {
       for (let i = 0; i < 60 && (await at()) > 45; i++) { await p.mouse.wheel(0, 100); await p.waitForTimeout(20); }
       await p.waitForTimeout(200);
       const before = await at();
-      assert.ok(before <= 45 && (await p.locator(".ch-card").count()) === 6, `${width}: ${before}`);
-      await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 8);
+      assert.ok(before <= 45 && (await p.locator(".ch-card").count()) === 5, `${width}: ${before}`);
+      await p.waitForFunction(() => document.querySelectorAll(".ch-card").length === 7);
       await p.waitForTimeout(200);
       assert.ok(Math.abs((await at()) - before) <= 1, `${width}: from ${before} to ${await at()}`);
       assert.deepEqual(await p.evaluate(() => [scrollY, document.scrollingElement.scrollHeight - innerHeight]), [0, 0], `${width}`);
@@ -419,6 +419,31 @@ const rules = {
       }
       await p.close();
     }
+  },
+  async "one card a file; looked at, it folds, stays so, and its head stays while its lines pass"() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 500 } });
+    await p.goto(`${AT}/t/till/changes?sample=shop`);
+    await p.locator(".ch-card").first().waitFor();
+    assert.deepEqual(await p.locator(".ch-card").evaluateAll((all) => all.map((c) => c.getAttribute("aria-label"))), ["src/till.ts", "src/till.test.ts", "docs/receipt.png"]);
+    const card = p.locator('.ch-card[aria-label="src/till.ts"]');
+    assert.equal(await card.locator(".ch-card-stop").count(), 2);
+    const top = () => card.locator(".ch-card-head").evaluate((e) => e.getBoundingClientRect().top);
+    const before = await top();
+    await p.mouse.move(400, 300);
+    await p.mouse.wheel(0, before + 40);
+    await p.waitForTimeout(300);
+    const held = await top();
+    await p.mouse.wheel(0, 40);
+    await p.waitForTimeout(300);
+    assert.ok(Math.abs((await top()) - held) <= 1, `the head left: from ${held} to ${await top()}`);
+    await card.getByRole("button", { name: "Looked at" }).click();
+    assert.equal(await card.locator(".mc-row").count(), 0);
+    await p.reload();
+    await card.getByRole("button", { name: "Looked at", pressed: true }).waitFor();
+    assert.equal(await card.locator(".mc-row").count(), 0);
+    await card.getByRole("button", { name: "Open" }).click();
+    assert.ok((await card.locator(".mc-row").count()) > 0);
+    await p.close();
   },
   async "nothing that can be pressed moves as the changes come"() {
     for (const width of [1199, 420]) for (const at of ["till", "shed"]) {

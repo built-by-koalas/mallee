@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Changes } from "../wire.ts";
 import {
+  between,
+  byFile,
+  hashOf,
   diffRowNumber,
   diffRowSign,
   fileEntries,
@@ -171,4 +174,22 @@ test("files as a tree, a lone folder named with its folder, nothing under a clos
   assert.deepEqual(said([]), ["0 0", "0 src/", "1 1", "1 a/b/", "2 2", "2 3", "0 docs/", "1 4"]);
   assert.deepEqual(said(["src"]), ["0 0", "0 src closed", "0 docs/", "1 4"]);
   assert.equal(treeRows(files, new Set(["src/a/b"])).length, 6);
+});
+
+test("a file's parts are one card's, in the order they came", () => {
+  const e = (id: string, path: string) => ({ id, path, base: path, dir: "", added: 1, removed: 0, title: "", why: "", rows: [], cut: false });
+  assert.deepEqual(byFile([e("1", "a"), e("2", "b"), e("3", "a")]).map((parts) => parts.map((p) => p.id)), [["1", "3"], ["2"]]);
+});
+
+test("the lines between two parts are counted, unless a part says them", () => {
+  const line = (n: number) => ({ kind: "same" as const, old: n, new: n, text: "" });
+  assert.equal(between([line(14)], [line(41)]), 26);
+  assert.equal(between([line(14)], [line(15)]), undefined);
+  assert.equal(between([line(14), { kind: "skip", text: "25 lines without a change" }], [line(41)]), undefined);
+});
+
+test("a changed line makes another hash", () => {
+  const part = (text: string) => [{ added: 1, removed: 0, rows: [{ kind: "add" as const, new: 1, text }] }];
+  assert.equal(hashOf(part("a")), hashOf(part("a")));
+  assert.notEqual(hashOf(part("a")), hashOf(part("b")));
 });

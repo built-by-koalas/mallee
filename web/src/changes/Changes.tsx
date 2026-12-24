@@ -2,6 +2,9 @@ import type { JSX } from "preact";
 import { memo } from "preact/compat";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Go } from "../Go.tsx";
+import { Icon } from "../Marks.tsx";
+import { local } from "../store.ts";
+import { Tip } from "../ui/Tip.tsx";
 import type { Link } from "../link.ts";
 import { DiffGap, DiffLine, extOf, FileIcon, useScrollable } from "../pieces/Cards.tsx";
 import { Empty, Rows } from "../pieces/Empty.tsx";
@@ -11,8 +14,11 @@ import {
   diffRowNumber,
   diffRowSign,
   fileEntries,
+  between,
+  byFile,
   byFolder,
   fileList,
+  hashOf,
   nextAt,
   stepOf,
   TREE_FROM,
@@ -71,56 +77,106 @@ function Counts(props: { added: number; removed: number; told?: string }): JSX.E
   );
 }
 
-const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Element {
-  const { entry } = props;
+/** "since": it was looked at, and has changed after that. */
+type Looked = "yes" | "no" | "since";
+
+const lookedKey = (thread: ThreadId): string => `mallee.looked.${thread}`;
+
+/** What this browser keeps of the files looked at: each one's path, and what it was then. */
+function readLooked(thread: ThreadId): ReadonlyMap<string, string> {
+  try {
+    const kept: unknown = JSON.parse(local.get(lookedKey(thread)) ?? "{}");
+    if (typeof kept !== "object" || kept === null) return new Map();
+    return new Map(Object.entries(kept).filter((e): e is [string, string] => typeof e[1] === "string"));
+  } catch {
+    return new Map();
+  }
+}
+
+const FileCard = memo(function FileCard(props: {
+  /** the file's parts, one or more */
+  parts: readonly FileEntry[];
+  looked: Looked;
+  folded: boolean;
+  onFold: (path: string, folded: boolean) => void;
+  onLook: (path: string, hash: string | undefined) => void;
+}): JSX.Element {
+  const { parts, looked, folded } = props;
+  const entry = parts[0]!;
   const { ref: scrollRef, scrollable } = useScrollable();
+  const card = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState(false);
   const lang = extOf(entry.path);
-  const hasNote = showNote(entry);
+  const added = parts.reduce((n, p) => n + p.added, 0);
+  const removed = parts.reduce((n, p) => n + p.removed, 0);
+  const open = parts.reduce((n, p) => n + (p.open ?? 0), 0);
+  const lines = parts.some((p) => p.rows.length > 0);
+  // (folded from far down it, its head stays in sight)
+  const stay = (): void => void requestAnimationFrame(() => card.current?.scrollIntoView({ block: "nearest" }));
 
   return (
-    <div class="ch-card" id={entry.id} role="group" aria-label={entry.path} data-open={entry.open}>
+    <div class="ch-card" ref={card} id={entry.id} role="group" aria-label={entry.path} data-open={open || undefined}>
       <header class="ch-card-head">
+        <Tip words={folded ? "Open" : "Fold"}>
+          <button type="button" class="sign ch-sign" aria-expanded={!folded} onClick={() => { props.onFold(entry.path, !folded); stay(); }}>
+            <Icon of="right" />
+          </button>
+        </Tip>
         <FileIcon />
-        <h2 class="ch-card-title" tabIndex={-1}>{entry.path}</h2>
-        {entry.open !== undefined && <span class="ch-open">{entry.open} finding{entry.open === 1 ? "" : "s"}</span>}
-        <Counts added={entry.added} removed={entry.removed} told={toldOf([entry])} />
+        <h2 class="ch-card-title" tabIndex={-1}>
+          {entry.dir !== "" && <span class="ch-path-dir">{entry.dir}/</span>}
+          <span class="ch-path-base">{entry.base}</span>
+        </h2>
+        {open > 0 && <span class="ch-open">{open} finding{open === 1 ? "" : "s"}</span>}
+        <Counts added={added} removed={removed} told={toldOf(parts)} />
+        <Tip words="Looked at">
+          <button type="button" class="sign ch-sign" aria-pressed={looked === "yes"} onClick={() => { props.onLook(entry.path, looked === "yes" ? undefined : hashOf(parts)); stay(); }}>
+            <Icon of="tick" />
+          </button>
+        </Tip>
+        <Tip words={copied ? "Copied" : "Copy path"}>
+          <button type="button" class="sign ch-sign" onClick={() => void navigator.clipboard.writeText(entry.path).then(() => setCopied(true), () => {})} onBlur={() => setCopied(false)}>
+            <Icon of="copy" />
+          </button>
+        </Tip>
       </header>
-      {hasNote && (
-        <p class="ch-card-why">
-          <span class="ch-card-stop">{entry.title}</span>
-          {entry.why !== "" && ` \u2014 ${entry.why}`}
-        </p>
-      )}
-      {entry.rows.length === 0 ? (
-        <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : entry.cut ? "Its lines aren’t shown here." : "No lines of it changed."}</p>
-      ) : (
-        <div
-          class="ch-scroll"
-          ref={scrollRef}
-          tabIndex={scrollable ? 0 : undefined}
-          role={scrollable ? "group" : undefined}
-          aria-label={scrollable ? `Lines in ${entry.path}` : undefined}
-        >
-          <div class="ch-rows">
-            {entry.rows.map((row, i) => {
-              if (row.kind === "skip") {
-                return <DiffGap key={i} text={row.text} />;
-              }
-              const n = diffRowNumber(row);
-              return (
-                <DiffLine
-                  key={i}
-                  sign={diffRowSign(row)}
-                  text={row.text}
-                  lang={lang}
-                  {...(n !== undefined && { n })}
-                />
-              );
-            })}
+      {looked === "since" && <p class="ch-card-why">Changed since you looked at it.</p>}
+      {!folded && (
+        <>
+          {!lines && <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : parts.some((p) => p.cut) ? "Its lines aren’t shown here." : "No lines of it changed."}</p>}
+          <div
+            class="ch-scroll"
+            hidden={!lines}
+            ref={scrollRef}
+            tabIndex={scrollable ? 0 : undefined}
+            role={scrollable ? "group" : undefined}
+            aria-label={scrollable ? `Lines in ${entry.path}` : undefined}
+          >
+            <div class="ch-rows">
+              {parts.map((part, at) => {
+                const gap = at > 0 ? between(parts[at - 1]!.rows, part.rows) : undefined;
+                return (
+                  <div key={part.id} class="ch-part">
+                    {gap !== undefined && <DiffGap text={`${gap} line${gap === 1 ? "" : "s"} without a change`} />}
+                    {showNote(part) && (
+                      <p class="ch-card-why">
+                        <span class="ch-card-stop">{part.title}</span>
+                        {part.why !== "" && ` \u2014 ${part.why}`}
+                      </p>
+                    )}
+                    {part.rows.map((row, i) => {
+                      if (row.kind === "skip") return <DiffGap key={i} text={row.text} />;
+                      const n = diffRowNumber(row);
+                      return <DiffLine key={i} sign={diffRowSign(row)} text={row.text} lang={lang} {...(n !== undefined && { n })} />;
+                    })}
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
+          {lines && parts.some((p) => p.cut) && <p class="ch-card-cut">Not all of its lines are shown.</p>}
+        </>
       )}
-      {entry.cut && entry.rows.length > 0 && <p class="ch-card-cut">Not all of its lines are shown.</p>}
     </div>
   );
 });
@@ -244,6 +300,26 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
 
   const entries = current.entries ?? NONE;
   const files = useMemo(() => fileList(entries), [entries]);
+  const cards = useMemo(() => byFile(entries), [entries]);
+
+  const [looks, setLooks] = useState(() => ({ thread, of: readLooked(thread) }));
+  /** folded or opened by hand; else a file that was looked at is folded */
+  const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(new Map());
+  if (looks.thread !== thread) {
+    setLooks({ thread, of: readLooked(thread) });
+    setFolds(new Map());
+  }
+  const onFold = useCallback((path: string, folded: boolean) => setFolds((was) => new Map(was).set(path, folded)), []);
+  const onLook = useCallback((path: string, hash: string | undefined) => {
+    setFolds((was) => { const now = new Map(was); now.delete(path); return now; });
+    setLooks((was) => {
+      const of = new Map(was.of);
+      if (hash === undefined) of.delete(path);
+      else of.set(path, hash);
+      local.set(lookedKey(was.thread), JSON.stringify(Object.fromEntries(of)));
+      return { thread: was.thread, of };
+    });
+  }, []);
   if (current.changes !== undefined && opened.current?.thread !== thread) opened.current = { thread, paths: new Set(files.map((f) => f.path)) };
   const first = opened.current?.thread === thread ? opened.current.paths : undefined;
   const tree = first !== undefined && first.size >= TREE_FROM;
@@ -281,12 +357,12 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
   };
 
   const fileRow = (file: FileListItem, depth?: number): JSX.Element => (
-    <li key={file.path} style={depth === undefined ? undefined : { paddingLeft: `${depth * 14}px` }}>
+    <li key={file.path} style={depth === undefined ? undefined : { paddingLeft: `${depth * 16}px` }}>
       <button
         type="button"
         class="ch-file-btn"
         onClick={() => {
-          const idx = entries.findIndex((e) => e.id === file.id);
+          const idx = cards.findIndex((parts) => parts[0]!.id === file.id);
           if (idx >= limit) setLimit(idx + 1);
           requestAnimationFrame(() => jumpTo(file.id));
         }}
@@ -357,8 +433,8 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
     );
   }
 
-  const visible = entries.slice(0, limit);
-  const remaining = entries.length - visible.length;
+  const visible = cards.slice(0, limit);
+  const remaining = cards.length - visible.length;
   const fileCount = changes.files > 0 ? changes.files : files.filter((f) => entries.some((e) => e.path === f.path && !e.gone)).length;
 
   return (
@@ -372,7 +448,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
           <ul class="ch-files-list">
             {tree && treeRows(files.filter((f) => first.has(f.path)), closed).map((row) => ("file" in row ? fileRow(row.file, row.depth) : (
               <li key={`${row.path}/`}>
-                <button type="button" class="ch-file-btn ch-dir" aria-expanded={row.open} style={{ paddingLeft: `${14 + row.depth * 14}px` }}
+                <button type="button" class="ch-file-btn ch-dir" aria-expanded={row.open} style={{ marginLeft: `${row.depth * 16}px` }}
                   onClick={() => setClosed((was) => { const now = new Set(was); if (!now.delete(row.path)) now.add(row.path); return now; })}>
                   <span aria-hidden="true">{row.open ? "▾" : "▸"}</span> {row.folder}/
                 </button>
@@ -386,9 +462,12 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, fil
         </nav>
         <div class="scroll" ref={scrollRef} tabIndex={0} role="region" aria-label="Changed lines">
           <div class="ch-wide">
-            {visible.map((entry) => (
-              <FileCard key={entry.id} entry={entry} />
-            ))}
+            {visible.map((parts) => {
+              const { path } = parts[0]!;
+              const was = looks.of.get(path);
+              const looked: Looked = was === undefined ? "no" : was === hashOf(parts) ? "yes" : "since";
+              return <FileCard key={path} parts={parts} looked={looked} folded={folds.get(path) ?? looked === "yes"} onFold={onFold} onLook={onLook} />;
+            })}
             {remaining > 0 && (
               <p class="ch-more">
                 <button

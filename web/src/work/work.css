@@ -10,6 +10,11 @@
 .wk-none { color: var(--t3); }
 /* The diffs have the pane's whole width. */
 .wk .ch-wide { max-width: none; padding: 4px 0 24px; }
+/* One column: the list's head, its rows, the cards and the lines at the foot begin and end where the pane's signs do. */
+.wk .ch-files { padding-block: 4px 8px; }
+.wk .ch-files-head, .wk .ch-findings, .wk .ch-band, .wk .ch-note, .wk .ch-folder { padding-inline: 0; }
+.wk .ch-file-btn { width: calc(100% + 16px); margin-inline: -8px; padding-inline: 8px; }
+.wk .ch-dir { width: auto; }
 @media (min-width: 1500px) { .wk-files { display: none; } }
 /* Where the work has the whole window there is no talk beside it, and no edge to move. */
 .beside-talk:empty, .beside-talk:empty + .beside-edge { display: none; }

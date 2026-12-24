@@ -94,6 +94,38 @@ export function toldOf(parts: readonly Pick<FileEntry, "added" | "removed" | "ro
   return parts.every((e) => e.rows.length > 0 && e.rows.every((r) => r.kind === "same" || r.old !== undefined)) ? "unchanged" : "changed";
 }
 
+/** A file's parts, together and in the order they came: one card a file. */
+export function byFile(entries: readonly FileEntry[]): FileEntry[][] {
+  const files = new Map<string, FileEntry[]>();
+  for (const entry of entries) {
+    const parts = files.get(entry.path);
+    if (parts) parts.push(entry);
+    else files.set(entry.path, [entry]);
+  }
+  return [...files.values()];
+}
+
+/** How many lines stand between two parts of a file; nothing, where one of them already says so or they can't be counted. */
+export function between(before: readonly DiffRow[], after: readonly DiffRow[]): number | undefined {
+  if (before.at(-1)?.kind === "skip" || after[0]?.kind === "skip") return undefined;
+  const last = before.findLast((r) => r.kind !== "skip" && r.new !== undefined);
+  const next = after.find((r) => r.kind !== "skip" && r.new !== undefined);
+  if (last === undefined || next === undefined || last.kind === "skip" || next.kind === "skip") return undefined;
+  const lines = next.new! - last.new! - 1;
+  return lines > 0 ? lines : undefined;
+}
+
+/** What was looked at, to know a later change by.
+ *  ponytail: only the lines the page is given; where a file is cut, a change further down is not seen. */
+export function hashOf(parts: readonly Pick<FileEntry, "added" | "removed" | "rows">[]): string {
+  let hash = 2166136261;
+  for (const part of parts) {
+    const read = `${part.added} ${part.removed}\n${part.rows.map((r) => `${r.kind} ${r.text}`).join("\n")}`;
+    for (let i = 0; i < read.length; i++) hash = Math.imul(hash ^ read.charCodeAt(i), 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
 /** Groups multiple stops on the same file into one sidebar entry pointing to the first stop. */
 export function fileList(entries: readonly FileEntry[]): FileListItem[] {
   const byPath = new Map<string, FileListItem>();
