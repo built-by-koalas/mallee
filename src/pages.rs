@@ -17,9 +17,9 @@ pub mod factory;
 mod inbox;
 mod machines;
 mod notes;
-mod people;
 mod settings;
 mod sign_in;
+mod team;
 mod usage;
 mod welcome;
 mod worktrees;
@@ -41,8 +41,8 @@ pub enum Kind {
     /// first start
     Welcome,
     SignIn,
-    /// orgs, their groups and people
-    People,
+    /// the team's threads on its relay
+    Team,
     /// all worktrees of a project across machines
     Worktrees(String),
     /// plan limits and token counts at API rates
@@ -63,7 +63,7 @@ impl Kind {
             Kind::Settings => ("", "Settings"),
             Kind::Welcome => ("⚇", "Welcome"),
             Kind::SignIn => ("⚇", "Mallee Relay · Sign in"),
-            Kind::People => ("◇", "Members & groups"),
+            Kind::Team => ("◇", "Team"),
             Kind::Worktrees(_) => ("⑂", "Worktrees"),
             Kind::Usage => ("", "Usage"),
         }
@@ -133,7 +133,7 @@ impl App {
             Kind::Settings => settings::open(self),
             Kind::Welcome => welcome::open(self),
             Kind::SignIn => sign_in::open(self),
-            Kind::People => people::open(self),
+            Kind::Team => team::open(self),
             Kind::Worktrees(project) => worktrees::open(self, project),
             Kind::Usage => usage::open(self),
         };
@@ -237,7 +237,7 @@ impl App {
 
     fn page_thread(&mut self, pane: &str, conversation: &str, folder: &str) {
         if pane.is_empty() && conversation.is_empty() {
-            return self.session.note = "This agent left no conversation to open".into();
+            return self.session.note = "This agent left no thread to open".into();
         }
         if !self.leave_page() { return; }
         if let Some(i) = self.session.tabs.iter().position(|t| !pane.is_empty() && t.pane == pane) { return self.to_tab(i); }

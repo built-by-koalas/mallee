@@ -11,10 +11,12 @@ import random
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
 import time
+import zlib
 from typing import Callable, Literal, Optional
 
 import playwright
@@ -1456,7 +1458,7 @@ def welcome_where_it_is_not_known(browser: Browser, m: Mallee) -> None:
         expect(page).to_contain_text("If it asks you to sign in, do that in its own terminal:")
         expect(page.get_by_role("code")).to_have_text("codex")
         expect(page).not_to_contain_text("ready")
-        expect(page).not_to_contain_text("not signed in")
+        expect(page).not_to_contain_text("needs a sign-in")
         expect(w.button("Choose a folder\u2026")).to_be_enabled()
         w.picture("first-codex")
 
@@ -1466,11 +1468,11 @@ def says_nothing_where_a_key_may_do(browser: Browser) -> None:
     with mallee({"ANTHROPIC_API_KEY": "made-up"}) as m:
         only(m, "claude")
         with window(browser, m, "/new/garden") as w:
-            expect(w.page.get_by_role("combobox", name="Agent").locator("option")).to_have_text(["claude"])
+            expect(w.page.get_by_role("combobox", name="Agent").locator("option:not([disabled])")).to_have_text(["claude"])   # (those not here are named, and can't be picked)
             w.page.goto(f"http://{m.host}/start")
             page = w.page.get_by_role("main")
             expect(page.get_by_role("heading", name="claude is on this computer")).to_be_visible()
-            expect(page).not_to_contain_text("not signed in")
+            expect(page).not_to_contain_text("needs a sign-in")
             expect(page.get_by_role("heading", name="Sign in to claude")).to_have_count(0)
             assert "made-up" not in w.page.content()
             w.picture("first-key")
@@ -1514,7 +1516,7 @@ def begins_with_no_agent(browser: Browser, m: Mallee) -> None:
         chooser.get_by_role("button", name="shop", exact=True).click()
         chooser.get_by_role("button", name=re.compile("^Use ")).click()
         expect(w.page.get_by_role("heading", name="What should we do in shop?")).to_be_visible()
-        expect(w.page.get_by_role("combobox", name="Agent").locator("option")).to_have_text(["claude"])
+        expect(w.page.get_by_role("combobox", name="Agent").locator("option:not([disabled])")).to_have_text(["claude"])   # (those not here are named, and can't be picked)
         w.page.get_by_role("textbox", name="What should be done").fill("Paint the gate")
         w.button("Start").click()
         expect(w.conversation).to_contain_text("Reply to Paint the gate")
@@ -1530,13 +1532,13 @@ def one_agent_is_not_signed_in(browser: Browser, m: Mallee) -> None:
     assert not (m.home / ".claude/.credentials.json").exists()
     with window(browser, m, "/new/garden") as w:
         agent = w.page.get_by_role("combobox", name="Agent")
-        expect(agent.locator("option", has_text="claude")).to_have_text("claude (not signed in)")
+        expect(agent.locator("option", has_text="claude")).to_have_text("claude (needs a sign-in)")
         expect(agent.locator("option", has_text="codex")).to_have_text("codex")
         expect(agent.locator("option:checked")).to_have_text("pi")
         w.picture("first-one")
         agent.select_option("claude")
         w.wait(4)   # (the agents are looked at every 3 s: that must not take the choice away)
-        expect(agent.locator("option:checked")).to_have_text("claude (not signed in)")
+        expect(agent.locator("option:checked")).to_have_text("claude (needs a sign-in)")
 
 
 def sign_in(m: Mallee) -> None:
@@ -1586,7 +1588,8 @@ def keeps_the_model_it_was_begun_on(browser: Browser, m: Mallee) -> None:
         return [json.loads(line) for line in (m.home / "started").read_text().splitlines()[before:]]
 
     with window(browser, m, "/new/garden") as w:
-        w.page.get_by_role("combobox", name="Model").select_option(value="sonnet")
+        w.page.get_by_role("button", name=re.compile("^Model:")).click()
+        w.page.get_by_role("dialog", name="Models").get_by_role("button", name=re.compile("^sonnet", re.I)).click()
         (m.home / "held").touch()
         w.page.get_by_role("textbox", name="What should be done").fill("Paint the gate")
         w.button("Start").click()
@@ -1783,6 +1786,60 @@ def says_that_it_was_stopped(browser: Browser, m: Mallee) -> None:
     until("its agent ended with it", lambda: "And the plums" in m.words(pane))
 
 
+def shows_pictures(browser: Browser, m: Mallee) -> None:
+    """A changed picture stands before and after, a new one alone, a renamed one is said to be; one marked looked at that changes
+    again says so, and shows what it is now."""
+    def git(*args: str) -> None: subprocess.run(["git", *args], cwd=m.repo, env=m.env, check=True, stdout=subprocess.DEVNULL)
+    def paint(name: str, shade: int) -> None:
+        def chunk(kind: bytes, data: bytes) -> bytes: return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        rows = b"".join(b"\0" + bytes([shade, 0, 0]) * 40 for _ in range(30))
+        (m.repo / name).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 40, 30, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    def edits() -> None:
+        """An edit of the agent's own, and the turn that says so: the page offers Changes, and reads them again."""
+        with (m.repo / "list.txt").open("a") as file: file.write("plums\n")
+        [told] = (m.home / ".claude/projects").glob(f"*/chat-{m.home.name}-{pane[1:]}.jsonl")
+        call = f"edit-{time.monotonic_ns()}"
+        turns: list[tuple[str, dict[str, object]]] = [("assistant", {"type": "tool_use", "id": call, "name": "Edit", "input": {"file_path": str(m.repo / "list.txt"), "old_string": "figs", "new_string": "figs\nplums"}}),
+            ("user", {"type": "tool_result", "tool_use_id": call, "content": "ok"})]
+        with told.open("a") as out:
+            for role, said in turns:
+                out.write(json.dumps({"type": role, "version": "2.1.355", "cwd": str(m.repo), "sessionId": told.stem, "message": {"role": role, "model": "opus", "content": [said]}}) + "\n")
+    (m.repo / "art").mkdir()
+    paint("art/shelf.png", 60)
+    paint("art/door.png", 90)
+    (m.repo / "list.txt").write_text("figs\n")
+    git("add", ".")
+    git("-c", "user.name=shop", "-c", "user.email=shop@example.com", "commit", "-qm", "art")
+    pane = m.agent("Paint the sign")
+    paint("art/shelf.png", 120)
+    paint("art/sign.png", 150)
+    git("mv", "art/door.png", "art/gate.png")
+    edits()
+    with window(browser, m) as w:
+        expect(w.page.get_by_role("navigation", name="Threads")).to_contain_text("Paint the sign")
+        w.page.reload()
+        w.open("Paint the sign")
+        w.page.get_by_role("link", name=re.compile("^Changes")).first.click()
+        def card(name: str) -> Locator: return w.page.get_by_role("group", name=f"art/{name}", exact=True)
+        def shade(side: str) -> int:
+            picture = card("shelf.png").get_by_role("img", name=f"{side}: art/shelf.png")
+            picture.scroll_into_view_if_needed()
+            return int(picture.evaluate("(c) => c.getContext('2d').getImageData(1, 1, 1, 1).data[0]"))
+        for name, said in (("shelf.png", "changed"), ("sign.png", "new"), ("gate.png", "renamed")):
+            expect(card(name).locator(".ch-card-head .ch-told")).to_have_text(said)
+        assert (shade("Before"), shade("After")) == (60, 120), (shade("Before"), shade("After"))
+        card("sign.png").get_by_role("img", name="New: art/sign.png").scroll_into_view_if_needed()
+        # (a renamed one's old side is asked by its old name)
+        card("gate.png").scroll_into_view_if_needed()
+        expect(card("gate.png").get_by_role("img")).to_have_count(2)
+        card("shelf.png").locator(".ch-look").click()
+        paint("art/shelf.png", 200)
+        edits()
+        expect(card("shelf.png")).to_contain_text("Changed since you looked at it.")
+        card("shelf.png").scroll_into_view_if_needed()
+        until("the old bytes still stand", lambda: shade("After") == 200)
+
+
 def reads_changes(browser: Browser, m: Mallee) -> None:
     """An agent edited one file, and 44 more changed by its command: all are listed, the first 40 drawn, the others on asking.
     (With no edit of its own the page offers no Changes.) It goes on changing files while one of them is read: what is new comes in, and the file that is read stays where it is. A read that fails says so, with the way to try
@@ -1819,8 +1876,14 @@ def reads_changes(browser: Browser, m: Mallee) -> None:
         types(m, pane, "work")
         w.page.get_by_role("link", name=re.compile("^Changes")).first.click()
         files, cards = w.page.get_by_role("navigation", name="Changed files"), w.page.locator(".ch-card[id]")
+        def listed() -> None:
+            """Where the pane is narrow, the files are behind "Files"."""
+            fold = w.page.get_by_role("button", name="Files", exact=True)
+            expect(fold.or_(files)).to_be_visible()
+            if not files.is_visible(): fold.click()
+        listed()
         expect(files).to_contain_text("45 files")
-        expect(files.get_by_role("listitem")).to_have_count(45)
+        expect(files.get_by_role("listitem").filter(has_not=w.page.locator("[aria-expanded]"))).to_have_count(45)   # (folders have rows of their own)
         expect(cards).to_have_count(40)
         w.button("Show 5 more files").click()
         expect(cards).to_have_count(45)
@@ -1832,6 +1895,7 @@ def reads_changes(browser: Browser, m: Mallee) -> None:
             box = read.bounding_box()
             assert box, "what is read is gone"
             return box["y"]
+        listed()   # (a file chosen may fold the list again)
         stood, far, seen = top(), 0.0, 0
         for n in range(5):
             changes(beds[40], f"Pick the figs {n}")
@@ -1858,6 +1922,7 @@ def reads_changes(browser: Browser, m: Mallee) -> None:
         w.wait(1)
         index.write_bytes(kept)
         w.button("Try again").click()
+        listed()
         expect(files).to_contain_text("46 files")
         expect(w.page.get_by_role("group", name=beds[3], exact=True)).to_contain_text("Pick the last figs 7")
         assert w.page.evaluate("window.none") == 0, "it said that there are no changes"
@@ -1896,7 +1961,7 @@ def started(m: Mallee) -> int:
 ALONE: tuple[Scene, ...] = (list_and_thread, by_keyboard, lost_and_back, long_thread, names, stands_still, cards, looks)
 CUTS = tuple(cuts(act) for act in ("send", "send as it is named", "send when done", "take back", "put back", "send again"))
 REAL = (opens_with_the_key, loaded_again_before_the_first_line, shows_a_thread, says_once, says_once_when_the_answer_is_lost, answers_a_permission, refuses_a_permission,
-        a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, says_only_no_to_what_is_cut,
+        a_late_answer_is_refused, answered_in_the_terminal, reads_all_before_a_yes, stays_where_it_is, reads_changes, shows_pictures, says_only_no_to_what_is_cut,
         ends_a_word_without_sending, composes_words, stops_by_its_button_alone, stops_once, waits_its_turn, waits_after_a_failed_turn, reloads_while_sending, *CUTS, typed_before_it_is_known, sent_while_unread,
         named_while_kept_is_on_its_way, typed_while_taking_back, typed_beside_a_second_take_back, closed_for_good, *WRITES, saves_as_it_closes, left_for_another_page, eight_tabs, typed_in_the_gap, keeps_its_box, starts_a_thread, keeps_the_model_it_was_begun_on, a_label_makes_no_new_question, begins_with_no_project, begins_with_no_agent, one_agent_is_not_signed_in, inbox_shows_what_waits, inbox_has_what_the_terminal_left_unread, inbox_has_what_was_done_meanwhile, inbox_has_what_was_done_beside_a_terminal,
         inbox_leaves_out_a_helper_that_is_done, welcome_where_it_is_not_known, says_that_it_is_gone, keeps_it_when_another_mallee_answers, keeps_what_is_typed, sleeps_and_wakes, costs_little_at_rest, says_that_it_was_stopped)

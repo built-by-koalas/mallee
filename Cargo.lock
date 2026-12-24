@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "mallee"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1248,6 +1248,7 @@ name = "mallee-mux"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

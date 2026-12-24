@@ -1,6 +1,6 @@
 # Other machines
 
-Mallee can reach another computer over SSH, such as a build server, to start worktrees there, see its agents from here, and move a conversation and its work back and forth.
+Mallee can reach another computer over SSH, such as a build server, to start worktrees there, see its agents from here, and move a thread and its work back and forth.
 
 ## What you need
 
@@ -34,7 +34,7 @@ The worktree is made in the checkout on `lab`, and nothing is checked out here. 
 
 ## Take your work there, and back
 
-From a local worktree on a named branch, with an empty prompt, press **Ctrl+K** and choose **Continue on lab**. Mallee copies the conversation, commits, uncommitted changes and untracked files (not ignored ones) to the same branch there, and opens the session. Check `git status --short` for secrets first, and don't keep working on both copies.
+From a local worktree on a named branch, with an empty prompt, press **Ctrl+K** and choose **Continue on lab**. Mallee copies the thread, commits, uncommitted changes and untracked files (not ignored ones) to the same branch there, and opens the session. Check `git status --short` for secrets first, and don't keep working on both copies.
 
 To bring the result back:
 
@@ -50,6 +50,6 @@ mallee context pull lab KEY --with-files
 
 ## Shared context
 
-`mallee context connect lab` lets this project see the other machine's conversations and memory. In **Ctrl+K**, type `@lab` and words to search them: **Open** joins the original over SSH, **Continue here** puts an excerpt in your draft. Nothing copies files except `pull --with-files`.
+`mallee context connect lab` lets this project see the other machine's threads and memory. In **Ctrl+K**, type `@lab` and words to search them: **Open** joins the original over SSH, **Continue here** puts an excerpt in your draft. Nothing copies files except `pull --with-files`.
 
 Mallee checks about every 30 seconds and keeps the last snapshot readable if the machine goes offline. The cache, under mallee's config folder, can hold sensitive text. `mallee context disconnect lab` clears it.

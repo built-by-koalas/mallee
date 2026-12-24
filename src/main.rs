@@ -54,11 +54,11 @@ use types::{ConversationHead, Turn};
 use readers::Conversation;
 use slash::Item;
 
-const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's conversations) · tab: the agents and their models\n\
-⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, conversations and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
+const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's threads) · tab: the agents and their models\n\
+⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, threads and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
 enter sends, and steers it while it works · alt enter waits for its turn to end · alt ↑ takes the queue back · ⇧↩ or ⌃J a new line\n\
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
-⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
+⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L threads · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
 esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
 ⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P agent and model · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
@@ -234,9 +234,18 @@ pub enum Row { Agent, Model, Effort, Does(&'static str) }
 
 /// The agent's terminal in a tmux pane beside mallee; its own screen where there is no tmux.
 const SPLIT_TERMINAL: &str = "Agent terminal in a split";
+/// The panel's row that sends the agent its own /clear or /new.
+const CLEAR: &str = "Clear this thread";
+
+/// What a command about a thread was called, so that typing the old word still finds it.
+fn old_words(name: &str) -> String {
+    if name.to_lowercase().contains("thread") { name.to_lowercase().replace("thread", "conversation") } else { String::new() }
+}
+
 /// ⌃K's commands: what each is called, and its keys as keys.toml writes them (or the command that does it).
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("Conversations here", "ctrl-z l"),
+    ("Threads here", "ctrl-z l"),
+    ("New thread", ""),
     ("koala · runs your agents everywhere", ""),
     ("Show the plan", ""),
     ("Read the thread", "ctrl-g"),
@@ -264,10 +273,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Recover private draft", "ctrl-z d"),
     ("Inbox · agents needing attention", "ctrl-l"),
     ("Usage", "ctrl-z %"),
+    ("Team threads · experimental", ""),
     ("Links and bookmarked files", "/links"),
     ("Terminal", "/terminal"),
     ("Split right: a pane beside", "/split"),
     ("Split down: a pane under", "/split down"),
+    // (the sidebar's own rows, so that typing what you see there finds it)
+    ("Notes", ""),
+    ("Designs", ""),
+    ("Machines", ""),
     ("Right sidebar · Files, Changes, Review, Notes", "ctrl-z i"),
     ("Agents, board, memory", "ctrl-s"),
     ("Stop the turn, the agent or the thread", "ctrl-x"),
@@ -283,7 +297,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("Show or fold tool calls", "ctrl-o"),
     ("Show or fold thinking", "ctrl-t"),
     ("Paste an image", "ctrl-v"),
-    ("Archived conversations", ""),
+    ("Archived threads", ""),
     ("Edit keys…", ""),
     ("Quit", "ctrl-d"),
 ];
@@ -624,7 +638,13 @@ fn found_models(q: &str, agents: &[(String, Vec<String>)], recent: &[(String, St
             }
         }
     }
-    found.sort_by_key(|f| f.0);
+    // (the name typed whole, then one that begins so, then one that has every word as typed, then scattered letters)
+    let typed = q.trim().to_lowercase();
+    found.sort_by_cached_key(|(score, a, m)| {
+        let (name, text) = (m.to_lowercase(), format!("{} {m}", agents[*a].0).to_lowercase());
+        let rank = if name == typed { 0 } else if name.starts_with(&typed) { 1 } else if typed.split_whitespace().all(|w| text.contains(w)) { 2 } else { 3 };
+        (rank, *score)
+    });
     found.into_iter().map(|(_, a, m)| (a, m)).collect()
 }
 
@@ -955,6 +975,7 @@ struct App {
     unnamed: Vec<(String, Result<String, String>)>,
     /// what is at its limit, by agent and model ("" the agent as a whole), and when that ends
     at_limit: HashMap<(String, String), (String, i64)>,
+    plan_left: HashMap<(String, String), models::Left>,
     /// an effort picked there that is no part of the model's name
     ribbon_effort: Option<String>,
     mode_pick: usize,
@@ -1224,6 +1245,7 @@ impl App {
             catalog: vec![],
             unnamed: vec![],
             at_limit: HashMap::new(),
+            plan_left: HashMap::new(),
             ribbon_effort: None,
             mode_pick: 0,
             question: Question::default(),
@@ -1628,7 +1650,9 @@ impl App {
         // (the agent that runs is on the account that has its conversation)
         let (tx, runs, conversation) = (self.session.tx.clone(), self.session.runs().to_string(), self.session.target().conversation);
         thread::spawn(move || {
-            let limit = |a: &str, m: &str| mallee::acts::at_limit(a, if a == runs { &conversation } else { "" }, m);
+            let on = |a: &str| if a == runs { conversation.as_str() } else { "" };
+            let _ = tx.send(Msg::Left(models.iter().filter_map(|(a, m)| Some(((a.clone(), m.clone()), models::left_now(a, on(a), m)?))).collect()));
+            let limit = |a: &str, m: &str| mallee::acts::at_limit(a, on(a), m);
             let _ = tx.send(Msg::AtLimit(models.into_iter().filter_map(|(a, m)| limit(&a, &m).map(|says| ((a, m), says))).collect()));
         });
     }
@@ -1660,6 +1684,11 @@ impl App {
         // (one effort alone can be ruled out)
         let effort = if m.id == model { None } else { agents::split_agy_effort(model).map(|(_, e)| e) };
         effort.filter(|e| m.efforts.as_ref().is_some_and(|es| !es.iter().any(|x| x == e))).map(|e| format!("your rule: never with {e}"))
+    }
+
+    /// What is left of the plan for it, in words.
+    pub fn left_words(&self, agent: &str, model: &str) -> Option<String> {
+        self.plan_left.get(&(agent.to_string(), model.to_string())).map(models::left_says)
     }
 
     /// The line about a model: why it can't be chosen, else the person's rule for it, else what it is for.
@@ -1743,7 +1772,8 @@ impl App {
             else { None };
         let mut rows = if works { vec![("Stop", "esc", None)] } else { vec![] };
         if slash::builtins(now).iter().any(|(n, _)| *n == "compact") { rows.push(("Compact", "", not_now.clone().or(works.then(|| format!("when {now} is done"))))); }
-        rows.push(("New conversation", "", not_now.or(works.then(|| format!("stop {now} first")))));
+        // (no new thread: this one is the agent's own /clear or /new, and ends the thread in place)
+        rows.push((CLEAR, "", not_now.or(works.then(|| format!("stop {now} first")))));
         rows.push(("Fork to a helper", "ctrl-f", None));
         rows.push(("Review changes", "ctrl-r", None));
         rows.push(("Commands and skills", "/", None));
@@ -1754,8 +1784,10 @@ impl App {
     fn does_right(&self, name: &str) -> String {
         match self.ribbon_does().into_iter().find(|(n, ..)| *n == name) {
             Some((.., Some(why))) => why,
-            Some((_, key, _)) if name == "Fork to a helper" => format!("Both work in the same folder.  {}", self.keys.shown(key)),
-            Some((_, key, _)) if !key.is_empty() => self.keys.shown(key),
+            Some(_) if name == CLEAR => format!("the agent forgets what was said here  {}", slash::clear_word(&self.session.agent)),
+            Some((_, key, _)) if name == "Fork to a helper" => format!("Both work in the same folder.  {}", self.keys.hint(key, "").trim_end()),
+            // (as every screen spells it: Esc, ⌃R)
+            Some((_, key, _)) if !key.is_empty() => self.keys.hint(key, "").trim_end().into(),
             _ => String::new(),
         }
     }
@@ -1832,7 +1864,7 @@ impl App {
         rows.sort_by_key(|g| matches!(g, Go::Model(a, m) if self.model_why(a, m).is_some()));
         let models = rows.len();
         // (those with a key are among the commands)
-        let own = self.ribbon_does().into_iter().filter(|(name, key, _)| key.is_empty() && mallee::fits(q, name)).map(|(name, ..)| Go::Does(name));
+        let own = self.ribbon_does().into_iter().filter(|(name, key, _)| key.is_empty() && mallee::fits(q, &if *name == CLEAR { format!("{name} /clear new conversation") } else { name.to_string() })).map(|(name, ..)| Go::Does(name));
         for row in own.chain(self.palette()) {
             // (the row in hand is known by what it is: none stands there twice)
             if !rows[models..].contains(&row) { rows.push(row); }
@@ -1840,7 +1872,12 @@ impl App {
         // (of the commands, those with a word that begins so stand first: "re" is Review before "here")
         let begins = |label: &str| q.split_whitespace().all(|w| label.split_whitespace().any(|l| l.to_lowercase().starts_with(&w.to_lowercase())));
         let commands = rows[models..].iter().take_while(|r| matches!(r, Go::Do(..) | Go::Does(_))).count();
-        rows[models..models + commands].sort_by_key(|r| !matches!(r, Go::Do(name, _) | Go::Does(name) if begins(name)));
+        // (and the one that clears a thread stands below them all, never first for "new" or "conversation")
+        rows[models..models + commands].sort_by_key(|r| match r {
+            Go::Does(CLEAR) => 2,
+            Go::Do(name, _) | Go::Does(name) if begins(name) => 0,
+            _ => 1,
+        });
         rows.extend(near);
         rows
     }
@@ -2138,11 +2175,11 @@ impl App {
         let a = d.asks.as_ref().ok_or("nothing asks there")?;
         let row = self.dash_rows().into_iter().find(|r| r.key == target).ok_or("it is gone")?;
         if !row.up || !asks::quick_choice(a, &row.agent, n) {
-            return Err("Open this conversation to answer".into());
+            return Err("Open this thread to answer".into());
         }
         let here = (!d.pane.is_empty()).then(|| (d.pane.clone(), a.clone()));
         if here.is_none() && (row.machine == "local" || row.pane.is_empty()) { return Err("Refresh to find the agent's terminal".into()); }
-        let id = if here.is_some() { String::new() } else { d.prompt.clone().ok_or("Open this conversation to answer")? };
+        let id = if here.is_some() { String::new() } else { d.prompt.clone().ok_or("Open this thread to answer")? };
         if !self.sending_choice.insert(row.key.clone()) { return Err("An answer is already on its way".into()); }
         let (tx, root) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned());
         thread::spawn(move || {
@@ -2710,7 +2747,7 @@ impl App {
         } else if other {
             format!("{agent} takes over{on} with this message. {stay}")
         } else if restarts {
-            format!("Starts {now} again on this conversation, with {named}.")
+            format!("Starts {now} again on this thread, with {named}.")
         } else {
             format!("{now} goes on with {named} from your next message.")
         }))
@@ -3159,7 +3196,7 @@ impl App {
                 Msg::LiveJobs(jobs) => self.tabs.update_jobs(jobs),
                 Msg::Sought(e, q, found) if e == self.session.target().epoch => {
                     if !found {
-                        self.session.note = format!("{q} is not in the conversation");
+                        self.session.note = format!("{q} is not in the thread");
                     } else if self.nav.is_some() {
                         // what was read from where they are laid out (it came since the last, so laid out as it is
                         // first, to say there is more), and looked for again from here
@@ -3173,7 +3210,7 @@ impl App {
                             // found only where nothing is shown of it (a tool's output): looked for further back
                             self.session.note = match n.key(next, &lines, page) {
                                 nav::Did::NotFound(q) if self.session.search_earlier(&q) => format!("looking for {q} earlier in the thread…"),
-                                nav::Did::NotFound(q) => format!("{q} is not in the conversation"),
+                                nav::Did::NotFound(q) => format!("{q} is not in the thread"),
                                 _ => String::new(),
                             };
                             self.nav = Some(n);
@@ -3194,6 +3231,7 @@ impl App {
                 Msg::Everywhere(q, found) if q == self.input.text.trim().to_lowercase() => self.found = found,
                 Msg::Everywhere(..) => {}
                 Msg::AtLimit(all) => (self.at_limit, self.session.dirty) = (all, true),
+                Msg::Left(all) => (self.plan_left, self.session.dirty) = (all, true),
                 Msg::NotesNew(new) => self.notes_new = new,
                 Msg::Browser(said, address) => self.browser_said(said, address),
                 Msg::Recap(kind, text) => self.recap_open = text.is_some() && kind == recap::Kind::Whole,
@@ -3489,7 +3527,7 @@ impl App {
                 self.session.note = match w {
                     Some(w) => {
                         if let Err(e) = self.change_layout(|l| l.width = w) { return self.session.note = e; }
-                        if w == 0 { "the conversation takes the whole width".into() } else { format!("the conversation reads {w} columns wide") }
+                        if w == 0 { "the thread takes the whole width".into() } else { format!("the thread reads {w} columns wide") }
                     }
                     None => format!("/width 100, or /width full · now {}", if self.layout.width == 0 { "full".into() } else { self.layout.width.to_string() }),
                 };
@@ -4868,7 +4906,7 @@ impl App {
             (self.queue_draft, self.queue_kept) = (None, Default::default());
             self.queue_took.clear();
             self.session.queue.clear();
-            self.session.note = "What waited stays with the conversation before".into();
+            self.session.note = "What waited stays with the thread before".into();
             return true;
         }
         let words = if queue.is_empty() { self.queue_took.clear(); Default::default() } else {
@@ -4968,7 +5006,7 @@ impl App {
             return self.session.note = format!("{} was written for {} and is not sent to {runs} · {}", q.words, q.to, self.keys.hint("enter", "takes it back"));
         }
         if t.agent == "opencode" && (t.conversation.is_empty() || mux::tagged(&t.pane, "session") != t.conversation) {
-            return self.session.note = format!("opencode does not say which conversation it is in · {}", self.keys.hint("enter", "sends what waits"));
+            return self.session.note = format!("opencode does not say which thread it is in · {}", self.keys.hint("enter", "sends what waits"));
         }
         self.outgoing_new = self.session.target().conversation.is_empty();
         match drafts::unqueued(&self.draft_path(), &q, true) {
@@ -5018,7 +5056,7 @@ impl App {
 
     fn load_draft(&mut self, path: &Path) {
         let scope = path.with_extension("");
-        if scope != self.draft_path() && !self.left("terminal-drafts").contains(&scope) { return self.session.note = "Cannot recover draft: Conversation changed".into(); }
+        if scope != self.draft_path() && !self.left("terminal-drafts").contains(&scope) { return self.session.note = "Cannot recover draft: Thread changed".into(); }
         match drafts::read(&scope, path) {
             Ok((mut draft, input)) => {
                 if drafts::kind(path) != drafts::Kept::Unsent && let Err(e) = draft.mark(drafts::Kept::Unsent) {
@@ -5373,7 +5411,7 @@ impl App {
                 if let Some(c) = self.session.conv.clone() {
                     self.session.take_up(head(c, &[]), false);
                 } else {
-                    self.session.note = "No transcript yet · choose a conversation with /resume".into();
+                    self.session.note = "No transcript yet · choose a thread with /resume".into();
                 }
             }
             'd' if self.overlay == Overlay::None => self.recover_draft(),
@@ -5725,7 +5763,7 @@ impl App {
             }
             // not in what is read of a long one: looked for in the rest of its transcript (Msg::Sought)
             nav::Did::NotFound(q) if self.session.search_earlier(&q) => self.session.note = format!("looking for {q} earlier in the thread…"),
-            nav::Did::NotFound(q) => self.session.note = format!("{q} is not in the conversation"),
+            nav::Did::NotFound(q) => self.session.note = format!("{q} is not in the thread"),
             // the lines go into the card, quoted, for what you say of them; the agent answers in the thread
             nav::Did::Comment(text) => {
                 let quoted: Vec<String> = nav::clean(&text).lines().map(|l| format!("> {l}")).collect();
@@ -6276,7 +6314,7 @@ impl App {
         if let Some(links) = &self.links {
             return links.iter().filter(|(label, _)| fits(label)).map(|(label, link)| Go::Link(label.clone(), link.clone())).collect();
         }
-        let mut rows: Vec<Go> = COMMANDS.iter().filter(|(n, k)| fits(&format!("{n} {k} {}", self.keys.shown(k)))).map(|(n, k)| Go::Do(n, k)).collect();
+        let mut rows: Vec<Go> = COMMANDS.iter().filter(|(n, k)| fits(&format!("{n} {k} {} {}", self.keys.shown(k), old_words(n)))).map(|(n, k)| Go::Do(n, k)).collect();
         self.tab_choices(&mut rows, fits);
         rows.extend(self.layout.buttons.iter().enumerate().filter(|(_, b)| fits(&b.label)).map(|(i, b)| Go::Button(b.label.clone(), i)));
         rows.extend(popups::list(self.checkout()).into_iter().filter(popup_fits).map(Go::Popup));
@@ -6370,7 +6408,7 @@ impl App {
                 let key = self.keys.shown("ctrl-k");
                 thread::spawn(move || {
                     let note = mallee::context::connect(&root, &name)
-                        .map(|_| format!("Linked {name} · {key} then @{name} for conversations"))
+                        .map(|_| format!("Linked {name} · {key} then @{name} for threads"))
                         .unwrap_or_else(|e| e);
                     let _ = tx.send(Msg::Failed(note));
                 });
@@ -6415,7 +6453,7 @@ impl App {
                 if shell { self.term_act(terminals::Act::Attach); }
             }
             Go::Do(name, _) => match name {
-                "Conversations here" => self.open_filter(Overlay::Timeline),
+                "Threads here" => self.open_filter(Overlay::Timeline),
                 "Popups" => self.popup(""),
                 "Open in the browser" => self.open_in_browser(),
                 "Close mallee in the browser" => self.stop_browser(),
@@ -6453,6 +6491,11 @@ impl App {
                 "Recover private draft" => self.recover_draft(),
                 "Inbox · agents needing attention" => if !self.dash { self.toggle_dash(); },
                 "Usage" => { self.open_page(&pages::Kind::Usage); }
+                "New thread" => self.left_do(sidebar::Row::new(sidebar::Item::New, name)),
+                "Notes" => self.left_do(sidebar::Row::new(sidebar::Item::Notes, name)),
+                "Designs" => self.left_do(sidebar::Row::new(sidebar::Item::Designs, name)),
+                "Machines" => self.left_do(sidebar::Row::new(sidebar::Item::Machines, name)),
+                "Team threads · experimental" => { self.open_page(&pages::Kind::Team); }
                 "Links and bookmarked files" => self.thread_links(),
                 "Right sidebar · Files, Changes, Review, Notes" => self.toggle_right(),
                 "Agents, board, memory" => self.open_subs(),
@@ -6472,7 +6515,7 @@ impl App {
                 "Show or fold tool calls" => self.unfold_tools = !self.unfold_tools,
                 "Show or fold thinking" => self.unfold_thought = !self.unfold_thought,
                 "Paste an image" => self.paste_image(),
-                "Archived conversations" => {
+                "Archived threads" => {
                     self.show_archived = true;
                     self.open_filter(Overlay::Timeline);
                 }
@@ -8020,7 +8063,7 @@ fn args() -> Result<Args, String> {
             "--model" | "-m" => a.model = it.next(),
             "--effort" | "-e" => a.effort = it.next(),
             "--say" => a.say = it.next(),
-            "--thread" => a.thread = Some(it.next().ok_or("--thread needs a conversation id")?),
+            "--thread" => a.thread = Some(it.next().ok_or("--thread needs a thread id")?),
             "--review" => a.review = Some(it.next().ok_or("--review needs a review's name")?),
             "--new" => a.new = true,
             "--here" => a.here = true,
@@ -8040,11 +8083,11 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
-                     the agent here the main one; ⌃L goes between it and the conversation.\n\n\
+                     the agent here the main one; ⌃L goes between it and the thread.\n\n\
                      Mallee opens on the agent that runs the others, with this repository's work under it;\n\
                      --here, an agent's name, --thread or --new open on this folder instead: mallee joins the agent\n\
                      left running in this worktree, else opens on its home:\n\
-                     say something to start the agent, ↑ for the repository's conversations, tab\n\
+                     say something to start the agent, ↑ for the repository's threads, tab\n\
                      for another agent. `mallee <agent>` joins that agent's window when there is one.\n\n\
                      mallee sub: an agent's subagents, of any harness (mallee sub for its commands).\n\
                      mallee go: this terminal on a worktree's session on another machine.\n\
@@ -9476,7 +9519,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 Term::Paste(text) if app.page.is_some() => if app.overlay == Overlay::None { app.page_paste(&text); },
                 Term::Paste(text) if app.paste_right(&text) => {}
                 Term::Paste(_) if app.dash && !app.dash_card && app.overlay == Overlay::None => {
-                    app.session.note = "Open a conversation before pasting".into();
+                    app.session.note = "Open a thread before pasting".into();
                 }
                 Term::Paste(_) if !app.thread_visible() && !app.writing_review() => {}
                 Term::Paste(text) if app.overlay == Overlay::None && (app.review.is_none() || app.on_agent) && app.session.state.asks.is_some() && (app.typing_ahead() || !app.box_has_keys()) => {
@@ -9771,6 +9814,12 @@ mod tests {
         let recent = [("agy".to_string(), "gemini-4-neon-xhigh".to_string())];
         assert_eq!(names(super::found_models("neon", &agents, &recent))[0], "agy gemini-4-neon-xhigh");
         assert!(super::found_models("zzz", &agents, &[]).is_empty());
+        let claude = [("claude".to_string(), vec!["opus[1m]".to_string(), "opus".to_string()])];
+        let used = [("claude".to_string(), "opus[1m]".to_string())];
+        assert_eq!(super::found_models("opus", &claude, &used)[0].1, "opus");
+        let many = [("claude".to_string(), ["my-opus", "opus-mini", "opus"].map(String::from).to_vec())];
+        let order: Vec<_> = super::found_models("opus", &many, &[("claude".into(), "my-opus".into())]).into_iter().map(|f| f.1).collect();
+        assert_eq!(order, ["opus", "opus-mini", "my-opus"]);
         let far = vec![("opencode".to_string(), vec!["opencode/nemotron-3.5-lightning-free".to_string()])];
         assert!(super::found_models("neon", &far, &[]).is_empty());
     }
@@ -9992,7 +10041,8 @@ mod tests {
             let stop = super::Row::Does("Stop");
             for _ in 0..3 { if app.ribbon_row != stop { app.key(KeyCode::Down.into()); } }
             assert_eq!(app.ribbon_row, stop);
-            app.ribbon_row = super::Row::Does("New conversation");
+            assert_eq!((app.does_right("Stop").as_str(), app.does_right("Review changes").as_str()), ("Esc", "⌃R"));
+            app.ribbon_row = super::Row::Does("Clear this thread");
             app.key(KeyCode::Enter.into());
             assert!(app.overlay == super::Overlay::Ribbon);
             // the turn ends as Stop is pressed: not what stands in its place now
@@ -10019,11 +10069,21 @@ mod tests {
             app.ribbon = (app.ribbon_agents().iter().position(|a| a == "claude").unwrap(), 0);
             assert_eq!(app.switch_line(), None);
             // another agent starts with the next message: a command would be that message
-            for row in ["Compact", "New conversation"] {
+            for row in ["Compact", "Clear this thread"] {
                 assert!(app.ribbon_does().iter().any(|r| r.0 == row && r.2.as_deref() == Some("claude starts with your next message")), "{row}");
                 app.ribbon_row = super::Row::Does(row);
                 app.key(KeyCode::Enter.into());
                 assert!(app.overlay == super::Overlay::Ribbon && app.session.hand_next.is_some() && !app.session.sending(), "{row}");
+            }
+            // ⌃K never has two rows of one name, and the row that clears this thread is below New thread, never first
+            for typed in ["", "new", "new thread", "conversation", "thread", "clear"] {
+                app.input.set(typed);
+                let names: Vec<&str> = app.panel_found().iter().filter_map(|r| match r { super::Go::Do(name, _) | super::Go::Does(name) => Some(*name), _ => None }).collect();
+                assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), names.len(), "{typed}: {names:?}");
+                let at = |name| names.iter().position(|n| *n == name);
+                if let (Some(new), Some(clear)) = (at("New thread"), at("Clear this thread")) { assert!(new < clear, "{typed}: {names:?}"); }
+                if ["new", "new thread", "conversation"].contains(&typed) { assert!(at("New thread").is_some() && at("Clear this thread").is_some_and(|c| c > 0), "{typed}: {names:?}"); }
+                if typed == "clear" { assert!(at("Clear this thread").is_some(), "{names:?}"); }
             }
         });
     }

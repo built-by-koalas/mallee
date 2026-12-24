@@ -564,10 +564,17 @@ mod tests {
             assert!(save(&p.name, &p.ssh, None).is_err());
             assert_eq!(list().unwrap().len(), 1);
             // Each is said as it answers, timed only for who shows it, and only where mallee answered there.
+            // The project asked about is one made here: a copy of the source need not be a git repository. Outside HOME, so
+            // that it lies at the same path on the made-up machine.
+            let shop = tempfile::tempdir().unwrap();
+            let project = shop.path().to_str().unwrap().to_owned();
+            for args in [&["init", "-q"][..], &["-c", "user.name=shop", "-c", "user.email=shop@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
+                assert!(std::process::Command::new("git").args(args).current_dir(&project).status().unwrap().success());
+            }
             let calls = || std::fs::read_to_string(format!("{home}/calls")).unwrap().lines().count();
             let ask = |timed| {
                 let (before, mut said) = (calls(), vec![]);
-                crate::alone::each_machine(env!("CARGO_MANIFEST_DIR"), timed, |i, m| said.push((i, m)));
+                crate::alone::each_machine(&project, timed, |i, m| said.push((i, m)));
                 assert_eq!((said.len(), said[0].0, said[0].1.name.as_str(), said[0].1.answers), (1, 0, "lab", Some(true)));
                 (calls() - before, said[0].1.latency_ms.is_some())
             };

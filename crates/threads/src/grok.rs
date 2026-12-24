@@ -42,9 +42,11 @@ fn transcripts(cwd: &str) -> PathBuf {
 }
 
 /// A line of an agent host transcript: what you said (inside its <user_query>), what it
-/// said, and each tool it called (done once anything comes after it: the transcript keeps no results).
+/// said, each tool it called (done once anything comes after it where the transcript keeps no
+/// results), and any tool_result blocks if present.
 pub(crate) fn host_line(v: &Value, ctx: &mut Ctx) {
-    let role = v["role"].as_str().unwrap_or("");
+    let role = v["role"].as_str().or_else(|| v["message"]["role"].as_str()).unwrap_or("");
+    let at = v["timestamp"].as_str().unwrap_or("");
     for part in v["message"]["content"].as_array().into_iter().flatten() {
         match (role, part["type"].as_str().unwrap_or("")) {
             ("user", "text") => {
@@ -52,6 +54,27 @@ pub(crate) fn host_line(v: &Value, ctx: &mut Ctx) {
                 let asked = t.split_once("<user_query>").and_then(|(_, rest)| rest.rsplit_once("</user_query>")).map_or(t, |(q, _)| q).trim();
                 if !asked.is_empty() && !asked.starts_with('<') {
                     ctx.push(Turn { kind: "asked".into(), text: asked.into(), ..Default::default() });
+                }
+            }
+            ("user", "tool_result") => {
+                let id = part["tool_use_id"].as_str().unwrap_or("");
+                let out = match &part["content"] {
+                    Value::String(s) => s.clone(),
+                    Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                    _ => String::new(),
+                };
+                let failed = part["is_error"] == true;
+                ctx.result(id, failed);
+                if !out.trim_end().is_empty() {
+                    ctx.output(id, out.trim_end(), at);
+                    if !failed {
+                        for c in crate::commits(&out, at) {
+                            ctx.push(c);
+                        }
+                    }
+                }
+                if let Some(hunks) = v["toolUseResult"]["structuredPatch"].as_array().filter(|h| !h.is_empty()) {
+                    ctx.patch(id, hunks);
                 }
             }
             ("assistant", "text") => {
@@ -71,11 +94,184 @@ pub(crate) fn host_line(v: &Value, ctx: &mut Ctx) {
             ("assistant", "tool_use") => {
                 let id = part["id"].as_str().unwrap_or("");
                 let (name, input) = (part["name"].as_str().unwrap_or("tool"), &part["input"]);
-                let plan = input["plan"].as_str().filter(|p| name == "CreatePlan" && !p.trim().is_empty()).map(Into::into);
-                ctx.call(id, Turn { kind: "tool".into(), text: super::tool(name, input), name: name.into(), file: input["path"].as_str().unwrap_or("").into(), plan, ..Default::default() });
+                let mut t = super::tool_turn(name, input, at);
+                if name == "CreatePlan" && let Some(plan) = input["plan"].as_str().filter(|p| !p.trim().is_empty()) {
+                    t.plan = Some(plan.into());
+                }
+                attach_input_patch(&mut t, name, input);
+                ctx.call(id, t);
             }
             _ => {}
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DiffOp {
+    Keep(usize, usize),
+    Del(usize),
+    Ins(usize),
+}
+
+fn diff_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<DiffOp> {
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (a_mid, b_mid) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
+    let mut ops = Vec::with_capacity(a.len() + b_mid.len());
+    for i in 0..prefix {
+        ops.push(DiffOp::Keep(i, i));
+    }
+    let (m, n) = (a_mid.len(), b_mid.len());
+    if m == 0 {
+        for j in 0..n { ops.push(DiffOp::Ins(prefix + j)); }
+    } else if n == 0 {
+        for i in 0..m { ops.push(DiffOp::Del(prefix + i)); }
+    } else if m * n <= 1_000_000 {
+        let w = n + 1;
+        let mut dp = vec![0u32; (m + 1) * w];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * w + j] = if a_mid[i] == b_mid[j] {
+                    dp[(i + 1) * w + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * w + j].max(dp[i * w + (j + 1)])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < m && j < n {
+            if a_mid[i] == b_mid[j] {
+                ops.push(DiffOp::Keep(prefix + i, prefix + j));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * w + j] >= dp[i * w + (j + 1)] {
+                ops.push(DiffOp::Del(prefix + i));
+                i += 1;
+            } else {
+                ops.push(DiffOp::Ins(prefix + j));
+                j += 1;
+            }
+        }
+        while i < m { ops.push(DiffOp::Del(prefix + i)); i += 1; }
+        while j < n { ops.push(DiffOp::Ins(prefix + j)); j += 1; }
+    } else {
+        for i in 0..m { ops.push(DiffOp::Del(prefix + i)); }
+        for j in 0..n { ops.push(DiffOp::Ins(prefix + j)); }
+    }
+    let (a_tail, b_tail) = (a.len() - suffix, b.len() - suffix);
+    for k in 0..suffix {
+        ops.push(DiffOp::Keep(a_tail + k, b_tail + k));
+    }
+    ops
+}
+
+fn grouped_hunks<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(u64, u64, u64, u64, Vec<String>)> {
+    const CONTEXT: usize = 3;
+    let ops = diff_ops(a, b);
+    let changes: Vec<usize> = ops.iter().enumerate().filter(|(_, op)| !matches!(op, DiffOp::Keep(..))).map(|(i, _)| i).collect();
+    if changes.is_empty() {
+        return Vec::new();
+    }
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut start = changes[0].saturating_sub(CONTEXT);
+    let mut last = changes[0];
+    for &c in &changes[1..] {
+        if c <= last + CONTEXT * 2 + 1 {
+            last = c;
+        } else {
+            groups.push((start, (last + CONTEXT + 1).min(ops.len())));
+            start = c.saturating_sub(CONTEXT);
+            last = c;
+        }
+    }
+    groups.push((start, (last + CONTEXT + 1).min(ops.len())));
+    groups.into_iter().map(|(s, e)| {
+        let mut lines = Vec::with_capacity(e - s);
+        let (mut old_first, mut new_first, mut old_len, mut new_len) = (None, None, 0u64, 0u64);
+        for &op in &ops[s..e] {
+            match op {
+                DiffOp::Keep(ai, bi) => {
+                    old_first.get_or_insert(ai as u64 + 1);
+                    new_first.get_or_insert(bi as u64 + 1);
+                    old_len += 1;
+                    new_len += 1;
+                    lines.push(format!(" {}", a[ai]));
+                }
+                DiffOp::Del(ai) => {
+                    old_first.get_or_insert(ai as u64 + 1);
+                    old_len += 1;
+                    lines.push(format!("-{}", a[ai]));
+                }
+                DiffOp::Ins(bi) => {
+                    new_first.get_or_insert(bi as u64 + 1);
+                    new_len += 1;
+                    lines.push(format!("+{}", b[bi]));
+                }
+            }
+        }
+        (old_first.unwrap_or(0), old_len, new_first.unwrap_or(0), new_len, lines)
+    }).collect()
+}
+
+fn diff_hunks(old: Option<&str>, new: &str) -> Vec<Value> {
+    match old {
+        None => {
+            let lines: Vec<String> = new.lines().map(|l| format!("+{l}")).collect();
+            if lines.is_empty() { Vec::new() } else { vec![serde_json::json!({"oldStart": 0, "oldLines": 0, "newStart": 1, "newLines": lines.len(), "lines": lines})] }
+        }
+        Some(old) => {
+            let a: Vec<&str> = old.lines().collect();
+            let b: Vec<&str> = new.lines().collect();
+            grouped_hunks(&a, &b).into_iter().map(|(os, ol, ns, nl, lines)| {
+                serde_json::json!({"oldStart": os, "oldLines": ol, "newStart": ns, "newLines": nl, "lines": lines})
+            }).collect()
+        }
+    }
+}
+
+fn first_str<'a>(v: &'a Value, keys: &[&str]) -> &'a str {
+    keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty())).unwrap_or("")
+}
+
+fn attach_input_patch(t: &mut Turn, name: &str, input: &Value) {
+    match name.to_lowercase().as_str() {
+        "write" | "write_file" => {
+            let body = first_str(input, &["content", "contents"]);
+            let lines: Vec<&str> = body.lines().collect();
+            if lines.is_empty() { return; }
+            let mut patch = super::Patch::default();
+            patch.push(&format!("@@ -0,0 +1,{} @@", lines.len()));
+            for l in lines {
+                patch.push(&format!("+{l}"));
+            }
+            patch.store(t);
+        }
+        "edit" | "multiedit" | "notebookedit" | "strreplace" | "search_replace" | "hashline_edit" | "editnotebook" | "edit_file" => {
+            let mut pairs = vec![(first_str(input, &["old_string", "oldString", "oldText"]), first_str(input, &["new_string", "newString", "newText"]))];
+            for e in input.get("edits").and_then(Value::as_array).into_iter().flatten() {
+                pairs.push((first_str(e, &["old_string", "oldString", "oldText"]), first_str(e, &["new_string", "newString", "newText"])));
+            }
+            let mut patch = super::Patch::default();
+            let mut any = false;
+            for (old, new) in pairs {
+                if old.is_empty() && new.is_empty() || old == new { continue; }
+                let a: Vec<&str> = old.lines().collect();
+                let b: Vec<&str> = new.lines().collect();
+                for (i, (_, _, _, _, lines)) in grouped_hunks(&a, &b).into_iter().enumerate() {
+                    if any && i == 0 || i > 0 {
+                        patch.push("@@");
+                    }
+                    any = true;
+                    for l in lines {
+                        patch.push(&l);
+                    }
+                }
+            }
+            if any {
+                patch.store(t);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -138,6 +334,213 @@ fn chunk(ctx: &mut Ctx, kind: &str, text: &str, at: &str) {
     }
 }
 
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+fn effective_tool<'a>(name: &'a str, kind: &str, raw_input: &Value) -> &'a str {
+    if !name.is_empty() {
+        return name;
+    }
+    match kind {
+        "execute" => "shell",
+        "read" => "read",
+        "delete" => "delete",
+        "fetch" => "webfetch",
+        "search" => {
+            if raw_input.get("pattern").is_some() || raw_input.get("glob_pattern").is_some() {
+                "grep"
+            } else if raw_input.get("query").is_some() {
+                "websearch"
+            } else {
+                ""
+            }
+        }
+        "edit" => {
+            if raw_input.get("old_string").is_some() || raw_input.get("oldString").is_some() || raw_input.get("oldText").is_some() || raw_input.get("edits").is_some() {
+                "edit"
+            } else if raw_input.get("content").is_some() || raw_input.get("contents").is_some() {
+                "write"
+            } else {
+                "edit"
+            }
+        }
+        _ => "",
+    }
+}
+
+fn has_useful_input(effective: &str, raw_input: &Value) -> bool {
+    let has = |keys: &[&str]| keys.iter().any(|k| raw_input.get(*k).is_some_and(|v| !v.is_null() && v.as_str() != Some("")));
+    match effective.to_lowercase().as_str() {
+        "bash" | "shell" | "exec_command" | "shell_command" | "run_terminal_command" | "run_terminal_cmd" => has(&["command"]),
+        "edit" | "multiedit" | "notebookedit" | "strreplace" | "search_replace" | "hashline_edit" | "editnotebook" | "edit_file"
+        | "write" | "write_file" | "delete" | "delete_file" | "read" | "read_file" | "hashline_read" => {
+            has(&["file_path", "path", "notebook_path", "target_notebook"])
+        }
+        "grep" | "hashline_grep" | "glob" | "find" => has(&["pattern", "glob_pattern"]),
+        "webfetch" | "web_fetch" | "fetch" => has(&["url"]),
+        "websearch" | "web_search" => has(&["query"]),
+        "agent" | "task" | "spawn_subagent" => has(&["description"]),
+        "skill" => has(&["skill"]),
+        "askuserquestion" | "ask_question" | "askquestion" => has(&["questions"]),
+        _ => false,
+    }
+}
+
+fn raw_output_text(v: &Value) -> String {
+    if let Some(s) = v.as_str() {
+        return s.to_string();
+    }
+    let Some(obj) = v.as_object() else { return String::new() };
+    let pick = |o: &serde_json::Map<String, Value>| -> String {
+        let s = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").trim_end();
+        let (out, err) = (s("stdout"), s("stderr"));
+        if !out.is_empty() && !err.is_empty() {
+            return format!("{out}\n{err}");
+        }
+        if !out.is_empty() { return out.to_string(); }
+        if !err.is_empty() { return err.to_string(); }
+        for k in ["output", "content", "text", "errorMessage", "error", "message"] {
+            let text = s(k);
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+        String::new()
+    };
+    let top = pick(obj);
+    if !top.is_empty() {
+        return top;
+    }
+    for wrapper in ["success", "failure", "spawnError", "error"] {
+        if let Some(nested) = obj.get(wrapper).and_then(Value::as_object) {
+            let text = pick(nested);
+            if !text.is_empty() {
+                return text;
+            }
+        }
+    }
+    String::new()
+}
+
+fn apply_tool_update(ctx: &mut Ctx, id: &str, update: &Value, at: &str) {
+    let was_done = ctx.calls.get(id).is_some_and(|&i| !ctx.turns[i].status.is_empty());
+    let status = update["status"].as_str().filter(|s| matches!(*s, "completed" | "failed"));
+    if let Some(status) = status {
+        ctx.result(id, status == "failed");
+    }
+
+    let mut texts: Vec<String> = Vec::new();
+    let mut diffs: Vec<(&str, Option<&str>, &str)> = Vec::new();
+    for item in update["content"].as_array().into_iter().flatten() {
+        match item["type"].as_str().unwrap_or("") {
+            "content" => {
+                let inner = &item["content"];
+                if let Some(t) = inner["text"].as_str().or_else(|| inner["resource"]["text"].as_str()) {
+                    texts.push(t.to_string());
+                }
+            }
+            "text" => {
+                if let Some(t) = item["text"].as_str() {
+                    texts.push(t.to_string());
+                }
+            }
+            "diff" => {
+                if let Some(new_text) = item["newText"].as_str() {
+                    diffs.push((item["path"].as_str().unwrap_or(""), item["oldText"].as_str(), new_text));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !diffs.is_empty() && let Some(&idx) = ctx.calls.get(id) {
+        let mut unique_paths: Vec<String> = Vec::new();
+        for (p, _, _) in &diffs {
+            if !p.is_empty() && !unique_paths.iter().any(|x| x == p) {
+                unique_paths.push((*p).to_string());
+            }
+        }
+        let added_lines = |old: Option<&str>, new: &str| -> Vec<String> {
+            let had: std::collections::HashSet<&str> = old.unwrap_or("").lines().map(str::trim).collect();
+            new.lines().map(str::trim).filter(|l| !l.is_empty() && !had.contains(l)).map(str::to_string).collect()
+        };
+        if unique_paths.len() <= 1 {
+            let path = unique_paths.first().map(String::as_str).unwrap_or("");
+            let mut all_hunks = Vec::new();
+            let mut wrote = Vec::new();
+            let mut all_new = true;
+            for (_, old, new) in &diffs {
+                all_new &= old.is_none();
+                all_hunks.extend(diff_hunks(*old, new));
+                wrote.extend(added_lines(*old, new));
+            }
+            if !all_hunks.is_empty() {
+                ctx.patch(id, &all_hunks);
+            }
+            let t = ctx.edit(idx);
+            if t.file.is_empty() && !path.is_empty() {
+                t.file = path.to_string();
+            }
+            if t.wrote.is_empty() {
+                t.wrote = wrote;
+            }
+            if !t.text.starts_with("Edited ") && !t.text.starts_with("Wrote ") && !path.is_empty() {
+                let (add, rem) = t.truncated_patch_totals.as_deref().copied().unwrap_or_else(|| {
+                    t.patch.lines().fold((0, 0), |(a, r), l| (a + u64::from(l.starts_with('+')), r + u64::from(l.starts_with('-'))))
+                });
+                let base = Path::new(path).file_name().map_or(path.to_string(), |f| f.to_string_lossy().into_owned());
+                t.text = if all_new { format!("Wrote {base} +{add}") } else { format!("Edited {base} +{add} −{rem}") };
+            }
+        } else {
+            let mut patch = super::Patch::default();
+            let mut wrote = Vec::new();
+            for path in &unique_paths {
+                patch.push(&format!("*** {path}"));
+                for (p, old, new) in diffs.iter().filter(|(p, _, _)| p == path) {
+                    let _ = p;
+                    wrote.extend(added_lines(*old, new));
+                    for h in diff_hunks(*old, new) {
+                        let n = |k: &str| h[k].as_u64().unwrap_or(0);
+                        patch.push(&format!("@@ -{},{} +{},{} @@", n("oldStart"), n("oldLines"), n("newStart"), n("newLines")));
+                        for line in h["lines"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                            patch.push(line);
+                        }
+                    }
+                }
+            }
+            let (add, rem) = (patch.added, patch.removed);
+            let t = ctx.edit(idx);
+            t.file.clear();
+            t.files = unique_paths;
+            if t.wrote.is_empty() {
+                t.wrote = wrote;
+            }
+            patch.store(t);
+            t.text = format!("Edited {} files +{add} −{rem}", t.files.len());
+        }
+    }
+
+    let out = if !texts.is_empty() { texts.join("\n") } else { raw_output_text(&update["rawOutput"]) };
+    if !out.trim_end().is_empty() {
+        ctx.output(id, out.trim_end(), at);
+        if !was_done && status == Some("completed") {
+            for c in crate::commits(&out, at) {
+                ctx.push(c);
+            }
+        }
+    } else if !was_done && status == Some("completed")
+        && let Some(&idx) = ctx.calls.get(id)
+        && !ctx.turns[idx].output.is_empty()
+    {
+        let prev = ctx.turns[idx].output.clone();
+        for c in crate::commits(&prev, at) {
+            ctx.push(c);
+        }
+    }
+}
+
 fn line(v: &Value, ctx: &mut Ctx) {
     let update = &v["params"]["update"];
     let at = v["timestamp"].as_i64().map(crate::turn::rfc3339).unwrap_or_default();
@@ -147,20 +550,61 @@ fn line(v: &Value, ctx: &mut Ctx) {
         "agent_message_chunk" => chunk(ctx, "said", text, &at),
         "agent_thought_chunk" => chunk(ctx, "thought", text, &at),
         "tool_call" => {
+            let id = update["toolCallId"].as_str().unwrap_or("");
+            let name = update["name"].as_str().or_else(|| update["toolName"].as_str()).unwrap_or("");
+            let kind = update["kind"].as_str().unwrap_or("");
+            let raw_input = &update["rawInput"];
+            let eff = effective_tool(name, kind, raw_input);
             // what it did, as it titles it; its kind when it gives no title
             let title = update["title"].as_str().filter(|t| !t.is_empty()).or(update["kind"].as_str()).unwrap_or("tool");
-            let mut c = title.chars();
-            let said: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
-            let id = update["toolCallId"].as_str().unwrap_or("");
-            ctx.call(id, Turn { kind: "tool".into(), text: said, at, ..Default::default() });
-            if let Some(status) = update["status"].as_str().filter(|s| matches!(*s, "completed" | "failed")) {
-                ctx.result(id, status == "failed");
+            let said = capitalize(title);
+            let mut t = if has_useful_input(eff, raw_input) {
+                let mut turn = super::tool_turn(eff, raw_input, &at);
+                turn.name = if name.is_empty() { eff.into() } else { name.into() };
+                attach_input_patch(&mut turn, eff, raw_input);
+                turn
+            } else {
+                Turn { kind: "tool".into(), text: said, at: at.clone(), name: name.into(), ..Default::default() }
+            };
+            if t.file.is_empty()
+                && let Some(path) = update["locations"].as_array().and_then(|l| l.first()).and_then(|l| l["path"].as_str()).filter(|p| !p.is_empty())
+            {
+                t.file = path.to_string();
             }
+            if name == "CreatePlan" && let Some(plan) = raw_input["plan"].as_str().filter(|p| !p.trim().is_empty()) {
+                t.plan = Some(plan.into());
+            }
+            ctx.call(id, t);
+            apply_tool_update(ctx, id, update, &at);
         }
         "tool_call_update" => {
-            if let Some(status) = update["status"].as_str().filter(|s| matches!(*s, "completed" | "failed")) {
-                ctx.result(update["toolCallId"].as_str().unwrap_or(""), status == "failed");
+            let id = update["toolCallId"].as_str().unwrap_or("");
+            if let Some(&idx) = ctx.calls.get(id) {
+                let raw_input = &update["rawInput"];
+                let name = update["name"].as_str().or_else(|| update["toolName"].as_str()).unwrap_or("");
+                let kind = update["kind"].as_str().unwrap_or("");
+                let prev_name = ctx.turns[idx].name.clone();
+                let eff = effective_tool(if name.is_empty() { prev_name.as_str() } else { name }, kind, raw_input).to_string();
+                if has_useful_input(&eff, raw_input) {
+                    let enriched = super::tool_turn(&eff, raw_input, &at);
+                    let t = ctx.edit(idx);
+                    if t.name.is_empty() { t.name = if name.is_empty() { eff } else { name.into() }; }
+                    if t.file.is_empty() && !enriched.file.is_empty() { t.file = enriched.file; }
+                    if t.note.is_empty() && !enriched.note.is_empty() { t.note = enriched.note; }
+                    if t.described.is_none() { t.described = enriched.described; }
+                    if t.folder.is_none() { t.folder = enriched.folder; }
+                    if t.wrote.is_empty() { t.wrote = enriched.wrote; }
+                    if t.patch.is_empty() && !t.text.starts_with("Edited ") && !t.text.starts_with("Wrote ") {
+                        t.text = enriched.text;
+                    }
+                }
+                if ctx.turns[idx].file.is_empty()
+                    && let Some(path) = update["locations"].as_array().and_then(|l| l.first()).and_then(|l| l["path"].as_str()).filter(|p| !p.is_empty())
+                {
+                    ctx.edit(idx).file = path.to_string();
+                }
             }
+            apply_tool_update(ctx, id, update, &at);
         }
         _ => {}
     }
@@ -178,6 +622,12 @@ fn by_turn(turns: &mut [Turn], usage: &Value) {
         let end = asks.get(k + 1).copied().unwrap_or(turns.len());
         let Some(last) = (a + 1..end).rev().find(|&i| turns[i].kind == "said") else { continue };
         let n = |key: &str| u[key].as_u64().unwrap_or(0);
+        // the transcript line has no time; resume keeps a chosen model only where the reply that names it says when
+        if turns[last].at.is_empty()
+            && let Some(at) = u["endedAt"].as_str().filter(|at| crate::seconds(at).is_some())
+        {
+            turns[last].at = at.to_string();
+        }
         turns[last].usage = Some(Box::new(Usage {
             model: u["primaryModelId"].as_str().unwrap_or("").to_string(),
             input: fresh(u),
@@ -339,12 +789,34 @@ pub fn read(c: &Conversation) -> Vec<Turn> {
     if c.file.file_name().is_some_and(|n| n == "prompt_history.jsonl") {
         // its transcript, where the host has written one since it was listed; else its export
         let file = transcripts(&c.cwd).join(&c.id).join(format!("{}.jsonl", c.id));
-        return if file.exists() { host(&file) } else { export(&c.id) };
+        let mut turns = if file.exists() { host(&file) } else { export(&c.id) };
+        said_at(&mut turns, &file_of_prompts(&c.cwd), &c.id);
+        return turns;
     }
     if c.file.parent().and_then(|p| p.parent()).is_some_and(|p| p.ends_with("agent-transcripts")) {
-        return host(&c.file);
+        let mut turns = host(&c.file);
+        said_at(&mut turns, &file_of_prompts(&c.cwd), &c.id);
+        return turns;
     }
     jsonl(&c.file, line).turns.into_vec()
+}
+
+fn file_of_prompts(cwd: &str) -> PathBuf {
+    base().join(encoded(cwd)).join("prompt_history.jsonl")
+}
+
+/// A host's transcript has no time on a line, but the folder's prompt history says when each thing was said: in order,
+/// and only where the words are the same (a command of its own is in the one and not the other).
+fn said_at(turns: &mut [Turn], history: &Path, id: &str) {
+    let history = std::fs::read_to_string(history).unwrap_or_default();
+    let mut lines = history.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["session_id"] == id);
+    for t in turns.iter_mut().filter(|t| t.kind == "asked" && t.at.is_empty()) {
+        if let Some(v) = lines.by_ref().find(|v| v["prompt"].as_str().is_some_and(|p| p.trim() == t.text)) {
+            t.at = v["timestamp"].as_str().unwrap_or_default().into();
+        } else {
+            return;
+        }
+    }
 }
 
 /// An agent host transcript's turns: a call it made is done once something follows it; the last, with
@@ -402,6 +874,31 @@ mod tests {
         by_turn(&mut turns, &u);
         let m = |i: usize| turns[i].usage.as_ref().map(|u| (u.model.clone(), u.out));
         assert_eq!((m(2), m(4), m(1)), (Some(("grok-5".into(), 40)), Some(("grok-5-fast".into(), 9)), None));
+    }
+
+    #[test]
+    fn what_was_said_to_it_says_when() {
+        let file = std::env::temp_dir().join(format!("mallee-grok-said-{}.jsonl", std::process::id()));
+        let line = |id: &str, at: &str, words: &str| serde_json::json!({"session_id": id, "timestamp": at, "prompt": words}).to_string();
+        std::fs::write(&file, [line("s", "2026-12-24T05:00:00Z", "count the jars"), line("other", "2026-12-24T05:01:00Z", "count the tins"),
+            line("s", "2026-12-24T05:02:00Z", "/compact"), line("s", "2026-12-24T05:03:00Z", "count the tins ")].join("\n")).unwrap();
+        let asked = |text: &str| Turn { kind: "asked".into(), text: text.into(), ..Default::default() };
+        let mut turns = vec![asked("count the jars"), Turn { kind: "said".into(), ..Default::default() }, asked("count the tins")];
+        said_at(&mut turns, &file, "s");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(turns.iter().map(|t| t.at.as_str()).collect::<Vec<_>>(), ["2026-12-24T05:00:00Z", "", "2026-12-24T05:03:00Z"]);
+    }
+
+    #[test]
+    fn each_reply_says_when_it_ended() {
+        // the host's transcript has no time on a line; usage.json keeps when the turn ended, and resume needs that
+        let t = |kind: &str| Turn { kind: kind.into(), ..Default::default() };
+        let mut turns = vec![t("asked"), t("said")];
+        let u = serde_json::json!({"turns": [
+            {"turnNumber": 1, "primaryModelId": "grok-4.7", "endedAt": "2026-12-24T05:00:00Z", "outputTokens": 4}]});
+        by_turn(&mut turns, &u);
+        assert_eq!((turns[1].at.as_str(), turns[1].usage.as_ref().map(|u| u.model.as_str())), ("2026-12-24T05:00:00Z", Some("grok-4.7")));
+        assert!(turns[0].at.is_empty());
     }
 
     #[test]
@@ -492,5 +989,92 @@ mod tests {
         let said: Vec<(String, String)> = exported(md).into_iter().map(|t| (t.kind, t.text)).collect();
         let want = [("asked", "read a.txt, run ls"), ("said", "I'll read `a.txt`.\n\nThen list."), ("tool", "Read a.txt"), ("tool", "Ran ls"), ("said", "Done.")];
         assert_eq!(said, want.map(|(k, t)| (k.to_string(), t.to_string())));
+    }
+
+    #[test]
+    fn acp_steps_keep_output_failure_commits_and_diffs_and_cut_long_output() {
+        let at = |ts: i64, u: Value| json!({"timestamp": ts, "method": "session/update", "params": {"sessionId": "s", "update": u}});
+        let mut ctx = Ctx::default();
+        let long_out = (1..=12).map(|i| if i == 12 { "x".repeat(200) } else { format!("line {i}") }).collect::<Vec<_>>().join("\n");
+        let old_ten = (1..=10).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n") + "\n";
+        let new_ten = old_ten.replace("l5", "L5");
+        for e in [
+            // shell command with long output + commit
+            at(1796000000, json!({"sessionUpdate": "tool_call", "toolCallId": "sh1", "title": "Shell", "kind": "execute", "name": "run_terminal_command", "status": "in_progress", "rawInput": {"command": "git commit -m fix"}})),
+            at(1796000001, json!({"sessionUpdate": "tool_call_update", "toolCallId": "sh1", "status": "in_progress", "content": [{"type": "content", "content": {"type": "text", "text": "[main 1a2b3c4] fix"}}]})),
+            at(1796000002, json!({"sessionUpdate": "tool_call_update", "toolCallId": "sh1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": format!("[main 1a2b3c4] fix\n{long_out}")}}]})),
+            // failed command with rawOutput fallback
+            at(1796000003, json!({"sessionUpdate": "tool_call", "toolCallId": "sh2", "title": "Run test", "kind": "execute", "status": "pending", "rawInput": {"command": "cargo test"}})),
+            at(1796000004, json!({"sessionUpdate": "tool_call_update", "toolCallId": "sh2", "status": "failed", "content": [], "rawOutput": {"stderr": "test failed"}})),
+            // single-file edit diff
+            at(1796000005, json!({"sessionUpdate": "tool_call", "toolCallId": "ed1", "title": "Edit a.rs", "kind": "edit", "status": "in_progress", "locations": [{"path": "/w/a.rs"}]})),
+            at(1796000006, json!({"sessionUpdate": "tool_call_update", "toolCallId": "ed1", "status": "completed", "content": [{"type": "diff", "path": "/w/a.rs", "oldText": old_ten, "newText": new_ten}]})),
+            // new file diff (oldText null)
+            at(1796000007, json!({"sessionUpdate": "tool_call", "toolCallId": "wr1", "title": "Write b.rs", "kind": "edit", "status": "completed", "content": [{"type": "diff", "path": "/w/b.rs", "oldText": null, "newText": "one\ntwo\n"}]})),
+            // multi-file diff
+            at(1796000008, json!({"sessionUpdate": "tool_call", "toolCallId": "ed2", "title": "Edit files", "kind": "edit", "status": "completed", "content": [
+                {"type": "diff", "path": "/w/c.rs", "oldText": "old\n", "newText": "new\n"},
+                {"type": "diff", "path": "/w/d.rs", "oldText": null, "newText": "add\n"},
+            ]})),
+        ] {
+            line(&e, &mut ctx);
+        }
+        let sh1 = &ctx.turns[0];
+        assert_eq!((sh1.text.as_str(), sh1.note.as_str(), sh1.status.as_str(), sh1.lines, sh1.took), ("Ran git commit -m fix", "git commit -m fix", "ok", 13, 2000));
+        assert_eq!(sh1.output.lines().count(), crate::OUTPUT_LINES);
+        assert_eq!(sh1.output.lines().last().unwrap().chars().count(), 160);
+        // commit pushed once on completion
+        assert_eq!(ctx.turns.iter().filter(|t| t.kind == "commit").count(), 1);
+        assert_eq!((ctx.turns[1].hash.as_str(), ctx.turns[1].subject.as_str()), ("1a2b3c4", "fix"));
+        // failed step
+        let sh2 = &ctx.turns[2];
+        assert_eq!((sh2.text.as_str(), sh2.status.as_str(), sh2.output.as_str(), sh2.lines), ("Ran cargo test", "error", "test failed", 1));
+        // single-file edit diff with 3-line context
+        let ed1 = &ctx.turns[3];
+        assert_eq!((ed1.text.as_str(), ed1.status.as_str(), ed1.file.as_str()), ("Edited a.rs +1 −1", "ok", "/w/a.rs"));
+        assert_eq!(ed1.patch, "@@ -2,7 +2,7 @@\n l2\n l3\n l4\n-l5\n+L5\n l6\n l7\n l8");
+        assert_eq!(ed1.wrote, ["L5"]);
+        // new file
+        let wr1 = &ctx.turns[4];
+        assert_eq!((wr1.text.as_str(), wr1.status.as_str(), wr1.file.as_str()), ("Wrote b.rs +2", "ok", "/w/b.rs"));
+        assert_eq!(wr1.patch, "@@ -0,0 +1,2 @@\n+one\n+two");
+        // multi-file
+        let ed2 = &ctx.turns[5];
+        assert_eq!((ed2.text.as_str(), ed2.files.as_slice()), ("Edited 2 files +2 −1", &["/w/c.rs".to_string(), "/w/d.rs".to_string()][..]));
+        assert!(ed2.patch.contains("*** /w/c.rs\n@@ -1,1 +1,1 @@\n-old\n+new"));
+        assert!(ed2.patch.contains("*** /w/d.rs\n@@ -0,0 +1,1 @@\n+add"));
+        // long diff clipped at PATCH_LINES keeps full counts
+        let big = (1..=410).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n") + "\n";
+        line(&at(1796000009, json!({"sessionUpdate": "tool_call", "toolCallId": "wr2", "title": "Write big.txt", "kind": "edit", "status": "completed", "content": [{"type": "diff", "path": "/w/big.txt", "oldText": null, "newText": big}]})), &mut ctx);
+        let wr2 = &ctx.turns[ctx.turns.len() - 1];
+        assert_eq!((wr2.text.as_str(), wr2.truncated_patch_totals.as_deref()), ("Wrote big.txt +410", Some(&(410, 0))));
+    }
+
+    #[test]
+    fn agent_host_steps_keep_tool_changes_and_optional_results() {
+        let lines = [
+            json!({"role":"user","message":{"content":[{"type":"text","text":"<user_query>\nedit and run\n</user_query>"}]}}),
+            json!({"role":"assistant","message":{"content":[
+                {"type":"tool_use","id":"c1","name":"StrReplace","input":{"path":"/w/a.rs","old_string":"a\nb\nc","new_string":"a\nB\nD\nc"}},
+                {"type":"tool_use","id":"c2","name":"Write","input":{"path":"/w/n.rs","contents":"fn main() {}\n"}},
+                {"type":"tool_use","id":"c3","name":"Delete","input":{"path":"/w/old.rs"}},
+                {"type":"tool_use","id":"c4","name":"Shell","input":{"command":"echo a\necho b","description":"Print","working_directory":"/w/sub"}}
+            ]}}),
+            // streaming-messages-json / claude-style tool_result when present:
+            json!({"type":"user","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"c4","is_error":true,"content":(1..=10).map(|i| format!("err {i}")).collect::<Vec<_>>().join("\n")}
+            ]}}),
+        ];
+        let file = std::env::temp_dir().join(format!("mallee-grok-host-steps-{}.jsonl", std::process::id()));
+        std::fs::write(&file, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        let turns = host(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!((turns[1].text.as_str(), turns[1].file.as_str(), turns[1].status.as_str()), ("Edited a.rs +2 −1", "/w/a.rs", "ok"));
+        assert_eq!(turns[1].patch, " a\n-b\n+B\n+D\n c");
+        assert_eq!(turns[1].wrote, ["B", "D"]);
+        assert_eq!((turns[2].text.as_str(), turns[2].file.as_str(), turns[2].patch.as_str()), ("Wrote n.rs +1", "/w/n.rs", "@@ -0,0 +1,1 @@\n+fn main() {}"));
+        assert_eq!((turns[3].text.as_str(), turns[3].file.as_str()), ("Deleted old.rs", "/w/old.rs"));
+        assert_eq!((turns[4].text.as_str(), turns[4].note.as_str(), turns[4].described.as_deref(), turns[4].folder.as_deref()), ("Ran echo a", "echo a\necho b", Some("Print"), Some("/w/sub")));
+        assert_eq!((turns[4].status.as_str(), turns[4].lines, turns[4].output.lines().count()), ("error", 10, crate::OUTPUT_LINES));
     }
 }

@@ -16,8 +16,8 @@ from web_long import begins_in_terminal, got, once, right_of
 from web_pages import with_mallee
 
 WORDS = "And the fence"
-UNSURE = "pi is there, but Mallee can't tell whether it still shows this conversation. Nothing was sent. Send it in pi's own terminal."
-WORKS = "is working, and Mallee can't tell until it is done which conversation it shows. Nothing was sent. Send it again then, or in pi's own terminal."
+UNSURE = "pi is there, but Mallee can't tell whether it still shows this thread. Nothing was sent. Send it in pi's own terminal."
+WORKS = "is working, and Mallee can't tell until it is done which thread it shows. Nothing was sent. Send it again then, or in pi's own terminal."
 
 
 def changed(text: str, *pairs: tuple[str, str]) -> str:

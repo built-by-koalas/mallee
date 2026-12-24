@@ -114,7 +114,7 @@ def unfold(w: Window) -> None:
 
 
 def older_threads(browser: Browser, m: Mallee) -> None:
-    """131 conversations in one folder: one that the list doesn't show opens by its address."""
+    """131 threads in one folder: one that the list doesn't show opens by its address."""
     convs = [at_rest(m, f"Shelf {n:03}: count what is left", f"There are {n} left on it", 2 + n / 24) for n in range(1, 132)]
     with window(browser, m) as w:
         rules = Rules(w)
@@ -179,7 +179,7 @@ LAST = '    write("assistant", [dict(type="text", text="Reply to " + words)])\n'
 
 # How often each of these words stands in the conversation, in every frame that is drawn: [ms, how often each] whenever that changes.
 LOOKS = """begins => { window.looks = []; let was = ""; const look = () => {
-    const words = document.querySelector('[role=region][aria-label=Conversation]')?.innerText ?? "";
+    const words = document.querySelector('[role=region][aria-label=Thread]')?.innerText ?? "";
     const now = begins.map(b => words.split(b).length - 1), text = String(now);
     if (text !== was) { was = text; window.looks.push([Math.round(performance.now()), now]); }
     requestAnimationFrame(look); }; look(); }"""

@@ -1119,7 +1119,7 @@ fn words_for_another_agent_go_to_no_other_conversation() {
         assert!(app.queued[0].telling == Telling::Now);
         // not known as it was written: yours, whatever is known later, and after a restart
         let mut app = queue("");
-        assert!(app.session.note.contains("does not say which conversation"), "{}", app.session.note);
+        assert!(app.session.note.contains("does not say which thread"), "{}", app.session.note);
         rests(&mut app, "t2");
         assert_eq!(for_side(&app), [("one", false)]);
         drop(app);
@@ -1133,7 +1133,8 @@ fn words_for_another_agent_go_to_no_other_conversation() {
             rests(&mut app, "t1");
             app.told(app.queued[0].id, "side".into(), Err(why));
             assert_eq!(for_side(&app), [("one", false)]);
-            assert!(app.session.note.contains("conversation"), "{}", app.session.note);
+            // (mux::ANOTHER keeps the old word: an older mallee on another machine says it, and it is matched)
+            assert!(app.session.note.contains("conversation") || app.session.note.contains("thread"), "{}", app.session.note);
         }
         // an opencode whose window does not say it, whatever is remembered of it
         fresh();
@@ -1478,7 +1479,7 @@ fn words_are_for_the_conversation_there_when_they_were_written() {
         let early = (waits("its task"), mux::capture(&pane).contains("EARLY"), waits(""));
         let screen = mux::capture(&pane);
         tmux::run(&["kill-session", "-t", &format!("={}", tmux::session(&tree.path))]).unwrap();
-        assert!(still, "it went, or waits for another conversation");
+        assert!(still, "it went, or waits for another thread");
         assert_eq!((here, its_own, there), (true, false, (true, false)), "{screen}");
         assert!(stopped, "{screen}");
         assert_eq!(early, (true, false, false), "{screen}");

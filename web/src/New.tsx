@@ -5,9 +5,10 @@ import { Field, NEW_LINE } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import type { Link } from "./link.ts";
-import { bothIn, inProject, KOALA, places, repeats, type Where } from "./places.ts";
+import { bothIn, inProject, KOALA, lost, places, repeats, type Where } from "./places.ts";
 import { lastNameOf } from "./start/logic.ts";
-import { offered, whyNotNamed } from "./switch/logic.ts";
+import { offered } from "./switch/logic.ts";
+import { Models } from "./switch/Models.tsx";
 import { Top } from "./Top.tsx";
 import { Tip } from "./ui/Tip.tsx";
 import type { Agent, Places, Row } from "./wire.ts";
@@ -25,6 +26,11 @@ export function New(props: { project: string | undefined; /** none yet: what fit
   desk.startsBeside = undefined;
   const [chosen, choose] = useState<Partial<Where>>(beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
+  // The model the person picked from the list here: one that is let go is said, not swapped in silence.
+  const [mine, setMine] = useState<string>();
+  const [listing, setListing] = useState(false);
+  const modelButton = useRef<HTMLButtonElement>(null);
+  const unlist = (): void => { setListing(false); modelButton.current?.focus(); };
   // (of the copy that is made; empty: mallee names it after the words)
   const [branch, setBranch] = useState(desk.undecided?.branch ?? "");
   useEffect(() => {
@@ -44,7 +50,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
   const held = home ? "" : branch;
   const same = (text: string): boolean => again && !(home && desk.undecided?.branch) && desk.undecided?.text === text && !desk.box(NEW).files?.length && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
   const shown = useRef<{ project: string | undefined; agent: string }>(undefined);
-  const at = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }, shown.current) : undefined;
+  const at = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }, shown.current, props.agents) : undefined;
   if (at?.agent) shown.current = { project: at.project?.id, agent: at.agent.name };
   const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
   const added = (box.files?.length ?? 0) > 0;
@@ -70,6 +76,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
     props.onStart(params);
   };
   const pick = (more: Partial<Where>): void => choose({ ...chosen, ...more });
+  const dropped = at && chosen.model === mine ? lost(mine, at, new Date()) : undefined;
   // (one that was just added is a whole path in the address)
   const name = at?.project?.name ?? (props.project && lastNameOf(props.project));
   // (over a reload only the start nobody knows of has it)
@@ -101,8 +108,19 @@ export function New(props: { project: string | undefined; /** none yet: what fit
                 {at && (
                   <>
                     <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
-                    <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={[...(at.agent ? [] : [["", "Choose an agent"] as [string, string]]), ...at.agents.map((a): [string, string] => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name]), ...at.missing.map((name): [string, string, string] => [name, name, "not on this computer yet"])]} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
-                    {at.agent && at.agent.models.length > 0 && <Pick label="Model" own={at.agent.name} value={at.model} of={[["", at.agent.model || "model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
+                    <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={[...(at.agent ? [] : [["", "Choose an agent"] as [string, string]]), ...at.agents.map((a): [string, string] => [a.name, a.signed_in === false ? `${a.name} (needs a sign-in)` : a.name]), ...at.missing.map((name): [string, string, string] => [name, name, "not on this computer yet"])]} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
+                    {at.agent && at.agent.models.length > 0 && (
+                      <span class="pick">
+                        <button type="button" ref={modelButton} aria-label={`Model: ${at.model === "" ? "default" : at.model}`} aria-haspopup="dialog" aria-expanded={listing} disabled={starting} onClick={() => (listing ? unlist() : setListing(true))}
+                          // (a press leaves the keyboard where it is: the list would close as it left, and the press open it again)
+                          onMouseDown={(e) => e.preventDefault()}
+                          // (Enter held from a choice in the list mustn't open it again)
+                          onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}>
+                          {at.model === "" ? at.agent.model || "model" : at.agent.models.find((m) => m.id === at.model)?.label || at.model}
+                        </button>
+                        <Icon of="updown" />
+                      </span>
+                    )}
                     {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" sign={<Icon of="effort" />} own={at.agent.name} value={at.effort} of={[["", "effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
                     {!koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
                     {!koala && !home && at.where === undefined && <label class="branch">New branch <input type="text" value={branch} readOnly={starting} placeholder="named after your words" autocapitalize="off" autocomplete="off" spellcheck={false} onInput={(e) => setBranch(e.currentTarget.value)} /></label>}
@@ -115,7 +133,9 @@ export function New(props: { project: string | undefined; /** none yet: what fit
               <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>
+          {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); setMine(model); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
+          {dropped !== undefined && <p class="note bad" role="alert">{dropped}</p>}
           {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
           {box.sent.map((s) => (
             <p key={s.key} class="note bad" role="status">

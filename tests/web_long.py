@@ -629,6 +629,7 @@ while True:
         n += 1
         continue
     typed += os.read(0, 65536).decode(errors="ignore")
+    if not typed: time.sleep(.3)   # (its terminal has hung up: a read comes back at once and empty, for ever)
     for part in re.findall(r"\033\[20[01]~|\033\[[0-9;]*[A-Za-z~]|\033|\r|[^\033\r]+", typed):
         if not asking and given and time.monotonic() < given + 5: write(home / "after", json.dumps(part) + "\n")
         if asking:
@@ -744,7 +745,7 @@ def begins_in_terminal(m: Mallee, agent: str, words: str, stay: bool = False) ->
     t.expect("PROJECTS")
     time.sleep(1)
     t.click("    New thread  ")
-    t.expect("New conversation")
+    t.expect("work on?")   # (the sidebar says "New thread" before the page is there)
     t.keys("/agent " + agent, "Enter")
     t.expect(f"What should {agent} work on?")
     t.keys("-l", words)
@@ -773,7 +774,8 @@ def must_refuse(m: Mallee, agent: str) -> bool:
 
 def refused(said: str) -> None:
     said = said.replace("\u2019", "'")
-    for part in ("doesn't say which conversation it shows", "Nothing was sent"): assert part in said, f"refused without {part!r}: {said[-420:]}"
+    bare = "".join(said.split())   # (a terminal wraps where the line ends, inside a word too)
+    for part in ("doesn't say which thread it shows", "Nothing was sent"): assert "".join(part.split()) in bare, f"refused without {part!r}: {said[-420:]}"
 
 
 def both_arrive(m: Mallee, agent: str, both: dict[str, list[str]]) -> None:

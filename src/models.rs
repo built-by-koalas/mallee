@@ -99,6 +99,28 @@ pub struct CatalogModel {
     pub why: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
+}
+
+/// What is left of a plan window, as last read: never asked for here.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Left {
+    pub percent: u8,
+    /// "5 hours", "week"
+    pub window: String,
+    pub as_of: String,
+}
+
+/// The tightest window that says how much is used: of all of the agent's models, or, where one names `model`, of every
+/// window that holds for it. None for a model none names: the agent's says it.
+fn left_of(limits: &[mallee_threads::usage::Limit], account: &str, model: Option<&str>) -> Option<Left> {
+    if let Some(m) = model && !limits.iter().any(|l| l.account == account && l.used_percent.is_some() && !l.models.is_empty() && l.holds_for(m)) { return None; }
+    let (used, l) = limits.iter()
+        .filter(|l| l.account == account && match model { Some(m) => l.holds_for(m), None => l.models.is_empty() })
+        .filter_map(|l| Some((l.used_percent?, l)))
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some(Left { percent: (100.0 - used).clamp(0.0, 100.0) as u8, window: l.name.clone(), as_of: crate::types::rfc3339(l.as_of) })
 }
 
 /// One agent in `mallee agents` output, keeping every field of `agents::AgentInfo`.
@@ -116,6 +138,8 @@ pub struct CatalogAgent {
     pub switches: &'static str,
     pub models: Vec<CatalogModel>,
     pub more: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
 }
 
 /// One rule entry from `models.toml`: `"agent:model" = "text"`.
@@ -989,6 +1013,7 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                             usable,
                             why,
                             until,
+                            left: None,
                         },
                     )
                 })
@@ -1005,6 +1030,7 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
                 switches: crate::agents::switches(&a.name),
                 models: models.into_iter().map(|(_, _, m)| m).collect(),
                 more: 0,
+                left: None,
             }
         })
         .collect()
@@ -1089,6 +1115,11 @@ fn endless(limits: &[mallee_threads::usage::Limit], model: &str) -> bool {
 /// limits) and `usage::limits` (marking unknown-end reached limits without forbidding), with no new
 /// file reader. Reads agent files: call off the terminal's screen thread.
 pub fn mark_limits(entries: &mut [CatalogAgent]) {
+    for a in entries.iter_mut().filter(|a| a.installed) {
+        let limits = mallee_threads::usage::limits(&a.name);
+        a.left = left_of(&limits, "", None);
+        for m in &mut a.models { m.left = left_of(&limits, "", Some(&m.id)); }
+    }
     mark_limits_with(entries, |agent, model| {
         if let Some((words, ends)) = crate::acts::at_limit(agent, "", model) {
             return Some((words, Some(crate::types::rfc3339(ends)), true));
@@ -1121,6 +1152,20 @@ pub fn model_detail(m: &CatalogModel) -> String {
         parts.push(m.why.clone());
     }
     parts.join("  · ")
+}
+
+/// What is left for this model on the account that has `conversation` ("" the usual one), as last read; "" no model named.
+/// Reads agent files: not on a screen's thread.
+pub fn left_now(agent: &str, conversation: &str, model: &str) -> Option<Left> {
+    let limits = mallee_threads::usage::limits(agent);
+    let account = mallee_threads::usage::account_of(agent, conversation);
+    left_of(&limits, &account, Some(model)).filter(|_| !model.is_empty()).or_else(|| left_of(&limits, &account, None))
+}
+
+/// "62% of the week left, as of 00:30", on this computer's clock.
+pub fn left_says(l: &Left) -> String {
+    let at = crate::types::seconds(&l.as_of).map(|at| crate::readers::clock(at, crate::session::now(), crate::readers::offset)).unwrap_or_default();
+    format!("{}% of the {} left, as of {at}", l.percent, l.window)
 }
 
 /// Formats agents and models for `mallee agents` and MCP `models`.
@@ -1172,7 +1217,12 @@ pub fn format_catalog(agents: &[CatalogAgent], only: Option<&str>, words: &str, 
         let width = shown.iter().map(|m| m.id.len()).max().unwrap_or(0).max(12);
         for (i, m) in shown.iter().enumerate() {
             let lead = if i == 0 { format!("{:<9}", a.name) } else { "         ".to_string() };
-            let detail = model_detail(m);
+            let mut detail = model_detail(m);
+            // (the agent's own window once, on its first row)
+            if let Some(l) = m.left.as_ref().or(a.left.as_ref().filter(|_| i == 0)) {
+                if !detail.is_empty() { detail.push_str("  · "); }
+                detail.push_str(&left_says(l));
+            }
             if detail.is_empty() {
                 out.push_str(&format!("{lead}{}\n", m.id));
             } else {
@@ -2374,5 +2424,20 @@ mod tests {
         let mini = mallee_threads::usage::Limit { name: "limit".into(), used_percent: None, resets_at: None, reached: true, models: vec!["openai-codex/gpt-5.4-mini".into()], account: String::new(), from: "", as_of: 0 };
         let marked = ["openai-codex/gpt-5.4-mini", "openai-codex/gpt-5.4", "gpt-5.4", ""].map(|model| endless(std::slice::from_ref(&mini), model));
         assert_eq!(marked, [true, false, false, false]);
+    }
+
+    #[test]
+    fn what_is_left_is_the_tightest_window_read() {
+        let limit = |name: &str, used, models: &[&str]| mallee_threads::usage::Limit { name: name.into(), used_percent: used, resets_at: None, reached: false,
+            models: models.iter().map(|m| m.to_string()).collect(), account: String::new(), from: "shop", as_of: 0 };
+        let all = [limit("5 hours", Some(10.0), &[]), limit("week", Some(38.5), &[]), limit("plan", None, &[]), limit("week", Some(90.0), &["shop/"])];
+        let left = |m| left_of(&all, "", m).map(|l| (l.percent, l.window));
+        assert_eq!(left(None), Some((61, "week".to_string())));
+        assert_eq!(left(Some("shop/one")), Some((10, "week".to_string())));
+        assert_eq!(left(Some("other/one")), None);
+        // a model's own window never shows more than the agent's leaves it
+        let loose = [limit("week", Some(95.0), &[]), limit("week", Some(20.0), &["shop/"])];
+        assert_eq!(left_of(&loose, "", Some("shop/one")).map(|l| l.percent), Some(5));
+        assert_eq!(left_of(&[limit("week", None, &[])], "", None), None);
     }
 }

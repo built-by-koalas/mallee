@@ -373,7 +373,7 @@ fn removal_freezes_immediately_never_revives_on_regrant_and_rotates_cleanly() {
     s.ada.changed(s.path(), "lab", json!({"action":"group_add","group":"design","account":"bo"}));
     s.ada.changed(s.path(), "lab", json!({"action":"thread_share","thread":"l","kind":"group","target":"design"}));
     // Removing only the direct grant preserves access (overlapping group grant remains) and does NOT freeze.
-    s.ada.changed(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
+    s.ada.kept(s.path(), "lab", json!({"action":"thread_unshare","thread":"l","kind":"account","target":"bo"}));
     assert_eq!(s.pipe().request(&s.ada.append_json("lab/l", "still-open", &[0]))["op"], "stored");
     assert_eq!(bo.pipe(s.path()).request(READ)["op"], "event");
     // Removing the last route (group unshare) freezes immediately and severs bo.

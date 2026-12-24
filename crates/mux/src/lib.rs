@@ -29,6 +29,22 @@ use herdr::Herdr;
 use session::What;
 use std::collections::BTreeMap;
 
+/// Grok Build draws a sidebar of its own left of its conversation (New Agent, Projects, Sessions), parted by a rule of its
+/// own on every row. What reads a screen reads only what is right of that rule, so nothing else has to know of a sidebar.
+/// A rule that a single row lacks, or with no "New Agent" left of it, is not it: a table or a tree in a person's words stays.
+pub fn one_pane(screen: String) -> String {
+    use unicode_width::UnicodeWidthStr;
+    let rows: Vec<&str> = screen.lines().collect();
+    let at = |row: &str| row.split_once('│').map(|(left, _)| left.width());
+    let Some(column) = rows.first().and_then(|row| at(row)).filter(|c| *c >= 10) else { return screen };
+    if !rows.iter().all(|row| at(row) == Some(column)) || !rows.iter().any(|row| row.split_once('│').is_some_and(|(left, _)| left.trim() == "+ New Agent")) {
+        return screen;
+    }
+    let mut kept: String = rows.iter().filter_map(|row| row.split_once('│')).map(|(_, right)| format!("{right}\n")).collect();
+    if !screen.ends_with('\n') { kept.pop(); }
+    kept
+}
+
 /// A multiplexer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mux {
@@ -223,9 +239,9 @@ impl Mux {
     pub fn capture(self, pane: &str) -> String {
         match self {
             Mux::Tmux => tmux::capture(pane),
-            Mux::Hc => hc::capture(pane),
-            Mux::Kitty => kitty::capture_back(pane, false, 0).unwrap_or_default(),
-            Mux::Rex => rex::capture_back(pane, false, 0).unwrap_or_default(),
+            Mux::Hc => one_pane(hc::capture(pane)),
+            Mux::Kitty => one_pane(kitty::capture_back(pane, false, 0).unwrap_or_default()),
+            Mux::Rex => one_pane(rex::capture_back(pane, false, 0).unwrap_or_default()),
             // Ghostty reads no screen out: nothing, as for a pane that is gone
             Mux::Ghostty => String::new(),
         }

@@ -508,6 +508,8 @@ impl Home {
             // (the terminal's own stream has no thread open)
             "mode" if thread.is_some() => return self.change_mode(s, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
+            // (the browser alone draws one)
+            "picture" if self.web => return self.to_open(s, method, p, id),
             "commands" | "names" | "here" if self.web => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
@@ -718,7 +720,7 @@ impl Home {
         }
         let Some(o) = s.opened.as_ref().filter(|o| o.is(thread)) else { return Some(Err(Refusal::Gone)) };
         if method == "plan" { return Some(plan(s)); }
-        if matches!(method, "review" | "fix") && let Some(machine) = o.elsewhere() {
+        if matches!(method, "review" | "fix" | "picture") && let Some(machine) = o.elsewhere() {
             return Some(Err(Refusal::Unsupported(format!("Its changes are on {machine}. Open the thread there."))));
         }
         if matches!(method, "commands" | "names" | "here") {
@@ -757,11 +759,17 @@ impl Home {
             self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::read(&folder)))); });
             return None;
         }
+        if method == "picture" {
+            let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
+            let (path, before) = (p["path"].as_str().unwrap_or("").to_owned(), p["before"] == true);
+            self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::picture(&folder, &path, before)))); });
+            return None;
+        }
         if o.starting.is_some() { return Some(Err(Refusal::Busy("Its agent is starting. Nothing was sent.".into()))); }
         // "Go on" is said to what stopped after this message, by its time: a turn's number isn't the same in every window
         if let Some(at) = p["goes_on"].as_str() {
             let last = s.live.values().rev().map(|t| &**t).chain(s.before.iter().rev()).find(|t| t.kind == "asked");
-            let Some(last) = last else { return Some(Err(Refusal::Busy("Its conversation isn't read yet. Nothing was sent. Try again in a moment.".into()))) };
+            let Some(last) = last else { return Some(Err(Refusal::Busy("Its thread isn't read yet. Nothing was sent. Try again in a moment.".into()))) };
             if at.is_empty() || at != last.at { return Some(Err(Refusal::WentOn)); }
         }
         if method.starts_with("plan-") {
@@ -845,7 +853,7 @@ impl Home {
     fn resume(&mut self, s: &mut Session, words: String, plan: Option<(crate::plan::Plan, crate::plan::Reply)>, chosen: Option<(String, String)>) -> Result<Value, Refusal> {
         let Some(o) = &mut s.opened else { return Err(Refusal::Gone) };
         let head = head(&o.t);
-        if head.id.is_empty() || head.conv.file.as_os_str().is_empty() { return Err("There is no conversation to resume.".into()); }
+        if head.id.is_empty() || head.conv.file.as_os_str().is_empty() { return Err("There is no thread to resume.".into()); }
         // held until its agent says it has the conversation: a phone that lost this connection asks on another
         let held = held(&crate::config_file("phone-resumes"), &format!("{}:{}", head.agent, head.id)).map_err(Refusal::Busy)?;
         // taken up since, on the desktop or by an earlier say: shown as it is now, and nothing sent
@@ -859,7 +867,7 @@ impl Home {
         // the agent it was listed with still runs, and nothing says which conversation it has: a second one must not start
         if let Some(old) = o.t.pane.as_ref().filter(|_| o.t.row.live)
             && mux::all_panes().iter().any(|p| p.id == old.id && p.pid == old.pid && p.alive != Some(false) && p.conversation().is_empty()) {
-            return Err("Its agent may still have this conversation open. Nothing was sent. Say it on its machine.".into());
+            return Err("Its agent may still have this thread open. Nothing was sent. Say it on its machine.".into());
         }
         mux::can_resume(&head.conv, &mux::try_all_panes()?)?;
         if !Path::new(&head.cwd).is_dir() { return Err("Its folder is gone, so it can't be resumed.".into()); }
@@ -1316,7 +1324,7 @@ mod tests {
         s.opened.as_mut().unwrap().starting = None;
         // refused before its agent starts: why, with a code, for nothing was typed
         let file = std::mem::take(&mut s.opened.as_mut().unwrap().t.head.conv.file);
-        for (text, why) in [("And the plums", "There is no conversation to resume."), ("\u{1b}[A", "Remove control characters from the message.")] {
+        for (text, why) in [("And the plums", "There is no thread to resume."), ("\u{1b}[A", "Remove control characters from the message.")] {
             assert_eq!(ask(&mut home, &mut s, 4, "say", json!({"thread": "claude:a", "text": text}))[0], json!({"id": 4, "code": "busy", "error": why}));
         }
         s.opened.as_mut().unwrap().t.head.conv.file = file;
@@ -1429,7 +1437,7 @@ mod tests {
         assert_eq!(error(&mut home, &mut s), crate::switching::GOING);
         let epoch = s.target().epoch;
         s.take(Msg::Ended(epoch, String::new()));
-        assert_eq!(error(&mut home, &mut s), "There is no conversation to resume.");
+        assert_eq!(error(&mut home, &mut s), "There is no thread to resume.");
         // Stop on either of them, and on no third
         s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
         let stop = |pane: &str, pid: u32| json!({"thread": "claude:a", "target": {"pane": pane, "pid": pid, "agent": "claude", "conv": "a"}});
@@ -2030,7 +2038,7 @@ mod tests {
         let listed = pane("codex", "", "Fix it");
         assert!(still(&listed, &listed) && !still(&listed, &pane("codex", "", "Another")));
         assert!(!still(&listed, &pane("codex", "B", "Fix it")), "its hook says one: the next list tells which");
-        assert!(still(&pane("codex", "A", "Fix it"), &pane("codex", "A", "Fixed")), "named anew, in the same conversation");
+        assert!(still(&pane("codex", "A", "Fix it"), &pane("codex", "A", "Fixed")), "named anew, in the same thread");
         // one mallee started, or a sub: its conversation can be known a moment later
         let own = |conv: &str| mux::Pane { terminal: None, ..pane("claude", conv, "") };
         assert!(still(&own(""), &own("A")) && still(&own("A"), &own("A")) && !still(&own("A"), &own("B")));

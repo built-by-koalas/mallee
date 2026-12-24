@@ -10,7 +10,7 @@ An **agent** is a coding tool you already use: Claude Code, Codex, agy, grok, op
 
 ![koala splitting one request between two agents](screens/koala.png)
 
-To talk to one agent in this checkout instead, run `mallee --here`, `mallee claude` or `mallee codex`, or pick it from **New conversation**.
+To talk to one agent in this checkout instead, run `mallee --here`, `mallee claude` or `mallee codex`, or pick it from **New thread**.
 
 ## Projects and worktrees
 
@@ -20,7 +20,7 @@ New worktrees sit beside the main checkout. Their folders can take names from a 
 
 ## Threads
 
-A **thread** is one conversation with one agent. Mallee reads every agent's own transcripts, so all of a project's threads, from every agent, are searchable in one place: **Ctrl+Z** then **L**, or `mallee thread search <words>`.
+A **thread** is one talk with one agent. Mallee reads every agent's own transcripts, so all of a project's threads, from every agent, are searchable in one place: **Ctrl+Z** then **L**, or `mallee thread search <words>`.
 
 ## Sessions
 
@@ -32,4 +32,4 @@ A **stack** is a chain of branches, each built on the one below: a schema change
 
 ## Machines
 
-A **machine** is another computer you reach over SSH, such as a build server. With mallee on both ends, you can start a worktree there, see its agents from here, and move a conversation and its work between them. See [Other machines](remote.md).
+A **machine** is another computer you reach over SSH, such as a build server. With mallee on both ends, you can start a worktree there, see its agents from here, and move a thread and its work between them. See [Other machines](remote.md).

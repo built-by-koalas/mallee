@@ -230,7 +230,14 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     if sessions {
         s.phone_home();
         let tx = s.tx.clone();
-        thread::spawn(move || agents::discover(|list| { let _ = tx.send(Msg::Agents(list)); }));
+        thread::spawn(move || {
+            agents::discover(|list| { let _ = tx.send(Msg::Agents(list)); });
+            // (a model that is new or gone, and what is left: looked at each minute, said when it reads otherwise)
+            loop {
+                thread::sleep(Duration::from_secs(60));
+                if tx.send(Msg::Agents(agents::all())).is_err() { return; }
+            }
+        });
     } else if s.phone_lease.is_none() { let _ = crate::hooks::ensure(); }
     let tx = s.tx.clone();
     thread::spawn(move || {
@@ -353,6 +360,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
     let mut said = Said::default();
     if let Some(hello) = hello { say(&mut out, &hello)?; }
     say(&mut out, &opened(s))?;
+    let mut agents_told = Value::Null;
     let mut watching = false;
     let mut next = None;
     'session: loop {
@@ -371,8 +379,13 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
             if s.sessions && let Msg::Agents(list) = &msg {
                 let host = home.as_ref().map_or("this computer", |h| h.host.as_str());
                 // (a phone chooses among whole names, and shows no rules)
-                let told = if home.as_ref().is_some_and(|h| h.web) { catalog_agents(list, host, &s.recent) } else { told_agents(list, host) };
-                say(&mut out, &json!({"event":"agents", "agents":told}))?;
+                let mut told = if home.as_ref().is_some_and(|h| h.web) { catalog_agents(list, host, &s.recent) } else { told_agents(list, host) };
+                // (a phone reads no `usable`, and would offer it)
+                if home.as_ref().is_some_and(|h| h.web) { with_gone(&mut told, &agents_told); }
+                if told != agents_told {
+                    say(&mut out, &json!({"event":"agents", "agents":told}))?;
+                    agents_told = told;
+                }
             }
             if matches!(msg, Msg::Request(_)) {
                 next = Some(msg);
@@ -513,6 +526,23 @@ pub(crate) fn catalog_agents(agents: &[agents::AgentInfo], machine: &str, recent
     let mut told = json!(entries);
     say_missing(&mut told, machine);
     told
+}
+
+/// A model its agent listed the last time and doesn't now is told once more, as one that can't be taken. An agent that
+/// lists none couldn't be asked.
+fn with_gone(told: &mut Value, before: &Value) {
+    for a in told.as_array_mut().into_iter().flatten() {
+        let name = a["name"].as_str().unwrap_or("").to_string();
+        let Some(was) = before.as_array().and_then(|all| all.iter().find(|w| w["name"] == name.as_str())) else { continue };
+        let Some(now) = a["models"].as_array_mut().filter(|m| !m.is_empty()) else { continue };
+        let why = format!("no longer listed by {name}");
+        for m in was["models"].as_array().into_iter().flatten() {
+            if m["why"] == why.as_str() || now.iter().any(|n| n["id"] == m["id"]) { continue; }
+            let mut gone = m.clone();
+            (gone["usable"], gone["why"]) = (json!(false), json!(why));
+            now.push(gone);
+        }
+    }
 }
 
 /// The agents as a phone is told them: one that isn't there says so, and where.
@@ -684,7 +714,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     }
     match method {
         "open" | "attach" if s.koala_project.is_some() => {
-            return Err("Use reconnect with the saved koala conversation and pane.".into());
+            return Err("Use reconnect with the saved koala thread and pane.".into());
         }
         "attach" => {
             let group = p["group"].as_u64().and_then(|g| u32::try_from(g).ok()).ok_or("attach needs a foreground process")?;
@@ -706,7 +736,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         }
         "say" => s.say(text("text").ok_or("say: no text")?),
         "shared_say" => {
-            let id = text("conv").ok_or("missing conversation")?;
+            let id = text("conv").ok_or("missing thread")?;
             let agent = text("agent").ok_or("missing agent")?;
             let words = text("text").ok_or("empty shared prompt")?;
             let target = s.starting.as_ref().map_or(s.conv.as_ref(), |st| st.conv.as_ref());
@@ -715,7 +745,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                 || s.busy || s.state.asks.is_some() || s.state.sign_in || s.hand_next.is_some()
                 || s.pending.is_some() || words.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
             {
-                return Err("Check the original agent, conversation and pending permissions before sending".into());
+                return Err("Check the original agent, thread and pending permissions before sending".into());
             }
             s.say(words);
         }
@@ -1492,5 +1522,19 @@ mod tests {
                 assert!(m["why"].as_str().is_some_and(|w| w.contains("models.toml")));
             }
         }
+    }
+
+    #[test]
+    fn a_model_that_is_gone_is_told_once_more() {
+        let list = |ids: &[&str]| json!([{"name": "agy", "models": ids.iter().map(|id| json!({"id": id, "usable": true})).collect::<Vec<_>>()}]);
+        let mut told = list(&["shop-one"]);
+        with_gone(&mut told, &list(&["shop-one", "shop-two"]));
+        assert_eq!(told[0]["models"][1], json!({"id": "shop-two", "usable": false, "why": "no longer listed by agy"}));
+        let mut next = list(&["shop-one"]);
+        with_gone(&mut next, &told);
+        assert_eq!(next, list(&["shop-one"]));
+        let mut unasked = list(&[]);
+        with_gone(&mut unasked, &list(&["shop-one"]));
+        assert_eq!(unasked, list(&[]));
     }
 }

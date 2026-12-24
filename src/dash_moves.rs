@@ -461,8 +461,8 @@ fn claudes_plan_takes_no_yes_from_its_row() {
         let mut t = Terminal::new(TestBackend::new(140, 40)).unwrap();
         t.draw(|f| super::view::draw(&mut app, f)).unwrap();
         let screen = t.backend().to_string();
-        assert!(screen.contains("Open conversation to review and answer") && !screen.contains("answered yes without you"), "{screen}");
-        for n in 1..=3 { assert!(app.answer_row(&key, n).unwrap_err().contains("Open this conversation"), "{n}"); }
+        assert!(screen.contains("Open thread to review and answer") && !screen.contains("answered yes without you"), "{screen}");
+        for n in 1..=3 { assert!(app.answer_row(&key, n).unwrap_err().contains("Open this thread"), "{n}"); }
         assert!(sent(&app).is_empty());
     });
 }

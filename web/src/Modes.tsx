@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Link } from "./link.ts";
 import { Icon } from "./Marks.tsx";
-import { allows, freest, loosens, modeOf, ranked, strayed, titled } from "./modes.ts";
+import { allows, askHint, freest, loosens, modeOf, ranked, strayed, titled } from "./modes.ts";
 import type { ModeOf, OpenState } from "./wire.ts";
 import type { Open } from "./world.ts";
 import "./modes.css";
@@ -56,10 +56,11 @@ export function useModes(open: Open, ask: Link["ask"], up: boolean): Moding | un
 /** Shows the mode, and opens the menu. */
 export function ModeButton({ state, shown, show }: Moding) {
   const free = modeOf(state.agent, state.mode)?.free;
+  const hint = askHint(state.agent, state.may);
   return (
-    <button type="button" class="mode-tap" data-mode aria-haspopup="menu" aria-expanded={shown} title={free}
+    <button type="button" class="mode-tap" data-mode aria-haspopup="menu" aria-expanded={shown} title={free ?? hint}
       onKeyDown={(e) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }} onClick={() => show(!shown)}>
-      <span class={free === undefined ? "mode" : "mode free"}>{modeOf(state.agent, state.mode)?.name ?? state.mode}<span class="hidden">{free}</span></span>
+      <span class={free === undefined ? "mode" : "mode free"}>{modeOf(state.agent, state.mode)?.name ?? state.mode}<span class="hidden">{free ?? hint}</span></span>
     </button>
   );
 }
@@ -124,6 +125,7 @@ export function ModeMenu({ state, modes, show, flies, up, put }: Moding) {
   return (
     <div key="menu" class="onbox modes" ref={menu} role="menu" aria-labelledby="mode-head" aria-busy={flies} onKeyDown={onKeyDown}>
       <h3 id="mode-head">What {state.agent} may do without asking</h3>
+      {askHint(state.agent, state.may) !== undefined && <p class="modes-why">{askHint(state.agent, state.may)}</p>}
       {why !== undefined && <p class="modes-why" id="mode-why">{why}</p>}
       {ranked(modes).map((m) => {
         const is = m.id === state.mode;
