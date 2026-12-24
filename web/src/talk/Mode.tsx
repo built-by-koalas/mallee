@@ -1,7 +1,7 @@
 // Canvas or Chat, as in the terminal. It is one mark on the page's root and the rest is talk.css: nothing is drawn anew at
 // the change, so the one box keeps its words, files, caret and the keyboard.
 import { useEffect, useState } from "preact/hooks";
-import type { ThreadId } from "../wire.ts";
+import type { LayoutTold, ThreadId } from "../wire.ts";
 import { local } from "../store.ts";
 import { goesToLine, turns, type Pressed } from "./keys.ts";
 
@@ -9,13 +9,32 @@ const root = document.documentElement;
 const hears = new Set<() => void>();
 const canvas = (): boolean => root.hasAttribute("data-canvas");
 
-// ponytail: what tui.toml says for `mode` isn't asked yet; it takes a new call, which b-review reads.
-root.toggleAttribute("data-canvas", local.get("mallee-mode") === "canvas");
+/** What tui.toml says, once the server has told it. */
+let told: LayoutTold | undefined;
+const look = () => told?.[canvas() ? "canvas" : "chat"];
+export const opensTools = (): boolean => look()?.tools === "expanded";
+export const opensThoughts = (): boolean => look()?.thoughts === "expanded";
 
-function turnTo(on: boolean): void {
+/** The layout, and what it hides: marks on the root, for talk.css. */
+function mark(on: boolean): void {
   root.toggleAttribute("data-canvas", on);
-  local.set("mallee-mode", on ? "canvas" : "chat");
+  root.toggleAttribute("data-no-tools", look()?.tools === "hidden");
+  root.toggleAttribute("data-no-thoughts", look()?.thoughts === "hidden");
+  root.toggleAttribute("data-no-stats", look()?.turn_stats === false);
   for (const hear of hears) hear();
+}
+mark(local.get("mallee-mode") === "canvas");
+
+/** At each connection. What was chosen in this browser wins over tui.toml's `mode`. */
+export function laid(now: LayoutTold | undefined): void {
+  if (!now) return;
+  told = now;
+  mark(local.get("mallee-mode") ? canvas() : now.mode === "canvas");
+}
+
+export function turnTo(on: boolean): void {
+  local.set("mallee-mode", on ? "canvas" : "chat");
+  mark(on);
 }
 
 /** The writing line, where it has the keyboard of itself: in Canvas, and not on a touch screen. */
@@ -57,4 +76,9 @@ export function Mode(_: { thread: ThreadId }) {
     <button type="button" aria-pressed={on === is} onPointerDown={(e) => e.preventDefault()} onClick={() => turnTo(is)}>{name}</button>
   );
   return <span class="layouts" role="group" aria-label="Layout">{choice("Canvas", true)}{choice("Chat", false)}</span>;
+}
+
+/** The same switch as a row of the thread's … menu, for a phone. */
+export function LayoutRow({ onDone }: { onDone: () => void }) {
+  return <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { onDone(); turnTo(!canvas()); }}><span class="cut">Switch to {canvas() ? "Chat" : "Canvas"}</span></button>;
 }
