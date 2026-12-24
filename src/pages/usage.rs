@@ -1424,4 +1424,25 @@ mod tests {
         });
     }
 
+
+    #[test]
+    fn today_after_midnight_is_counted_at_once_and_says_so() {
+        crate::plan_comments::alone("pages::usage::tests::today_after_midnight_is_counted_at_once_and_says_so", || {
+            let (mut app, _tx) = crate::plan_comments::app();
+            // opened the next morning: the first tick reads what is new
+            let mut opened = blank_page(sample_answer(30, None, false, false, false));
+            opened.last_read = None;
+            opened.tick(&mut app);
+            assert!(opened.quiet);
+            // and so does picking other days, not 15 s later
+            let mut page = blank_page(sample_answer(30, None, false, false, false));
+            page.set_days(1);
+            assert!(page.last_read.is_none());
+            page.answer = Some(sample_answer(1, Some(0), false, false, false));
+            let s = draw_text(&mut page, 80, 24);
+            let top = s.lines().next().unwrap();
+            assert!(top.contains("Counting, 0 of 30 days") && !top.contains("updated"), "{s}");
+        });
+    }
+
 }
