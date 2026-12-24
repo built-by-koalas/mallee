@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mallee_driver::headless;
+
+use crate::session::Detail;
 use mallee_driver::wire::{self, Event, Image, Kind, State, Status};
 
 /// The labels, kept in the folder. A folder without them is no thread: closed, or another's stream.
@@ -111,6 +113,17 @@ pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), Str
         self::label(pane, &format!("mallee_{label}"), word);
     }
     Ok(())
+}
+
+/// Another mode, by its protocol's own name for it.
+pub(crate) fn set_mode(pane: &str, mode: &str) -> Result<(), String> {
+    let dir = dir(pane);
+    let wire = wire::at(&dir);
+    let offered = wire.settings(&dir);
+    let setting = offered.iter().find(|s| s.kind == Kind::Mode).ok_or("Its mode can't be changed while it runs")?;
+    let choice = setting.choices.iter().find(|c| c.value.eq_ignore_ascii_case(mode) || c.name.eq_ignore_ascii_case(mode))
+        .ok_or_else(|| format!("It offers no mode {mode}"))?;
+    wire.set(&dir, &setting.id, &choice.value)
 }
 
 /// The pictures the words name by path, as a protocol takes them. Their paths stay in the words.
@@ -221,6 +234,28 @@ impl Heard {
     }
 }
 
+/// What the Inbox and the dashboard show of one, as read off a screen for the others: its last line, what it does and
+/// what it asks, from its stream.
+pub fn detail(pane: &str) -> Detail {
+    // what was heard of each, so that the next look reads only what is new
+    static HEARD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (Heard, String)>>> = std::sync::LazyLock::new(Default::default);
+    let dir = dir(pane);
+    let wire = wire::at(&dir);
+    let mut all = HEARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (heard, said) = all.entry(pane.to_string()).or_default();
+    if heard.hear(pane) {
+        *said = if heard.writing.is_empty() { wire.last_said(&dir) } else { heard.writing.clone() };
+    }
+    Detail {
+        pane: pane.into(),
+        said: said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().into(),
+        doing: heard.doing.clone(),
+        working: labelled(pane, "mallee_state") == "busy",
+        asks: wire.pending(&dir).map(|q| crate::types::Asks { prompt: Some(q.id), ..q.asks }),
+        ..Default::default()
+    }
+}
+
 /// What `mallee sub screen` shows of one: it has no screen, so its last words and what it does.
 pub(crate) fn screen(pane: &str) -> String {
     let mut heard = Heard::default();
@@ -254,6 +289,35 @@ mod tests {
         assert!(all().contains(&id) && !alive(&id));
         close(&id);
         assert!(!there(&id) && dir.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_inbox_shows_what_it_asks_and_said() {
+        let (id, dir) = fresh().unwrap();
+        let lines = [
+            serde_json::json!({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Looking.\nNow running it"}}}),
+            serde_json::json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}}),
+        ];
+        std::fs::write(dir.join("out.jsonl"), lines.map(|l| l.to_string() + "\n").concat()).unwrap();
+        std::fs::write(dir.join("in.jsonl"), "").unwrap();
+        open(&id, &[("mallee_agent", "claude")]).unwrap();
+        let d = detail(&id);
+        assert_eq!((d.pane.as_str(), d.said.as_str()), (id.as_str(), "Now running it"));
+        assert!(d.asks.is_some_and(|a| a.text.contains("Ran ls") && a.prompt.as_deref() == Some("r1")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_inbox_reads_only_what_is_new() {
+        let (id, dir) = fresh().unwrap();
+        let line = serde_json::json!({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Looking."}}}).to_string() + "\n";
+        std::fs::write(dir.join("out.jsonl"), &line).unwrap();
+        open(&id, &[("mallee_agent", "claude")]).unwrap();
+        assert_eq!(detail(&id).said, "Looking.");
+        // what was read is not read again: blanked, it is still known
+        std::fs::write(dir.join("out.jsonl"), " ".repeat(line.len())).unwrap();
+        assert_eq!(detail(&id).said, "Looking.");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

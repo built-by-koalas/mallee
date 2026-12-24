@@ -86,6 +86,8 @@ pub enum Msg {
     /// what the dashboard's reader read of each worktree here
     Details(HashMap<String, Detail>),
     InboxAnswered(String, Result<String, String>),
+    /// a thread moved to its own terminal (the pane to show) or back (none), beside the screen; or why it didn't
+    Moved(Result<Option<String>, String>),
     /// a thread as it was written when the person was asked whether to delete it: which look, and `kept::written`
     Written(u64, Result<String, String>),
     /// what came of the delete that was done beside the screen
@@ -3680,6 +3682,17 @@ impl Session {
 
     pub fn interrupt(&mut self) {
         if self.stopping.is_some() || self.stopped.is_some() { return; }
+        // over a protocol no key is pressed: the turn is stopped there, and what it asks is cancelled with it
+        let pane = self.pane();
+        if crate::wired::is(&pane) && !self.phone() {
+            if !matches!(mux::tagged(&pane, "state").as_str(), "busy" | "asks") { return self.note = "No turn to stop".into(); }
+            crate::acts::hold(&pane);
+            // off the screen's thread: an agent may take long to say its turn is stopped
+            let (tx, stream) = (self.tx.clone(), crate::wired::dir(&pane).to_string_lossy().into_owned());
+            thread::spawn(move || drop(tx.send(Msg::Failed(sub::wire_stop(&stream).map_or_else(|e| e, |()| "Stopped".into())))));
+            self.note = "Stopping…".into();
+            return;
+        }
         if self.state.asks.is_some() || self.state.sign_in {
             self.note = format!("{} is waiting for you", self.agent);
             return;
@@ -4131,6 +4144,16 @@ impl Session {
             self.note = format!("{} starts on {} with what you say next", self.agent, self.model);
             return Ok(Switch::Next);
         }
+        // over a protocol it is set there, also while it works: it holds from the next turn
+        let pane = self.pane();
+        if crate::wired::is(&pane) {
+            let (model, _) = self.allowed(model, effort)?;
+            crate::wired::set_model(&pane, &model, effort.unwrap_or("")).map_err(|e| Unsupported(format!("Not switched: {e}")))?;
+            (self.model, self.dirty) = (model, true);
+            if let Some(effort) = effort { self.effort = effort.into(); }
+            self.note = format!("{} is on {} from its next turn", self.agent, self.model);
+            return Ok(Switch::Next);
+        }
         let typed = agents::typed_switch(&self.agent, model, effort.unwrap_or("")).is_some();
         // (a turn, or one that waits for an answer, would be lost with an agent that is closed; one that is typed into takes
         // it in the middle of its turn, or not, each in its own way)
@@ -4225,6 +4248,14 @@ impl Session {
             return;
         }
         if self.state.asks.is_some() { return self.note = "Answer the question first".into(); }
+        let pane = self.pane();
+        if crate::wired::is(&pane) {
+            match crate::wired::set_mode(&pane, mode) {
+                Ok(()) => (self.mode, self.note, self.dirty) = (mode.into(), format!("{} in {mode} from its next turn", self.agent), true),
+                Err(e) => self.note = e,
+            }
+            return;
+        }
         // codex's own command: its modes are not read off its screen
         if self.agent == "codex" && mode == "plan" { return self.send("/plan"); }
         let target = self.target();

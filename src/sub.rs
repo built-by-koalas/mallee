@@ -653,6 +653,15 @@ fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
 }
 
+/// Whether the one just opened still runs a moment later; else it is closed, and the old one stays.
+fn stands(new: &str, old: &mux::Pane) -> Result<(), String> {
+    std::thread::sleep(Duration::from_millis(1500));
+    if mux::alive(new) { return Ok(()); }
+    let why = mux::last_said(new);
+    mux::close(new);
+    Err(format!("{} didn't come up: {why}. {} stays as it was.", old.agent, called(old)))
+}
+
 /// Says on the new pane that it took the old one's place with this conversation: a screen showing the old one moves
 /// over to it (switching::follows).
 fn takes_over(old: &str, new: &str, id: &str) {
@@ -660,16 +669,19 @@ fn takes_over(old: &str, new: &str, id: &str) {
     mux::tag(new, "replaced", &format!("{old} {} {id}", mux::pid(old).unwrap_or_default()));
 }
 
-/// The mode to take a thread on a screen up in, over its protocol: what its screen says now; where it says none, the one
-/// it was started in only if that is to ask. Never a looser one than it is in.
-fn mode_to_keep(said: Option<&str>, started: &str) -> Result<String, String> {
-    match said {
-        Some("plan") => Ok("plan".into()),
-        Some("accept edits") => Ok("edits".into()),
-        Some("manual") => Ok("ask".into()),
-        Some("auto") => Ok("auto".into()),
-        None if matches!(started, "" | "ask") => Ok(started.into()),
-        _ => Err("the mode it is in can't be told for sure, so it stays in its terminal".into()),
+/// The mode to take a thread on a screen up in, over its protocol: the person's last, by what its screen says. grok's
+/// and opencode's say it whenever they can be read, so where they say nothing nobody can tell; claude's and codex's say
+/// none in their asking one. Never a looser mode than it is in.
+fn mode_to_keep(agent: &str, said: Option<&str>, started: &str) -> Result<String, String> {
+    let lost = || Err("the mode it is in can't be told for sure, so it stays in its terminal".to_string());
+    let Some(said) = said else {
+        return if matches!(agent, "claude" | "codex") && matches!(started, "" | "ask") { Ok(started.into()) } else { lost() };
+    };
+    // opencode says Build whether it asks or not: under ask or no mode, that is the one it was started in
+    if (agent, said) == ("opencode", "build") { return Ok(if started == "ask" { "ask".into() } else { String::new() }); }
+    match mallee_driver::commands::may(agent, said, started) {
+        "" => lost(),
+        may => Ok(may.into()),
     }
 }
 
@@ -687,24 +699,32 @@ fn moved(from: &str) -> Vec<(&'static str, String)> {
 
 /// "Open in its own terminal": one driven over its protocol ends there and is taken up by the agent's own program in a
 /// terminal, with its name and its place. Never two that write to one session. Its pane.
-// ponytail: codex could keep both on one socket (`Can::both`); it moves like the others until that is wanted
+// ponytail: one whose terminal joins the same server (codex, `Can::both`) is refused: two panes of one thread need a design
 pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String> {
     if !crate::wired::is(&p.id) { return Err(format!("{} has a terminal of its own already", called(p))); }
     p.current(&mux::all_panes())?;
     let (state, question) = observe(p);
     if state == State::Working || question.is_some() { return Err(format!("{} is at work. Stop it or wait, then open its terminal.", called(p))); }
     let dir = std::path::Path::new(&p.stream);
+    // words sent meanwhile wait, and go to the new one (mux::moved_to)
+    let _input = mux::input(&p.id)?;
     let wire = mallee_driver::wire::at(dir);
     let id = wire.session(dir).ok_or_else(|| format!("{} has no session yet to open", called(p)))?;
     let mut argv = wire.terminal(dir, &p.agent, &id)?;
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let (labels, cwd) = (moved(&p.id), p.folder().to_string());
     if wire.can(dir).both { return Err("This agent's terminal can't be opened yet.".into()); }
-    if mallee_driver::wire::alive(dir) { crate::headless::stop(dir)?; }
-    let pane = mux::open_with_parent(root, &cwd, &p.agent, &argv, Some((&p.parent, &p.name)), "", who)
-        .map_err(|e| format!("{e}. {} has ended here; its conversation is kept.", called(p)))?;
+    // the new one stands before the old one is stopped (at rest, it writes nothing): failing, the old one stays
+    let pane = mux::open_with_parent(root, &cwd, &p.agent, &argv, Some((&p.parent, &p.name)), "", who)?;
+    stands(&pane, p)?;
+    // words that came meanwhile went to the old one: it is not closed with them
+    if observe(p).0 == State::Working {
+        mux::close(&pane);
+        return Err(format!("{} got to work meanwhile. Stop it or wait, then open its terminal.", called(p)));
+    }
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     takes_over(&p.id, &pane, &id);
+    mux::tag(&pane, "took", &p.id);
     mux::close(&p.id);
     Ok(pane)
 }
@@ -715,20 +735,30 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     if mallee_driver::wire::of(&p.agent).is_none() || !p.machine.is_empty() { return Err(format!("mallee drives {} by its screen", called(p))); }
     p.current(&mux::all_panes())?;
     closable(p, None).map_err(|e| e.to_string())?;
-    let id = p.conversation().to_string();
+    let _input = mux::input(&p.id)?;
+    let mut id = p.conversation().to_string();
+    // opencode's window says its conversation at its first turn: until then, the one it was opened on
+    if id.is_empty() && p.agent == "opencode" { id = mux::tagged(&p.id, "replaced").split(' ').nth(2).unwrap_or_default().to_string(); }
     if id.is_empty() { return Err(format!("{} has no conversation yet to take up", called(p))); }
-    let mode = mode_to_keep(mux::mode_there(&p.id, &p.agent).as_deref(), &mux::tagged(&p.id, "mode"))?;
+    let mode = mode_to_keep(&p.agent, mux::mode_there(&p.id, &p.agent).as_deref(), &mux::tagged(&p.id, "mode"))?;
     let labels = moved(&p.id);
     let of = |k: &str| labels.iter().find(|l| l.0 == k).map_or_else(String::new, |l| l.1.clone());
     let argv = crate::agents::argv(&p.agent, &of("model"), &of("effort"), &[]);
     let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, mode, resume: Some(id.clone()), env: acp_try(), ..Default::default() };
     let old_pid = mux::pid(&p.id).unwrap_or_default();
-    mux::close(&p.id);
-    let pane = mux::open_wired(root, &p.parent, &p.name, start, who)
-        .map_err(|e| format!("{e}. {}'s terminal is closed; its conversation {id} is kept.", called(p)))?;
+    // as above: its protocol takes the session up first, and its terminal closes only then
+    let pane = mux::open_wired(root, &p.parent, &p.name, start, who)?;
+    stands(&pane, p)?;
+    if let Err(e) = closable(p, None) {
+        mux::close(&pane);
+        return Err(e.to_string());
+    }
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     mux::tag(&pane, "conv", &id);
+    // said before the old one goes: a screen on it follows, instead of finding it ended
     mux::tag(&pane, "replaced", &format!("{} {old_pid} {id}", p.id));
+    mux::tag(&pane, "took", &p.id);
+    mux::close(&p.id);
     Ok(pane)
 }
 
@@ -2128,6 +2158,15 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
     })
 }
 
+/// An answer a screen gives to a thread with no terminal: to the request it was shown for (`prompt`), once.
+pub(crate) fn answer_wired(pane: &str, shown: &Asks, reply: asks::Reply) -> Result<(), String> {
+    let request = shown.prompt.clone().ok_or(CHANGED)?;
+    let shown = Asks { prompt: None, conv: String::new(), ..shown.clone() };
+    answer_stream(&crate::wired::dir(pane), &request, &shown, reply)?;
+    mux::tag(pane, "sent", &now().to_string());
+    Ok(())
+}
+
 pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
     let (id, words) = rest.split_first().ok_or(HELP)?;
     let p = sub(id)?;
@@ -2900,9 +2939,10 @@ impl Watch {
                 // drawn at another width it is the same question
                 let text = asks::squeezed(&a.text);
                 let opts = format!("{text}|{}", a.options.join("|"));
+                // (a request of a stream is whole as it comes: no screen to see twice)
                 if self.asked != opts {
                     self.asked = opts;
-                    return None;
+                    if request.is_none() { return None; }
                 }
                 (self.state, self.said) = ("asks", a.text.clone());
                 let custom = asks::own_key(a, &p.agent).is_some();
@@ -3045,10 +3085,31 @@ fn carried_on(thread: &str, task: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_thread_goes_back_to_its_protocol_in_no_looser_mode() {
-        let keep = super::mode_to_keep;
-        assert_eq!([keep(Some("plan"), "auto").unwrap(), keep(None, "ask").unwrap(), keep(None, "").unwrap()], ["plan", "ask", ""]);
-        assert!(keep(None, "auto").is_err() && keep(Some("bypass permissions"), "").is_err());
+    fn one_with_no_terminal_asks_at_the_first_look() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        let asked = serde_json::json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}});
+        std::fs::write(dir.join("out.jsonl"), format!("{asked}\n")).unwrap();
+        std::fs::write(dir.join("in.jsonl"), "").unwrap();
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "claude"), ("mallee_name", "till"), ("mallee_stream", &dir.to_string_lossy())]).unwrap();
+        let p = crate::mux::Pane { id: id.clone(), agent: "claude".into(), name: "till".into(), ..Default::default() };
+        let mut watch = super::Watch::default();
+        watch.step("/shop", &p, "till");
+        assert_eq!(watch.state, "asks");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_thread_goes_back_to_its_protocol_in_the_mode_it_is_in() {
+        let keep = |agent, said, started| super::mode_to_keep(agent, said, started).ok();
+        let is = |m: &str| Some(m.to_string());
+        // opencode says Build whether it asks or not: the mode it was started in. Its Plan stays
+        assert_eq!([keep("opencode", Some("build"), "ask"), keep("opencode", Some("build"), ""), keep("opencode", Some("plan"), "ask")], [is("ask"), is(""), is("plan")]);
+        assert_eq!([keep("grok", Some("default"), "auto"), keep("grok", Some("plan"), ""), keep("grok", Some("auto-review"), "ask"), keep("claude", Some("manual"), "auto")], [is("ask"), is("plan"), is("auto"), is("ask")]);
+        // grok's and opencode's screens say their mode when they can be read: nothing said, the person's switch could be lost
+        assert_eq!([keep("grok", None, "ask"), keep("grok", None, ""), keep("opencode", None, "ask"), keep("claude", None, "auto"), keep("grok", Some("always-approve"), "")], [None, None, None, None, None]);
+        assert_eq!(keep("claude", None, "ask"), is("ask"));
     }
 
     use super::*;

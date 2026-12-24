@@ -591,12 +591,16 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
                     if let Some(p) = panes.iter().find(|p| if pane.is_empty() {
                         p.session == session && (agent.is_empty() || p.agent == *agent)
                     } else { p.id == *pane && p.agent == *agent }) {
-                        let screen = mux::capture(&p.id);
-                        d = detail_of(&p.agent, &screen);
-                        // (each screen: a question that was answered is let go once it is seen gone)
-                        let asks = asks::on_pane(&p.id, &p.agent, &screen);
-                        d.asks = d.asks.and(asks);
-                        d.pane = p.id.clone();
+                        if mallee::wired::is(&p.id) {
+                            d = mallee::wired::detail(&p.id);
+                        } else {
+                            let screen = mux::capture(&p.id);
+                            d = detail_of(&p.agent, &screen);
+                            // (each screen: a question that was answered is let go once it is seen gone)
+                            let asks = asks::on_pane(&p.id, &p.agent, &screen);
+                            d.asks = d.asks.and(asks);
+                            d.pane = p.id.clone();
+                        }
                         d.about = p.task.clone();
                         d.thread = if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }.clone();
                     }
@@ -754,6 +758,8 @@ struct Question {
     air: std::cell::Cell<u8>,
     /// its choices are mallee's own (`App::there`), and have no numbers
     bare: std::cell::Cell<bool>,
+    /// no agent cursor stands on a choice: a thread with no terminal
+    no_cursor: std::cell::Cell<bool>,
     missing_since: Option<Instant>,
     follow: std::cell::Cell<bool>,
     /// the question last drawn, of which pane, and the choice in hand on it: what a key or a click answers
@@ -1028,6 +1034,8 @@ struct App {
     pub checking_machines: bool,
     refresh_machines: mpsc::SyncSender<()>,
     pub sending_choice: std::collections::HashSet<String>,
+    /// a thread is on its way to its own terminal or back
+    moving: bool,
     /// The question last drawn with choices a digit takes, and the row that asks it.
     pub dash_shown: std::cell::RefCell<Option<(String, types::Asks, Instant)>>,
     /// The row you answered last, till the answer is through: it alone moves you on to the next question.
@@ -1267,6 +1275,7 @@ impl App {
             checking_machines: false,
             refresh_machines,
             sending_choice: Default::default(),
+            moving: false,
             dash_shown: Default::default(),
             inbox_answered: None,
             dash_held: None,
@@ -3282,6 +3291,15 @@ impl App {
                     self.looked();
                 }
                 Msg::Deleted(done) => self.deleted(done),
+                Msg::Moved(done) => {
+                    self.moving = false;
+                    match done {
+                        Ok(Some(pane)) => self.screen_of(&pane),
+                        Ok(None) => self.session.note.clear(),
+                        Err(e) => self.session.note = e,
+                    }
+                    self.session.dirty = true;
+                }
                 Msg::InboxAnswered(key, result) => {
                     self.sending_choice.remove(&key);
                     // the choice went: the next question has none yet, and is no changed one (one chosen in it meanwhile stays)
@@ -3661,37 +3679,41 @@ impl App {
     /// Goes to a tab: the main agent, or a sub of it; its conversation shown, what you say said to it.
     pub(crate) fn to_tab(&mut self, i: usize) {
         let Some(t) = self.session.tabs.get(i).cloned() else { return };
+        self.to_thread_of(&t.pane, &t.agent, &t.name, &t.task, i == 0);
+    }
+
+    fn to_thread_of(&mut self, pane: &str, agent: &str, name: &str, task: &str, first: bool) {
         if !self.leave_page() { return; }
-        if t.pane == self.session.pane() {
+        if pane == self.session.pane() {
             return;
         }
         // another mallee may have it in hand: said before anything here changes
-        let had = mux::tagged(&t.pane, "follower") == std::process::id().to_string();
-        match if t.pane.is_empty() { Ok(true) } else { mux::claim(&t.pane, None) } {
+        let had = mux::tagged(pane, "follower") == std::process::id().to_string();
+        match if pane.is_empty() { Ok(true) } else { mux::claim(pane, None) } {
             Ok(true) => {}
-            Ok(false) => return self.session.note = format!("{} is open in another Mallee", t.name),
+            Ok(false) => return self.session.note = format!("{} is open in another Mallee", name),
             Err(why) => return self.session.note = why,
         }
         if !self.leave_thread() {
-            if !had { mux::release(&t.pane); }
+            if !had { mux::release(pane); }
             return;
         }
         self.session.before.clear();
         self.session.clear_turns();
         self.session.live_from = None;
         self.session.hand_next = None;
-        self.session.agent = t.agent.clone();
+        self.session.agent = agent.to_string();
         self.session.model.clear();
         self.session.skills = slash::skills(&self.session.agent, &self.session.root);
-        let conv = mux::last_conv(&t.pane, &t.agent);
-        self.session.retarget(t.pane.clone());
+        let conv = mux::last_conv(pane, agent);
+        self.session.retarget(pane.to_string());
         // its conversation as tagged on its pane; else looked for from when it began
         let root = self.session.root.to_string_lossy().to_string();
-        match readers::list(&t.agent, &[root]).into_iter().find(|c| !conv.is_empty() && c.id == conv) {
+        match readers::list(agent, &[root]).into_iter().find(|c| !conv.is_empty() && c.id == conv) {
             Some(c) => self.session.found(head(c, &[])),
-            None => self.session.target.lock().unwrap().since = mux::tagged(&t.pane, "since").parse().unwrap_or_else(|_| now() - 86400),
+            None => self.session.target.lock().unwrap().since = mux::tagged(pane, "since").parse().unwrap_or_else(|_| now() - 86400),
         }
-        self.session.note = if i == 0 { format!("back with {}", t.name) } else { format!("{} · {} · {}", t.name, t.agent, t.task) };
+        self.session.note = if first { format!("back with {}", name) } else { format!("{} · {} · {}", name, agent, task) };
     }
 
     /// The subs: their sidebar opened or closed where there is room for it, else their
@@ -4172,7 +4194,9 @@ impl App {
             }
             return;
         }
-        let i = self.question.pick.unwrap_or((a.selected as usize).saturating_sub(1));
+        // (with nothing marked, the first Up or Down marks the first)
+        let marked = self.question.pick.or_else(|| (!self.question.no_cursor.get()).then(|| (a.selected as usize).saturating_sub(1)));
+        let i = marked.unwrap_or(0);
         let multi = !a.ticked.is_empty();
         let own = self.session.own_key().is_some();
         let action = self.keys.questions.action(key);
@@ -4182,8 +4206,8 @@ impl App {
         match action.unwrap_or(KeyCode::Null) {
             // (pressed for the message box as it came, one is no choice: Enter behind it would send that)
             KeyCode::Up | KeyCode::Down if self.question.too_soon() => {}
-            KeyCode::Up => self.question.pick = Some(i.saturating_sub(1)),
-            KeyCode::Down => self.question.pick = Some((i + 1).min(a.options.len() - 1)),
+            KeyCode::Up => self.question.pick = Some(marked.map_or(0, |i| i.saturating_sub(1))),
+            KeyCode::Down => self.question.pick = Some(marked.map_or(0, |i| (i + 1).min(a.options.len() - 1))),
             KeyCode::PageUp | KeyCode::PageDown => self.question.turn_page(action == Some(KeyCode::PageUp)),
             KeyCode::Left if !a.tabs.is_empty() => self.question_tab(a.tab.saturating_sub(1)),
             KeyCode::Tab if asks::takes_note(a) => self.question.type_words(""),
@@ -5081,7 +5105,10 @@ impl App {
     /// it draws itself; ⌃\ there swaps them back. tmux does it, so mallee
     /// keeps running behind and the agent is never drawn by anyone else.
     fn native_menu(&mut self, command: String) {
-        if self.session.starting.is_some() || self.session.pending.is_some() || self.session.first.is_some() {
+        // (a command typed into an agent's own box: one driven over its protocol has none, and is not moved for it)
+        if mallee::wired::is(&self.session.pane()) {
+            self.session.note = format!("{} has no screen for {command} · ⌃\\ opens it in its own terminal", self.session.agent);
+        } else if self.session.starting.is_some() || self.session.pending.is_some() || self.session.first.is_some() {
             self.session.note = "Wait for delivery before opening agent commands".into();
         } else if self.session.disconnected() {
             self.session.note = "Reconnect the agent first".into();
@@ -5108,20 +5135,23 @@ impl App {
 
     /// The way back from that. The screen follows it (switching::follows).
     fn close_terminal(&mut self) {
-        let moved = self.thread_pane().cloned().ok_or_else(|| "no agent runs yet".to_string())
-            .and_then(|p| sub::to_protocol(&self.checkout().to_string_lossy(), &p, mallee::halt::Who::Person(mallee::acts::now())));
-        if let Err(e) = moved { self.session.note = e; }
+        let pane = self.thread_pane().cloned();
+        self.moves("Closing its terminal…", pane, |root, p, who| sub::to_protocol(root, p, who).map(|_| None));
     }
 
     /// One driven over its protocol has no screen: ⌃\ opens it in its own terminal, which it moves to.
     fn open_in_terminal(&mut self, pane: &str) {
-        let moved = self.thread_pane().filter(|p| p.id == pane).cloned()
-            .ok_or_else(|| "The agent is no longer there".to_string())
-            .and_then(|p| sub::to_terminal(&self.checkout().to_string_lossy(), &p, mallee::halt::Who::Person(mallee::acts::now())));
-        match moved {
-            Ok(new) => self.screen_of(&new),
-            Err(e) => self.session.note = e,
-        }
+        let pane = self.thread_pane().filter(|p| p.id == pane).cloned();
+        self.moves("Opening its terminal…", pane, |root, p, who| sub::to_terminal(root, p, who).map(Some));
+    }
+
+    /// A move takes a start of the agent: said at once, and done beside the screen.
+    fn moves(&mut self, says: &str, pane: Option<mux::Pane>, run: fn(&str, &mux::Pane, mallee::halt::Who) -> Result<Option<String>, String>) {
+        let Some(pane) = pane else { return self.session.note = "no agent runs yet".into() };
+        if std::mem::replace(&mut self.moving, true) { return; }
+        self.session.note = says.into();
+        let (tx, root, who) = (self.session.tx.clone(), self.checkout().to_string_lossy().into_owned(), mallee::halt::Who::Person(mallee::acts::now()));
+        thread::spawn(move || drop(tx.send(Msg::Moved(run(&root, &pane, who)))));
     }
 
     /// ⌃\: the terminal its note offers, else the thread's own. No other way takes the offer: a button in a thread is its agent's.
@@ -5137,6 +5167,14 @@ impl App {
     /// An agent's own terminal in mallee's place, by its pane.
     fn screen_of(&mut self, agent: &str) {
         if self.kept_out(agent, None) { return; }
+        // one with no screen of its own is shown as its thread here
+        if mallee::wired::is(agent) {
+            match mux::all_panes().into_iter().find(|p| p.id == agent) {
+                Some(p) => self.to_thread_of(&p.id, &p.agent, &p.name, &p.task, false),
+                None => self.session.note = "The agent is no longer there".into(),
+            }
+            return;
+        }
         if mux::through_hc() {
             // Herdr shows the agent's terminal in mallee's pane; its Terminal | mallee switch (or ⌘\\) brings mallee back
             let shown = Command::new("herdr-app").args(["do", "terminal.show", "--terminal", agent]).stdin(std::process::Stdio::null()).output();

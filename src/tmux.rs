@@ -17,6 +17,7 @@ pub fn attach_command(session: &str) -> std::process::Command {
 /// A temporary view keeps the agent in its original window, even across tmux servers.
 pub fn agent_screen(pane: &str, beside: bool) -> Result<std::process::Command, String> {
     if pane.is_empty() { return Err("Start an agent first".into()); }
+    if crate::wired::is(pane) { return Err("This thread has no screen of its own · ⌃\\ on it opens it in its own terminal".into()); }
     let target = run(&["display-message", "-p", "-t", pane, "#{socket_path}\t#{window_id}\t#{pane_id}"])?;
     let mut fields = target.trim_end().rsplitn(3, '\t');
     let (Some(id), Some(window), Some(socket)) = (fields.next(), fields.next(), fields.next()) else {
@@ -1071,5 +1072,14 @@ pub(crate) mod tests {
         assert!(!returned("Fixthecart", &words, None) && !returned("", &words, None) && !returned("[Pastedtext#1+3lines]", &words, None));
         assert!(returned("Fixthecart", &words, Some(22)));
         assert!(!returned("Fixthecartmine", &words, Some(22)) && !returned("Fixthecart", &words, Some(10)), "typed there, or not getting less");
+    }
+}
+
+#[cfg(test)]
+mod no_terminal {
+    #[test]
+    fn a_thread_with_no_terminal_is_never_shown_by_tmux() {
+        let said = super::agent_screen("w-abc123", false).err().unwrap();
+        assert!(said.contains("no screen of its own"), "{said}");
     }
 }
