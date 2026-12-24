@@ -1,14 +1,17 @@
 """Words of the person's half written in the agent's OWN box: what mallee is given to say, in its window or in the browser, at rest or at
 work, is never put behind them. (koala, 23 December: where the box can't be read for sure nothing is typed, for every agent.) And with
 nothing in the box all of it goes, once. Scripted agents: python3 tests/own_box_terminal.py <mallee> --browser=chromium [scene …]"""
+import json
+import re
+import subprocess
 import time
 from contextlib import nullcontext
 from typing import Callable
 
 from playwright.sync_api import Browser
 
-from phone_home import mux
-from tui_terminal import Terminal, ends_cleanly
+from phone_home import Phone, mux
+from tui_terminal import BIN, Terminal, ends_cleanly
 import web_beside
 from web_harness import PHONE, WIDE, Mallee, Window, main, window
 from web_long import begins_in_terminal, once
@@ -20,11 +23,12 @@ from switch_terminal import RESTARTED, SWITCHED, TYPED, all_told, changed, feet,
 # and draws no edges where it knows the terminal's own ("filled"): a bold sign, and with nothing in it a dim hint. At effort "ultra" the sign
 # is another, with edges and without. A long draft can be scrolled up to an empty row of it, with a dim arrow at that row's edge ("scrolled").
 # "strange": edges that mallee has never seen, as after an update. A sent message has codex's "›" at every effort, and an empty row over and
-# under it.
+# under it. agy lists what it runs in the background under its box, with one more edge under that ("task"; issue #202).
 FORMS = {**{agent: (agent, ()) for agent in RESTARTED + TYPED}, "pi_edge": ("pi", ("edge",)), "pi_edge_80": ("pi", ("edge", "narrow")), "pi_hooked": ("pi", ("hooked",)), "pi_edge_hooked": ("pi", ("edge", "hooked")),
          "codex_filled": ("codex", ("filled",)), "codex_filled_hooked": ("codex", ("filled", "hooked")),
          "codex_ultra": ("codex", ("ultra", "hooked")), "codex_ultra_filled": ("codex", ("ultra", "filled", "hooked")),
          "codex_scrolled": ("codex", ("scrolled", "filled", "hooked")), "codex_ultra_scrolled": ("codex", ("scrolled", "ultra", "filled", "hooked")),
+         "agy_past": ("agy", ("past",)), "agy_task": ("agy", ("task",)), "agy_kept": ("agy", ("kept",)),
          **{f"strange_{agent}": (agent, ("strange",)) for agent in RESTARTED + TYPED}, "strange_codex_hooked": ("codex", ("hooked", "strange")),
          "strange_pi_hooked": ("pi", ("hooked", "strange"))}
 BOXES = changed(SWITCHED,
@@ -44,8 +48,16 @@ BOXES = changed(SWITCHED,
 '''),
     ('"pi": ([turn + " Working...", ""] * works, [rule, *lines(""),', '"pi": ([turn + " Working...", ""] * over, [edge, *lines(""),'),
     # ("menu") its box goes for a menu at the very moment that words are pasted; an Enter then chooses
-    ('typed, pasting = "", False\n', 'typed, pasting, menu = "", False, False\n'),
-    ('        elif part in ("\\033[200~", "\\033[201~"): pasting', '''        elif part == "\\033[201~" and (home / "menu").exists(): pasting, menu, box = False, True, ""
+    ('typed, pasting = "", False\n', 'typed, pasting, menu, at = "", False, False, 0\nMENU = [("Upgrade your plan", "Higher rate limits and faster quota refreshes"), ("Add AI credits", "Purchase top-up credits in your browser"), ("Switch model", "Continue with another available model (/model)"), ("Not now", time.strftime("Wait until quota resets %b %-d at 9:30 AM", time.localtime(time.time() + (-1 if (home / "past").exists() else 4) * 86400)))]\n'),
+    # agy at the limit of its plan, as it was seen on 23 December (plan and day are made up): its box stays, empty, and right under it a menu has every key. What came
+    # there, and which row was on, is in "keys". Here it comes as a message says "limit", or with ("menu") above. ("kept", never seen: the words stay in its box over the menu.) ("past"): the day it names is over.
+    ('        asking = "ask" in', """        if agent == "agy" and "limit" in now: menu, now = True, ""
+        asking = "ask" in"""),
+    ('        elif part in ("\\033[200~", "\\033[201~"): pasting', '''        elif part == "\\033[201~" and (home / "menu").exists(): pasting, menu, box = False, True, box if (home / "kept").exists() else ""
+        elif menu and agent == "agy":
+            write(home / "keys", json.dumps([MENU[at][0], part]) + "\\n")
+            if part in ("\\033[A", "\\033[B"): at = (at + (1 if part[-1] == "B" else -1)) % len(MENU)
+            elif part in ("\\r", "\\033"): menu = False
         elif menu:
             if part == "\\r": write(home / "chosen", "x")
         elif part in ("\\033[200~", "\\033[201~"): pasting'''),
@@ -59,7 +71,10 @@ BOXES = changed(SWITCHED,
         first = fill("\\033[1m" + ("»" if ultra else "›") + "\\033[0m" + colour + " " + typed_rows[0], 2 + length(typed_rows[0]))
         side = fill("", 0) if filled else rule
         rows = (rows[0], [side, first, *(fill("  " + row, 2 + len(row)) for row in typed_rows[1:]), side, "  ? for shortcuts"])
-    if menu: rows = ([], ["  Switch to gpt-6-luna for lower credit usage?", "", "› 1. Switch to gpt-6-luna", "  2. Keep current model", "", "  Press enter to confirm or esc to go back"])
+    if agent == "agy" and (home / "task").exists(): rows = (rows[0], [*rows[1][:-1], "  ● [15:01:15] npm run dev running", "  ● [15:02:40] npm test -- --watch running", rule, rows[1][-1]])
+    if menu and agent == "agy": rows = ([], [rule, ("> " + box).rstrip(), rule, "Antigravity CLI  quota limit reached", "Quota limit reached  (Google AI Pro)", "", *(row for i, (what, why) in enumerate(MENU) for row in ((">" if i == at else " ") + " " + what, "  " + why)),
+                                            "", "Keyboard: ↑/↓ Navigate  enter Select  esc Close", "", " " * 60 + "auto · Gemini 4 Neon · high"])
+    elif menu: rows = ([], ["  Switch to gpt-6-luna for lower credit usage?", "", "› 1. Switch to gpt-6-luna", "  2. Keep current model", "", "  Press enter to confirm or esc to go back"])
     if (home / "strange").exists(): rows = (rows[0], [row.translate(str.maketrans("─━┃│╭╮╰╯╹▀", "╌╌╎╎┌┐└┘╵╌")) for row in rows[1]])
     title = {"claude": (turn if'''))
 
@@ -71,15 +86,18 @@ def begins(m: Mallee, form: str, words: str) -> tuple[str, Terminal, str]:
     switching(m, agent)
     (m.home / "bin" / agent).write_text((m.home / "bin" / agent).read_text().replace(SWITCHED, BOXES))
     assert '(home / "strange")' in (m.home / "bin" / agent).read_text()
-    for file in files: file == "strange" or (m.home / file).touch()
+    late = {"strange", "task"} & {*files}   # (its first words are typed too: into a box that is known)
+    for file in {*files} - late: (m.home / file).touch()
     t = begins_in_terminal(m, agent, words, stay=True)
-    if "strange" in files: (m.home / "strange").touch()   # (its first words are typed too: into a box that is known)
+    for file in late: (m.home / file).touch()
     # (mallee keeps a message's file as sent until it has seen it arrive; until then it takes no other one)
     kept = lambda: [file for folder in m.home.rglob("terminal-drafts") for file in folder.glob("*.sent-*")]
     assert any(m.home.rglob("terminal-drafts")), "mallee keeps its drafts elsewhere"
     web_beside.until(lambda: all_told(m, agent) == [words] and not kept(), lambda: f"never arrived: {got(m, agent)}, {kept()}\n{whole(t)}")
     time.sleep(2 if "quick" not in words else 7)
-    return agent, t, launched(m)[0][0]
+    pane = launched(m)[0][0]
+    assert "task" not in files or "npm run dev running\n" in screen(m, pane), f"no task under its box, so nothing is proven:\n{screen(m, pane)}"
+    return agent, t, pane
 
 
 def from_page(w: Window, words: str) -> None:
@@ -228,6 +246,151 @@ def menu_comes(browser: Browser, m: Mallee, form: str, page: bool) -> None:
         assert not (m.home / "chosen").exists() and all_told(m, agent) == ["Paint the gate, quick"], f"Enter went into the menu:\n{screen(m, pane)}\n{whole(t)}"
 
 
+def at_limit(browser: Browser, m: Mallee, how: str) -> None:
+    """agy is at its limit and its menu has the keys: Enter there opens a browser to buy something, or picks another model. Whatever mallee
+    is given to say then, no key of mallee's comes there, wherever its cursor stands; and the words are kept, or it is said that they didn't go."""
+    agent, t, pane = begins(m, "agy", "Paint the gate, quick")
+    lead = ""
+    if how == "lead":
+        lead = m.agent("Sort the nails")
+        pane = m.agent("Oil the hinges, quick", program="agy", parent=lead, name="hinges", task="Oil the hinges")
+        time.sleep(4)
+    keys = m.home / "keys"
+    untouched = lambda when: f"{when}, a key came into agy's menu: {keys.read_text() if keys.exists() else ''}\n{screen(m, pane)}\n{whole(t)}"
+    with window(browser, m) if how == "page" else nullcontext() as w:
+        if w: w.thread("Paint the gate").click()
+        # (the person's own words, in agy's own terminal: those that meet the limit)
+        mux(m.home, "send-keys", "-t", pane, "-l", "Mow to the limit")
+        mux(m.home, "send-keys", "-t", pane, "Enter")
+        web_beside.until(lambda: "> Upgrade your plan" in screen(m, pane), lambda: screen(m, pane))
+        said = m.words(pane)
+        time.sleep(4)
+        if how == "window":   # (the usage page and `mallee usage` read it off that screen)
+            used = subprocess.run([BIN, "usage"], cwd=m.repo, env=m.env, capture_output=True, text=True, timeout=90)
+            ends = time.strftime("%a", time.localtime(time.time() + 4 * 86400))
+            assert re.search(rf"agy +limit \(Gemini 4 Neon\) reached, goes on {ends} 0?9:30", used.stdout), f"its limit isn't told: {used}"
+        assert not keys.exists(), untouched("before anything was sent")
+        # (words that begin with a number could be a choice; and with the cursor on the row that picks another model)
+        for words, row in (("And the fence", "Upgrade your plan"), ("2 pears are left", "Switch model")):
+            while f"> {row}" not in screen(m, pane):
+                mux(m.home, "send-keys", "-t", pane, "Down")   # (the person's own)
+                time.sleep(.6)
+            keys.unlink(missing_ok=True)
+            if w: from_page(w, words)
+            elif lead:
+                env = m.env | {"TMUX": f"{m.home}/private.sock,1,0", "TMUX_PANE": lead}
+                for what in (("ask", "hinges", words), ("interrupt", "hinges")):
+                    done = subprocess.run([BIN, "sub", *what], cwd=m.repo, env=env, capture_output=True, text=True, timeout=90)
+                    print("      sub", what[0], done.returncode, done.stdout.strip()[-200:], done.stderr.strip()[-200:], flush=True)
+                    assert not keys.exists(), untouched(f"by the lead's {what[0]}")
+                    assert done.returncode, f"the lead is told that this went: {what}"
+            else:
+                writes(t, words)
+                t.keys("M-Enter" if how == "queued" else "Enter")
+            time.sleep(9)
+            shown = screen(m, pane)
+            assert not keys.exists() and f"> {row}" in shown, untouched("after the words were sent")
+            assert m.words(pane) == said and words not in shown, f"typed there: {m.words(pane)}\n{shown}"
+            assert lead or words in (said_in_page(w) if w else whole(t)), f"the words are gone: {words}\n{whole(t)}"
+            if how == "queued":   # (it comes back into the box)
+                t.keys("Escape")
+                time.sleep(1)
+            if not w and not lead: t.keys("C-u")
+            if w: w.box.fill("")
+            time.sleep(1)
+
+
+def limit_phone(browser: Browser, m: Mallee, form: str, stands: bool, steer: bool) -> None:
+    """By the phone's own call, to agy at rest: its menu stands already, or opens as the words are pasted. No key, no words, and it is told."""
+    agent, t, pane = begins(m, form, "Paint the gate, quick")
+    keys, phone = m.home / "keys", Phone(m.home)
+    try:
+        thread = f"agy:{launched(m)[0][1]}"
+        assert phone.ask("watch").get("result") is True, phone.events[-1]
+        phone.home(lambda e: any(row["thread"] == thread for row in e["threads"]))
+        assert phone.ask("open", thread=thread).get("result") is True, phone.events[-1]
+        to = dict(thread=thread, target=phone.state(lambda e: e["target"] and not e["busy"])["target"], **({"steer": True} if steer else {}))
+        if stands:
+            mux(m.home, "send-keys", "-t", pane, "-l", "Mow to the limit")
+            mux(m.home, "send-keys", "-t", pane, "Enter")
+            web_beside.until(lambda: "> Upgrade your plan" in screen(m, pane), lambda: screen(m, pane))
+            time.sleep(4)
+        else: (m.home / "menu").touch()
+        told = all_told(m, agent)
+        for words, row in (("And the fence", "Upgrade your plan"), *([("2 pears are left", "Switch model")] if stands else [])):
+            while f"> {row}" not in screen(m, pane) and stands:
+                mux(m.home, "send-keys", "-t", pane, "Down")   # (the person's own)
+                time.sleep(.6)
+            keys.unlink(missing_ok=True)
+            said = phone.ask("say", text=words, **to)
+            print("      the phone is told:", {k: said[k] for k in said if k != "id"}, flush=True)
+            time.sleep(5)
+            shown = screen(m, pane)
+            assert not keys.exists() and f"> {row}" in shown, f"a key came into agy's menu: {keys.read_text() if keys.exists() else ''}\n{shown}"
+            assert all_told(m, agent) == told and not (stands and words in shown), f"typed there: {all_told(m, agent)}\n{shown}"
+            assert "error" in said, f"told that it went: {said}"
+    finally: phone.close()
+
+
+def at_limit_stop(browser: Browser, m: Mallee) -> None:
+    """A lead's message meets the limit, and the lead stops its helper right after: no key comes into agy's menu, and the lead is told why.
+    (issue #201; up to 0.5.0 no key either, but "hinges is not working")"""
+    begins(m, "agy", "Paint the gate, quick")
+    lead = m.agent("Sort the nails")
+    pane = m.agent("Oil the hinges, quick", program="agy", parent=lead, name="hinges", task="Oil the hinges")
+    time.sleep(4)
+    keys, env = m.home / "keys", m.env | {"TMUX": f"{m.home}/private.sock,1,0", "TMUX_PANE": lead}
+    asked = subprocess.Popen([BIN, "sub", "ask", "hinges", "Mow to the limit"], cwd=m.repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        web_beside.until(lambda: "> Upgrade your plan" in screen(m, pane), lambda: f"the lead's message brought no menu:\n{screen(m, pane)}")
+        assert not keys.exists(), f"a key came with the message: {keys.read_text()}"
+        began = time.monotonic()
+        done = subprocess.run([BIN, "sub", "interrupt", "hinges"], cwd=m.repo, env=env, capture_output=True, text=True, timeout=90)
+        print(f"      sub interrupt, {time.monotonic() - began:.1f} s:", done.returncode, (done.stdout + done.stderr).strip()[-200:], flush=True)
+        time.sleep(4)
+        assert not keys.exists() and "> Upgrade your plan" in screen(m, pane), f"a key came into agy's menu: {keys.read_text() if keys.exists() else ''}\n{screen(m, pane)}"
+        assert done.returncode and "at its limit" in done.stderr and "No key was pressed" in done.stderr, f"the lead isn't told why: {done}"
+    finally:
+        asked.kill()
+        asked.wait()
+
+
+def at_limit_esc(browser: Browser, m: Mallee) -> None:
+    """The person's own message meets the limit, and they press Esc in mallee's window right after, and again: no key comes into agy's menu."""
+    agent, t, pane = begins(m, "agy", "Paint the gate, quick")
+    keys = m.home / "keys"
+    sends(t, "Mow to the limit")
+    web_beside.until(lambda: "> Upgrade your plan" in screen(m, pane), lambda: f"{screen(m, pane)}\n{whole(t)}")
+    for wait in (0, .5, 1, 1.5, 3):
+        time.sleep(wait)
+        t.keys("Escape")
+    said = feet(t, 4)
+    print("      it says:", said[-2:], flush=True)
+    assert not keys.exists() and "> Upgrade your plan" in screen(m, pane), f"a key came into agy's menu: {keys.read_text() if keys.exists() else ''}\n{screen(m, pane)}\n{whole(t)}"
+
+
+def limit_comes(browser: Browser, m: Mallee, page: bool, form: str) -> None:
+    """The menu comes at the very moment that words are pasted into agy's box: they get no Enter, which would choose from it. Nor where the day it names is over."""
+    agent, t, pane = begins(m, form, "Paint the gate, quick")
+    with window(browser, m) if page else nullcontext() as w:
+        if w: w.thread("Paint the gate").click()
+        time.sleep(1)
+        (m.home / "menu").touch()
+        if w: from_page(w, "And the fence")
+        else: sends(t, "And the fence")
+        # (it says why it didn't press Enter, and doesn't take the words as sent)
+        said = " ".join([*([] if w else feet(t, 8)), time.sleep(8 if w else 0) or (said_in_page(w) if w else whole(t))])
+        keys = (m.home / "keys").read_text() if (m.home / "keys").exists() else ""
+        seen = f"{screen(m, pane)}\n{whole(t)}"
+        assert not keys and all_told(m, agent) == ["Paint the gate, quick"], f"a key came into agy's menu: {keys}\n{all_told(m, agent)}\n{seen}"
+        assert "> Upgrade your plan" in screen(m, pane), f"nothing was pasted, so nothing is proven:\n{seen}"
+        ends = time.strftime("%b %-d", time.localtime(time.time() + (-1 if form == "agy_past" else 4) * 86400))
+        assert f"resets {ends} at" in screen(m, pane), f"the menu names another day: {screen(m, pane)}"
+        why = re.search(r"[^.│\n]*(?:no longer at a chat prompt|may already be in|may or may not have arrived|changed after paste)[^│\n]*", said)
+        assert why, f"nothing is said of it:\n{said}"
+        print("      it says:", " ".join(why[0].split())[:200], flush=True)
+
+
 def quiet(browser: Browser, m: Mallee, form: str) -> None:
     """A turn without news for 14 s: a message queued in mallee's window waits for its end, and goes then."""
     agent, t, _ = begins(m, form, "Paint the gate")
@@ -289,7 +452,7 @@ def drafted(works: bool, how: str) -> Callable[[Browser, Mallee, str], None]: re
 
 if __name__ == "__main__":
     ends_cleanly()
-    known = tuple(form for form in FORMS if not form.startswith("strange") and "scrolled" not in form)   # (empty, a scrolled one is as the others)
+    known = tuple(form for form in FORMS if not form.startswith("strange") and form not in ("agy_past", "agy_kept") and "scrolled" not in form)   # (empty, a scrolled one is as the others)
     scenes = each(goes, "goes", known) | each(quiet, "quiet", known)
     scenes |= each(unread, "unread", tuple(form for form in FORMS if form.startswith("strange")))
     codex = tuple(form for form in known if form.startswith("codex"))
@@ -298,6 +461,11 @@ if __name__ == "__main__":
         for page in (False, True): scenes |= each(lambda browser, m, form, words=words, page=page: tall(browser, m, form, words, page), f"{name}_{'page' if page else 'window'}", codex)
     scenes |= each(several_rows_at_work, "several_rows_at_work", codex)
     for page in (False, True): scenes |= each(lambda browser, m, form, page=page: menu_comes(browser, m, form, page), f"menu_comes_{'page' if page else 'window'}", codex)
+    scenes |= {f"at_limit_{how}": with_mallee(lambda browser, m, how=how: at_limit(browser, m, how)) for how in ("window", "page", "queued", "lead")} | {"at_limit_stop": with_mallee(at_limit_stop), "at_limit_esc": with_mallee(at_limit_esc)}
+    scenes |= {f"limit_comes_{past}{'page' if page else 'window'}": with_mallee(lambda browser, m, page=page, form=form: limit_comes(browser, m, page, form))
+               for form, past in (("agy", ""), ("agy_past", "past_"), ("agy_kept", "kept_")) for page in (False, True)}
+    scenes |= {f"limit_phone_{when}{'_steer' if steer else ''}": with_mallee(lambda browser, m, form=form, stands=when == "stands", steer=steer: limit_phone(browser, m, form, stands, steer))
+               for when, form in (("stands", "agy"), ("comes", "agy"), ("comes_kept", "agy_kept")) for steer in (False, True)}
     for works, how in ((False, "sent"), (False, "page"), (True, "sent"), (True, "page"), (True, "queued")):
-        scenes |= each(drafted(works, how), f"draft_{'at_work' if works else 'at_rest'}_{how}", tuple(FORMS))
+        scenes |= each(drafted(works, how), f"draft_{'at_work' if works else 'at_rest'}_{how}", tuple(form for form in FORMS if form != "agy_kept"))
     main(once(scenes))
