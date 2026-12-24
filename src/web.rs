@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, atomic::{AtomicBool,
 use std::time::{Duration, Instant};
 
 mod added;
+pub(crate) use added::BIG as FILE_LIMIT;
 mod folders;
 mod words;
 use folders::Folders;
@@ -60,7 +61,7 @@ const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = true;
 /// The agents that were seen to take a file in mallee, each by itself. To any other none goes, whatever the page asks.
-const TAKES_FILES: &[&str] = &["claude"];
+const TAKES_FILES: &[&str] = &["claude", "codex"];
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
 const OFF: &[&str] = &[];
 /// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
@@ -126,8 +127,8 @@ struct Stream {
     thread: Mutex<Option<String>>,
     /// who takes files (`TAKES_FILES`); none while `ADDS` is off
     takes: Option<&'static [&'static str]>,
-    /// the open thread and its agent, as the child said them last: not as the page says
-    runs: Mutex<(Option<String>, String)>,
+    /// the open thread, its agent, and its pane, as the child said them last: not as the page says
+    runs: Mutex<(Option<String>, String, Option<String>)>,
     /// what a thread asks, as the window was told it last, and which: read as one, for another can be opened between the two
     asks: Mutex<(Option<String>, Value)>,
     /// the agents' line, as the window was told it last
@@ -162,6 +163,7 @@ struct Line {
     target: Option<Value>,
     asks: Option<Value>,
     agent: Option<String>,
+    pane: Option<String>,
     threads: Option<Vec<Named>>,
 }
 
@@ -598,6 +600,13 @@ fn no_files(takes: Option<&[&str]>, agent: &str) -> Option<String> {
     }
 }
 
+fn no_files_for(takes: Option<&[&str]>, agent: &str, pane: Option<&str>) -> Option<String> {
+    if takes.is_some() && pane.is_some_and(crate::wired::takes_images) {
+        return None;
+    }
+    no_files(takes, agent)
+}
+
 fn nothing_was_sent(told: &Value) -> bool {
     matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "asks" | "failed" | "cut" | "rule" | "limit" | "not_offered" | "never_asks" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
 }
@@ -753,7 +762,8 @@ impl Server {
             let Some(stream) = self.streams.lock().unwrap().get(&window).cloned() else { return no(409, lost()) };
             let its = stream.thread.lock().unwrap().clone();
             if !its.is_some_and(|its| self.same(&its, &thread)) { return no(409, refused("That thread isn't open here any more.", "gone")); }
-            if let Some(why) = no_files(self.takes_now(), &self.runs(&stream, &thread)) { return no(409, refused(&why, "unsupported")); }
+            let (agent, pane) = self.runs_pane(&stream, &thread);
+            if let Some(why) = no_files_for(self.takes_now(), &agent, pane.as_deref()) { return no(409, refused(&why, "unsupported")); }
             let told = stream.ask("here", json!({"thread": thread}), None, false);
             if told.get("error").is_some() { return no(409, told); }
         }
@@ -770,10 +780,10 @@ impl Server {
 
     fn takes_now(&self) -> Option<&'static [&'static str]> { self.adds.then_some(self.takes) }
 
-    /// The agent of this thread, where it is the one the window has open. Else "".
-    fn runs(&self, stream: &Stream, thread: &str) -> String {
-        let (open, agent) = stream.runs.lock().unwrap().clone();
-        if open.is_some_and(|open| self.same(&open, thread)) { agent } else { String::new() }
+    /// The agent and pane of this thread, where it is the one the window has open.
+    fn runs_pane(&self, stream: &Stream, thread: &str) -> (String, Option<String>) {
+        let (open, agent, pane) = stream.runs.lock().unwrap().clone();
+        if open.is_some_and(|open| self.same(&open, thread)) { (agent, pane) } else { (String::new(), None) }
     }
 
     /// Words with files go only to an agent that takes them: said here, whatever the page shows. A switch goes to the one
@@ -784,15 +794,18 @@ impl Server {
         let named = |who: &Value| who["agent"].as_str().map(str::to_owned);
         // the first words of a fork: not proven yet that its agent takes a picture among them as a picture
         if method == "fork" { return Err(refused("Send the picture with your next message. Nothing was started.", "unsupported")); }
-        let to = match method {
-            "start" => vec![named(p).unwrap_or_default()],
+        let to: Vec<(String, Option<String>)> = match method {
+            "start" => vec![(named(p).unwrap_or_default(), None)],
             _ => match named(&p["with"]).filter(|with| named(&p["from"]).as_ref() != Some(with)) {
-                Some(with) => vec![with],
+                Some(with) => vec![(with, None)],
                 // (and the one that was looked at, where it is another by now)
-                None => [Some(self.runs(&stream, thread)), named(&p["target"])].into_iter().flatten().collect(),
+                None => [
+                    Some(self.runs_pane(&stream, thread)),
+                    named(&p["target"]).map(|a| (a, p["target"]["pane"].as_str().map(str::to_owned))),
+                ].into_iter().flatten().collect(),
             },
         };
-        match to.iter().find_map(|agent| no_files(self.takes_now(), agent)) {
+        match to.iter().find_map(|(agent, pane)| no_files_for(self.takes_now(), agent, pane.as_deref())) {
             Some(why) => Err(refused(&format!("{why} Nothing was {}.", if method == "start" { "started" } else { "sent" }), "unsupported")),
             None => Ok(()),
         }
@@ -1427,7 +1440,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             }
             *stream.thread.lock().unwrap() = head.thread.clone();
             *stream.asks.lock().unwrap() = (head.thread.clone(), head.asks.unwrap_or_default());
-            *stream.runs.lock().unwrap() = (head.thread.clone(), head.agent.clone().unwrap_or_default());
+            *stream.runs.lock().unwrap() = (head.thread.clone(), head.agent.clone().unwrap_or_default(), head.pane.clone());
         }
         let told = match (head.event.as_deref(), head.id) {
             (Some("agents"), _) => {
@@ -1455,7 +1468,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             // (whether files can go to this agent, or why not: the page shows its button by this)
             (Some("state"), _) => {
                 let mut told: Value = serde_json::from_str(&line).unwrap_or_default();
-                told["adds"] = no_files(stream.takes, head.agent.as_deref().unwrap_or("")).map_or(json!(true), |why| json!(why));
+                told["adds"] = no_files_for(stream.takes, head.agent.as_deref().unwrap_or(""), head.pane.as_deref()).map_or(json!(true), |why| json!(why));
                 told.to_string()
             }
             (Some("home" | "reset" | "note"), _) => line.trim_end().to_owned(),
@@ -2083,6 +2096,53 @@ mod tests {
         // without files nothing is asked of the table
         assert_eq!(state("codex"), "codex wasn't seen to take files in mallee yet.");
         assert_ne!(act("queue", json!({"files": []}))["code"], "unsupported");
+        drop(out);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn default_server_takes_files_for_codex_and_image_capable_wired_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        assert!(server.takes.contains(&"claude") && server.takes.contains(&"codex"), "takes={:?}", server.takes);
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let out = child.stdout.take().unwrap();
+        let stream = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: server.takes_now(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
+        server.streams.lock().unwrap().insert("one".into(), stream.clone());
+
+        let (wid_yes, dir_yes) = crate::wired::fresh().unwrap();
+        std::fs::write(dir_yes.join("wire"), "acp").unwrap();
+        std::fs::write(dir_yes.join("hello"), r#"{"agentCapabilities":{"promptCapabilities":{"image":true}}}"#).unwrap();
+        crate::wired::open(&wid_yes, &[("mallee_agent", "grok"), ("mallee_stream", &dir_yes.to_string_lossy())]).unwrap();
+
+        let (wid_no, dir_no) = crate::wired::fresh().unwrap();
+        std::fs::write(dir_no.join("wire"), "acp").unwrap();
+        std::fs::write(dir_no.join("hello"), r#"{"agentCapabilities":{"promptCapabilities":{"image":false}}}"#).unwrap();
+        crate::wired::open(&wid_no, &[("mallee_agent", "grok"), ("mallee_stream", &dir_no.to_string_lossy())]).unwrap();
+
+        let state = |agent: &str, pane: Option<&str>| {
+            let (send, told) = mpsc::sync_channel(8);
+            let mut ev = json!({"event": "state", "thread": "grok:g1", "agent": agent});
+            if let Some(p) = pane { ev["pane"] = json!(p); }
+            hear(&stream, format!("{}\n{ev}\n", json!({"host": "here"})).as_bytes(), "one", &server.words, send);
+            told.iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).find(|l| l["event"] == "state").unwrap()["adds"].clone()
+        };
+        let takes = |pane: &str| server.takes_them("say", &json!({
+            "thread": "grok:g1", "text": "Look", "files": ["0123456789ab"], "target": {"agent": "grok", "pane": pane},
+        }), "one");
+
+        assert_eq!(state("codex", None), true);
+        assert_eq!(state("pi", None), "pi wasn't seen to take files in mallee yet.");
+        assert_eq!(state("grok", Some(&wid_yes)), true);
+        assert!(takes(&wid_yes).is_ok(), "{:?}", takes(&wid_yes));
+        assert_eq!(state("grok", Some(&wid_no)), "grok wasn't seen to take files in mallee yet.");
+        assert_eq!(takes(&wid_no).unwrap_err()["code"], "unsupported");
+
+        crate::wired::close(&wid_yes);
+        crate::wired::close(&wid_no);
+        let _ = std::fs::remove_dir_all(dir_yes);
+        let _ = std::fs::remove_dir_all(dir_no);
         drop(out);
         let _ = child.kill();
         let _ = child.wait();

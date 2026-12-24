@@ -2502,7 +2502,14 @@ impl Session {
             target.check_phone()?;
             if waited && let Some(why) = crate::acts::why_held(&p.id) { return Err(Held(why)); }
             let state = sub::state(&mux::Pane { state: mux::tagged(&p.id, "state"), ..(**p).clone() });
-            if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && !steer) { return Err(Busy(CHECK.into())); }
+            let can_steer = mallee_driver::wire::at(std::path::Path::new(&p.stream)).name() != "acp";
+            if state == sub::State::Waiting || self.stopping.is_some() || (state == sub::State::Working && (!steer || !can_steer)) {
+                return Err(Busy(if state == sub::State::Working && steer && !can_steer {
+                    "it is at work: stop its turn, or wait for it to end".into()
+                } else {
+                    CHECK.into()
+                }));
+            }
             mux::reach(&p.id).map_err(Busy)?;
             crate::halt::may(&p.id, who).map_err(stopped)?;
             mux::say_stream(p, words, who)?;
@@ -6386,6 +6393,35 @@ mod tests {
         s.effort = "high".into();
         s.fork(Some("agy"), Some("gemini-4-carbon-low"), None, None);
         assert_eq!((s.model.as_str(), s.effort.as_str()), ("gemini-4-carbon-low", "low"), "{}", s.note);
+    }
+
+    #[test]
+    fn steering_an_acp_wired_thread_while_working_returns_busy() {
+        use std::os::unix::process::CommandExt;
+        let (id, dir) = crate::wired::fresh().unwrap();
+        let mut child = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        std::fs::write(dir.join("wire"), "acp").unwrap();
+        std::fs::write(dir.join("session"), "ses_1").unwrap();
+        std::fs::write(dir.join("pid"), child.id().to_string()).unwrap();
+        std::fs::write(dir.join("in.jsonl"), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"ses_1\",\"prompt\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n").unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "grok"), ("mallee_state", "busy"), ("mallee_stream", &dir.to_string_lossy())]).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pane = mux::Pane { id: id.clone(), agent: "grok".into(), stream: dir.to_string_lossy().into_owned(), alive: Some(true), ..Default::default() };
+        let target = Arc::new(Mutex::new(Target {
+            epoch: 1,
+            pane: id.clone(),
+            agent: "grok".into(),
+            opened: Some(Arc::new(pane)),
+            ..Default::default()
+        }));
+        let mut s = Session::new(std::env::current_dir().unwrap(), "grok".into(), target, tx, rx);
+        let err = s.phone_prompt("steer", true, false).unwrap_err();
+        let _ = child.kill();
+        let _ = child.wait();
+        crate::wired::close(&id);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(err, crate::serve::Refusal::Busy(_)), "expected Busy, got {err:?}");
     }
 }
 

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 /// With one message.
 pub(super) const MOST: usize = 10;
-pub(super) const BIG: u64 = 20 << 20;
+pub(crate) const BIG: u64 = 20 << 20;
 /// How long all of one may take to come: through `ssh -L` it is slow.
 pub(super) const SLOW: Duration = Duration::from_secs(180);
 /// Of a browser's six connections three can be windows' streams, and one has to be free for a Stop.

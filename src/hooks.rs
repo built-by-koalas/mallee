@@ -445,9 +445,14 @@ enum Place {
 
 /// Each agent this machine has, and where its hooks go.
 fn places() -> Vec<(&'static str, Place)> {
-    let h = home();
+    places_in(&home(), true)
+}
+
+fn places_in(h: &Path, use_env: bool) -> Vec<(&'static str, Place)> {
     if !h.is_absolute() { return Vec::new(); }
-    let dir = |var: &str, default: &str| std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| h.join(default));
+    let dir = |var: &str, default: &str| {
+        if use_env { std::env::var_os(var).map(PathBuf::from) } else { None }.unwrap_or_else(|| h.join(default))
+    };
     let claude = dir("CLAUDE_CONFIG_DIR", ".claude");
     let codex = dir("CODEX_HOME", ".codex");
     let opencode = dir("XDG_CONFIG_HOME", ".config").join("opencode");
@@ -475,6 +480,22 @@ fn places() -> Vec<(&'static str, Place)> {
     }
     out.retain(|(_, place)| place.path().is_absolute());
     out
+}
+
+pub(crate) fn has_memory_hook(agent: &str) -> bool {
+    has_memory_hook_in(agent, &home(), true)
+}
+
+#[cfg(test)]
+pub(crate) fn has_memory_hook_in_home(agent: &str, h: &Path) -> bool {
+    has_memory_hook_in(agent, h, false)
+}
+
+fn has_memory_hook_in(agent: &str, h: &Path, use_env: bool) -> bool {
+    if !matches!(agent, "claude" | "opencode") { return false; }
+    places_in(h, use_env).into_iter().find(|(who, _)| *who == agent).is_some_and(|(_, place)| {
+        matches!(read(place.path()).ok().flatten().as_deref().map(|t| place.inspect(Some(t))), Some(Ok(State::Current | State::Outdated)))
+    })
 }
 
 fn read(path: &Path) -> Result<Option<String>, String> {

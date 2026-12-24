@@ -58,7 +58,7 @@ pub(crate) fn suffix(base: &str, tail: &str) -> String {
 
 // A pre-name pane has no saved claim. Its own number keeps the alias stable when siblings close.
 pub(crate) fn legacy(p: &Pane) -> String {
-    let id = p.id.trim_start_matches('%');
+    let id = p.id.strip_prefix("w-").unwrap_or_else(|| p.id.trim_start_matches('%'));
     let tail = if !id.is_empty() && id.len() <= 10 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         id.to_ascii_lowercase()
     } else {
@@ -232,5 +232,17 @@ mod tests {
         let panes = [sub("%1", "abcdefghijklmnop"), sub("%2", "abcdefghijklmn-2")];
         assert_eq!(choose(&panes, None, "abcdefghijklmnopq", "", "codex", false).unwrap(), "abcdefghijklmn-3");
         assert!(choose(&panes, Some("abcdefghijklmnop"), "", "", "codex", false).is_err());
+    }
+
+    #[test]
+    fn wired_panes_keep_readable_legacy_alias_and_resolve() {
+        let p = sub("w-3fAc9", "");
+        let alias = legacy(&p);
+        assert!(alias.ends_with("-3fac9"), "expected -3fac9 suffix, got {alias}");
+        assert!(valid(&alias, false), "expected valid alias, got {alias}");
+        let panes = [sub("w-3fAc9", "fix")];
+        for key in ["w-3fAc9", "sw-3fAc9", "fix"] {
+            assert_eq!(resolve(&panes, key).unwrap().id, "w-3fAc9", "{key}");
+        }
     }
 }
