@@ -7237,6 +7237,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_acp_edit_keeps_each_line_break_including_the_last() {
+        assert!(edit_card("line", "line\n").ends_with("old:\n  │line\nnew:\n  │line\n  │"));
+        assert!(edit_card("a\n\nb", "a\n\n\nb").ends_with("old:\n  │a\n  │\n  │b\nnew:\n  │a\n  │\n  │\n  │b"));
+    }
+
+    #[test]
+    fn an_acp_edit_counts_only_the_files_indentation() {
+        let shown = edit_card("x", "       x\n            y");
+        assert!(shown.ends_with("new:\n  │       x\n  │ ‹12 spaces› y"), "{shown}");
+    }
+
+    #[test]
+    fn an_acp_edit_distinguishes_a_tab_from_four_spaces() {
+        assert!(edit_card("\tx", "    x").ends_with("old:\n  │‹1 tab›x\nnew:\n  │    x"));
+    }
+
+    fn edit_card(old: &str, new: &str) -> String {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        std::fs::write(dir.join("session"), "A").unwrap();
+        let prompt = json!({"id":1,"method":"session/prompt","params":{"sessionId":"A"}});
+        let edit = json!({"id":9,"method":"session/request_permission","params":{"sessionId":"A",
+            "toolCall":{"toolCallId":"t","kind":"edit","title":"Edit",
+                "content":[{"type":"diff","path":"notes.md","oldText":old,"newText":new}]},
+            "options":[{"optionId":"yes","kind":"allow_once","name":"Yes"},{"optionId":"no","kind":"reject_once","name":"No"}]}});
+        std::fs::write(dir.join("in.jsonl"), format!("{prompt}\n")).unwrap();
+        std::fs::write(dir.join("out.jsonl"), format!("{edit}\n")).unwrap();
+        let request = mallee_driver::wire::of("grok").unwrap().pending(dir).unwrap();
+        assert_eq!(request.once, Some(0));
+        let rows = super::question_body(&crate::Question::default(), &request.asks, None, 80, crate::tui::Notes::All, 40);
+        rows[..super::question_text(&rows)].iter().map(|(line, _)| line.to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
     fn an_approvals_lines_stand_as_they_came_and_a_plain_question_reads_as_a_paragraph() {
         let rows = |text: &str, options: &[&str], w| {
             let a = crate::types::Asks { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), ..Default::default() };

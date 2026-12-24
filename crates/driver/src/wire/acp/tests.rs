@@ -128,7 +128,31 @@ fn blank_diff_lines_keep_only_the_source_spaces() {
         {"type":"diff","path":"notes.md","oldText":"","newText":"  "},
         {"type":"diff","path":"more.md","oldText":"a\n\nb","newText":"a\n \t\nb"}
     ]}), json!([{"kind":"allow_once","optionId":"y","name":"Yes"}]));
-    assert_eq!(q.asks.text, "Allow it? Edit\npath: notes.md\nold:\n\nnew:\n  \npath: more.md\nold:\n  a\n\n  b\nnew:\n  a\n \t\n  b");
+    assert_eq!(q.asks.text, "Allow it? Edit\npath: notes.md\nold:\n  │\nnew:\n  │  \npath: more.md\nold:\n  │a\n  │\n  │b\nnew:\n  │a\n  │ \t\n  │b");
+}
+
+#[test]
+fn a_literal_backslash_and_a_line_break_name_different_targets() {
+    let (dir, _held) = active_stream("location");
+    let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+    let location = |update: &str, path: &str| json!({"method":"session/update","params":{"sessionId":"A","update":{
+        "sessionUpdate":update,"toolCallId":"t","locations":[{"path":path}]}}});
+    let mut call = location("tool_call", r"/work/a\nb");
+    call["params"]["update"]["kind"] = json!("delete");
+    call["params"]["update"]["title"] = json!("Delete");
+    write(&mut out, &call).unwrap();
+    write(&mut out, &json!({"id":9,"method":PERMISSION,"params":{"sessionId":"A","toolCall":{"toolCallId":"t"},
+        "options":[{"optionId":"yes","kind":"allow_once","name":"Yes"},{"optionId":"no","kind":"reject_once","name":"No"}]}})).unwrap();
+    let first = Acp.pending(&dir).unwrap();
+    assert_eq!(first.once, Some(0));
+    write(&mut out, &location("tool_call_update", "/work/a\nb")).unwrap();
+    assert_eq!(Acp.answer(&dir, &first.id, &first.asks, "Yes"), Err(wire::Unanswered::Changed));
+    assert_eq!(read(&dir.join("in.jsonl"), 0).0.len(), 1, "only the prompt");
+    let now = Acp.pending(&dir).unwrap();
+    assert!(first.asks.text.ends_with(r"path: /work/a\\nb"));
+    assert!(now.asks.text.ends_with(r"path: /work/a\nb"));
+    assert!(Acp.answer(&dir, &now.id, &now.asks, "Yes").is_ok());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -449,7 +449,7 @@ pub(crate) fn turn_of(dir: &std::path::Path) -> usize {
 /// The request's reason as a card draws it, on one line.
 pub fn one_line_reason(reason: &str) -> String { marked(&reason.replace("\\n", " ⏎ ")) }
 
-/// Mark long runs of spaces and the blanks a screen would trim off each line. Only for drawing.
+/// Mark tabs, long runs of spaces and the blanks a screen would trim off each line. Only for drawing.
 pub fn marked(text: &str) -> String {
     let line = |raw: &str| {
         let l = raw.trim_end();
@@ -460,8 +460,12 @@ pub fn marked(text: &str) -> String {
             if c == ' ' { run += 1; continue; }
             if run > 8 { out += &format!(" ‹{run} spaces› "); } else { out.extend(std::iter::repeat_n(' ', run)); }
             // Double a literal opening quote so a file cannot spell a mark of our own.
-            if c == '‹' { out.push(c); }
-            (run, _) = (0, out.push(c));
+            match c {
+                '‹' => out += "‹‹",
+                '\t' => out += "‹1 tab›",
+                _ => out.push(c),
+            }
+            run = 0;
         }
         if l.is_empty() && !raw.is_empty() { out.push(' '); }
         let trailing: Vec<_> = raw[l.len()..].chars().collect();
