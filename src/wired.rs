@@ -16,9 +16,7 @@ const LABELS: &str = "labels.json";
 /// The words of its screen that are kept: what a screen would show.
 const SHOWN: usize = 4000;
 
-pub fn is(pane: &str) -> bool {
-    pane.strip_prefix("w-").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-}
+pub use mallee_mux::tmux::is_wired as is;
 
 /// Whether tui.toml names this agent to be driven over its protocol (`protocol = ["grok"]`).
 pub(crate) fn on(agent: &str) -> bool {
@@ -280,7 +278,7 @@ mod tests {
 
     #[test]
     fn an_id_is_no_multiplexers() {
-        assert!(is("w-3fAc9") && !["w-", "w3", "%3", "t5f", "web:claude-k1", "w-../x", ""].iter().any(|p| is(p)));
+        assert!(is("w-3fAc9x") && !["w-", "w-3fAc9", "w-checkout", "w3", "%3", "t5f", "web:claude-k1", "w-../x", ""].iter().any(|p| is(p)));
     }
 
     #[test]

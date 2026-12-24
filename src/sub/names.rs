@@ -236,13 +236,13 @@ mod tests {
 
     #[test]
     fn wired_panes_keep_readable_legacy_alias_and_resolve() {
-        let p = sub("w-3fAc9", "");
+        let p = sub("w-3fAc9x", "");
         let alias = legacy(&p);
-        assert!(alias.ends_with("-3fac9"), "expected -3fac9 suffix, got {alias}");
+        assert!(alias.ends_with("-3fac9x"), "expected -3fac9x suffix, got {alias}");
         assert!(valid(&alias, false), "expected valid alias, got {alias}");
-        let panes = [sub("w-3fAc9", "fix")];
-        for key in ["w-3fAc9", "sw-3fAc9", "fix"] {
-            assert_eq!(resolve(&panes, key).unwrap().id, "w-3fAc9", "{key}");
+        let panes = [sub("w-3fAc9x", "fix")];
+        for key in ["w-3fAc9x", "sw-3fAc9x", "fix"] {
+            assert_eq!(resolve(&panes, key).unwrap().id, "w-3fAc9x", "{key}");
         }
     }
 }

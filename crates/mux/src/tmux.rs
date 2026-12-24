@@ -32,7 +32,8 @@ fn tmux() -> Command {
     c
 }
 
-fn is_wired(id: &str) -> bool {
+/// Whether `id` is a protocol thread's: the one place that says so.
+pub fn is_wired(id: &str) -> bool {
     // six of tempfile's, no more: a session of the person's may well be called `w-checkout`
     id.strip_prefix("w-").is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
@@ -1151,26 +1152,26 @@ mod tests {
     #[test]
     #[should_panic(expected = "wired")]
     fn wired_id_is_rejected_at_the_door() {
-        let _ = run(&["display", "-p", "-t", "w-3fAc9", "#{pane_id}"]);
+        let _ = run(&["display", "-p", "-t", "w-3fAc9x", "#{pane_id}"]);
     }
 
     #[test]
     #[should_panic(expected = "wired")]
     fn wired_id_is_rejected_in_label_words() {
-        let _ = label_words("w-3fAc9", "mallee_test", "hello");
+        let _ = label_words("w-3fAc9x", "mallee_test", "hello");
     }
 
     #[test]
     #[should_panic(expected = "wired")]
     fn wired_id_is_rejected_in_paste() {
-        let _ = paste("w-3fAc9", "hello");
+        let _ = paste("w-3fAc9x", "hello");
     }
 
     #[test]
     fn literal_text_and_label_values_containing_wired_ids_are_not_rejected() {
-        assert!(!has_wired_target(&["send-keys", "-t", "%1", "-l", "--", "w-3fAc9"]));
-        assert!(!has_wired_target(&["set-option", "-p", "-t", "%1", "@mallee_x", "w-3fAc9"]));
-        assert!(has_wired_target(&["list-panes", "-a", "-f", "#{==:#{pane_id},w-3fAc9}"]));
+        assert!(!has_wired_target(&["send-keys", "-t", "%1", "-l", "--", "w-3fAc9x"]));
+        assert!(!has_wired_target(&["set-option", "-p", "-t", "%1", "@mallee_x", "w-3fAc9x"]));
+        assert!(has_wired_target(&["list-panes", "-a", "-f", "#{==:#{pane_id},w-3fAc9x}"]));
     }
 
     #[test]
