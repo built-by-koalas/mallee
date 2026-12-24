@@ -612,8 +612,8 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     let mut gaps = [area.height >= 16, true, true, area.height > 22 && (own_cost.is_some() || !not_counted.is_empty())];
     let mut limits_h = limits.len();
     loop {
-        // (the title, "Used", the sum, the table's head, and "all")
-        let taken = 5 + under.len() + limits_h + rows + gaps.iter().filter(|g| **g).count() + usize::from(own_cost.is_some()) + not_counted.len();
+        // (the title, "Used" with the sum, the table's head, and "all")
+        let taken = 4 + under.len() + limits_h + rows + gaps.iter().filter(|g| **g).count() + usize::from(own_cost.is_some()) + not_counted.len();
         if taken <= area.height as usize { break; }
         if let Some(gap) = gaps.iter_mut().rev().find(|g| **g) { *gap = false; }
         else if own_cost.is_some() { own_cost = None; }
@@ -639,7 +639,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     }
     if gaps[1] { y += 1; }
 
-    // Used  Today  7 days  [30 days]
+    // Used  Today  7 days  [30 days]   $217.44 at API rates ...   (one row for both: limits above lose none)
     if y >= bottom { return; }
     put(frame, x, y, w, Line::styled("Used", HOME_TEXT.bold()));
     let mut hx = x + 4 + 2;
@@ -660,16 +660,24 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         hit(app, hx, y, lw, 1, Hit::Page(hit_id));
         hx += lw + 1;
     }
-    y += 1;
 
-    // Total at API rates
+    // Total at API rates, after the days
+    let sx = (hx + 1).min(x + w);
+    let room = x + w - sx;
+    // (where the whole note has no room it says the part that matters)
+    let note = |sum: usize| {
+        let whole = rates_note(ans.prices_of.as_deref(), false);
+        Span::styled(if sum + whole.chars().count() <= room as usize { whole } else { "not a bill".into() }, HOME_META)
+    };
     let total_line = if !sum_fits {
         vec![Span::styled(if page.error.is_some() { "" } else { "counting…" }, HOME_META)]
     } else if let Some(usd) = ans.at_api_rates {
+        let sum = fmt_usd(usd);
+        let after = note(sum.len() + " at API rates   ".len());
         vec![
-            Span::styled(fmt_usd(usd), HOME_TEXT.bold()),
+            Span::styled(sum, HOME_TEXT.bold()),
             Span::styled(" at API rates   ", HOME_TEXT),
-            Span::styled(rates_note(ans.prices_of.as_deref(), false), HOME_META),
+            after,
         ]
     } else if ans.used.is_empty() && page.count_running {
         vec![Span::styled("counting…", HOME_META)]
@@ -677,11 +685,11 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         vec![
             Span::styled("No price known", HOME_TEXT.bold()),
             Span::styled("   ", HOME_META),
-            Span::styled(rates_note(ans.prices_of.as_deref(), false), HOME_META),
+            note("No price known   ".len()),
         ]
     };
     if y < bottom {
-        put(frame, x, y, w, Line::from(total_line));
+        put(frame, sx, y, room, Line::from(total_line));
         y += 1;
     }
     for (says, style) in &under {
@@ -1236,7 +1244,7 @@ mod tests {
             assert!(screen.contains("opencode, pi") && screen.contains("don't say"));
             assert!(screen.contains("92%"));
             assert!(!screen.contains("Tokens in"));
-            assert!(screen.contains("Thread") && screen.contains(" in "));
+            assert!(screen.contains("Thread") && screen.contains(" In "));
         });
     }
 
