@@ -1,9 +1,11 @@
 .wk { display: flex; flex-direction: column; min-width: 0; height: 100%; background: var(--pop); border-left: 1px solid var(--line); }
 .wk-head { display: flex; align-items: center; gap: 4px; padding: 8px 12px; }
-.wk-tabs { display: flex; gap: 4px; margin-right: auto; }
+.wk-tabs { display: flex; gap: 4px; }
+.wk-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding-left: 4px; color: var(--t1); font-weight: 600; }
 .wk-head button { font: inherit; color: var(--t2); background: none; border: 1px solid transparent; border-radius: 8px; padding: 4px 10px; cursor: pointer; }
 .wk-head button[aria-selected="true"], .wk-head button[aria-pressed="true"] { background: var(--sel); color: var(--t1); font-weight: 600; }
-.wk-head .wk-hold { border-color: var(--line2); }
+.wk-head .sign { padding-inline: 6px; }
+.wk-head .icon { width: 16px; height: 16px; stroke: var(--t1); }
 .wk-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; padding: 4px 12px 12px; }
 .wk-none { color: var(--t3); }
 /* The diffs have the pane's whole width. */
@@ -26,6 +28,5 @@
 @media (max-width: 720px) {
   .wk-head { padding: 8px 6px; gap: 0; }
   .wk-tabs { gap: 0; }
-  .wk-head button { padding: 4px 7px; }
   .wk-hold { display: none; }
 }

@@ -73,6 +73,37 @@ async function working() {
 }
 
 const rules = {
+  async "the start page has one left and one right edge, at any width, with a scrollbar and without"() {
+    // (headless hides the scrollbar, which is what moves an edge: this one keeps it)
+    const bars = await pw.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+    for (const width of [390, 1000, 1500, 2300]) {
+      for (const height of [500, 1600]) {
+        const p = await bars.newPage({ viewport: { width, height } });
+        p.setDefaultTimeout(8000);
+        await p.goto(`${AT}/?sample=shop`);
+        await p.locator(".at-home .in-link").first().waitFor();
+        const edges = await p.evaluate(() => {
+          const at = (selector) => [...document.querySelectorAll(selector)].map((e) => {
+            // (of a heading its words: padding would move them and not its box)
+            const what = e.tagName === "H2" ? document.createRange() : undefined;
+            what?.selectNodeContents(e);
+            return (what ?? e).getBoundingClientRect();
+          });
+          return {
+            left: [".at-home h2", ".at-home .box", ".at-home .picks > .pick:first-child", ".at-home .in-link > :first-child"].flatMap((s) => at(s).map((r) => [s, r.left])),
+            right: [".at-home .box", ".at-home .in-link", ".at-home .in-link > :last-child"].flatMap((s) => at(s).map((r) => [s, r.right])),
+          };
+        });
+        for (const side of ["left", "right"]) {
+          const [, one] = edges[side][0];
+          const off = edges[side].filter(([, x]) => Math.abs(x - one) > 0.5);
+          assert.deepEqual(off, [], `${side} edge at ${width}x${height}: ${one} is the field's or the heading's`);
+        }
+        await p.close();
+      }
+    }
+    await bars.close();
+  },
   async "a question that waits is answered on the start page: nothing chosen, Enter alone never answers, and the thread isn't taken for the open one"() {
     for (const width of [1280]) {
       const p = await browser.newPage({ viewport: { width, height: 844 } });
@@ -387,6 +418,36 @@ const rules = {
       (await at()).forEach((box, i) => {
         for (const side of ["x", "width"]) assert.ok(Math.abs(box[side] - before[i][side]) <= 1, `${width}: ${side} from ${before[i][side]} to ${box[side]}`);
       });
+      await p.close();
+    }
+  },
+  async "the work's buttons show a sign, and say their words on hover, on focus and to a screen reader"() {
+    for (const width of [1280, 390]) {
+      const p = await browser.newPage({ viewport: { width, height: 844 } });
+      await p.goto(`${AT}/t/till?sample=shop`);
+      await p.getByRole("button", { name: "Show the work" }).click();
+      const tabs = p.getByRole("tab");
+      const places = () => tabs.evaluateAll((all) => all.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
+      const stood = await places();
+      for (const name of ["Command", "Changes", "Plan", "Agents"]) {
+        await p.getByRole("tab", { name }).click();
+        assert.deepEqual(await places(), stood, `${width}: a sign moved as ${name} was chosen`);
+      }
+      const buttons = p.locator(".wk-head button:visible");
+      await p.waitForFunction(() => customElements.get("ui-tooltip"));
+      for (const button of await buttons.all()) {
+        const name = await button.getAttribute("aria-label");
+        assert.ok(name, "a button without words has no name");
+        assert.equal(await button.getAttribute("title"), null);
+        const at = await button.boundingBox();
+        assert.ok(at.width >= 28 && at.height >= 28 && at.x + at.width <= width, `${width} ${name}: ${JSON.stringify(at)}`);
+        await button.hover();
+        const words = p.locator("ui-tooltip-content:visible").filter({ hasText: name });
+        await words.first().waitFor({ timeout: 2000 });
+        assert.deepEqual(await button.boundingBox(), at, `${name}: moved under its words`);
+        await p.keyboard.press("Escape");
+        await words.first().waitFor({ state: "hidden" });
+      }
       await p.close();
     }
   },

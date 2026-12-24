@@ -3,11 +3,13 @@
 .gl-calm { display: flex; flex-direction: column; align-items: center; gap: 14px; padding-top: 16vh; color: var(--t2); text-align: center; }
 .gl-scroll { flex: 1; min-height: 0; overflow: hidden auto; }
 .at-home { padding-top: 14vh; }
-.at-home .in-section { margin: 26px 0 0; }
-.at-home .in-section ~ .in-section { margin-top: 18px; }
-.at-home .in-link { min-height: 44px; padding: 6px 4px 6px 0; }
+.at-home .in-section { margin: 24px 0 0; }
+.at-home .in-section ~ .in-section { margin-top: 16px; }
+/* (no padding at the sides: a row begins and ends on the column's edges, as the heading and the field do) */
+.at-home .in-link { min-height: 44px; gap: 8px; padding: 4px 0; }
+.at-home .in-time { font-variant-numeric: tabular-nums; }
 .at-home .in-headline { font-size: 14px; line-height: 19px; }
-.at-home .gl-calm { padding-top: 26px; }
+.at-home .gl-calm { padding-top: 24px; }
 @media (max-width: 720px) {
   .gl-scroll { flex: none; overflow: visible; }
   .at-home { padding-top: 6px; }
@@ -23,5 +25,5 @@
 .side .at-home .in-section h2 { padding-bottom: 6px; color: var(--t3); font-size: 13px; line-height: 18px; }
 @media (max-width: 720px) {
   .at-home .picks { display: flex; flex-wrap: nowrap; overflow-x: auto; }
-  .at-home .picks > select { flex: none; width: auto; }
+  .at-home .picks > .pick { flex: none; }
 }
