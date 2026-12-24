@@ -328,7 +328,7 @@ th { font-weight: 600; }
 .beside.alone .beside-talk { flex: 1; }
 /* The sizes UI SDK's resizable gives the two, from the first frame: it is loaded later and only adds the dragging. */
 .beside:not(.alone) > .beside-talk { flex: 1 1 0; }
-.beside:not(.alone) > .beside-files { flex: 0 1 48%; }
+.beside:not(.alone) > .beside-files { flex: 0 1 calc((100% - 1px) * .48); } /* (as the library counts: without the edge) */
 .beside-in { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .beside:not(.alone) .beside-talk .top .nums { display: none; }
 .beside-files { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
