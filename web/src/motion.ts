@@ -75,7 +75,7 @@ export const endOf = (box: HTMLElement, column: HTMLElement): number =>
 export function follow(box: HTMLElement, column: HTMLElement, first: boolean, whole: boolean): boolean {
   const before = box.scrollTop;
   const end = endOf(box, column);
-  const reply = whole ? undefined : column.querySelector("[data-writing]");
+  const reply = whole ? undefined : column.querySelector(".rest:not([hidden]) [data-writing]"); // (one in a hidden part has no place to stop at)
   const begins = reply ? before + reply.getBoundingClientRect().top - box.getBoundingClientRect().top - shiftOf(column) - 16 : end;
   const to = Math.max(before, Math.min(end, begins));
   box.scrollTop = to;
