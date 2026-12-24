@@ -2,10 +2,11 @@
 // PW=<path of playwright-core> [AT=http://127.0.0.1:5173] node src/check.mjs [part of a rule's name]
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { inChat } from "./chat.mjs";
 
 const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
 const AT = process.env.AT ?? "http://127.0.0.1:5173";
-const browser = await pw[process.env.BROWSER ?? "chromium"].launch();
+const browser = inChat(await pw[process.env.BROWSER ?? "chromium"].launch());
 
 async function open(path) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
@@ -75,7 +76,7 @@ async function working() {
 const rules = {
   async "the start page has one left and one right edge, at any width, with a scrollbar and without"() {
     // (headless hides the scrollbar, which is what moves an edge: this one keeps it)
-    const bars = await pw.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+    const bars = inChat(await pw.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] }));
     for (const width of [390, 1000, 1500, 2300]) {
       for (const height of [500, 1600]) {
         const p = await bars.newPage({ viewport: { width, height } });
