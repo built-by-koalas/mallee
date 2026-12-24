@@ -169,7 +169,7 @@ impl Wire for Codex {
             if now.custom && said == WRITE {
                 return Err("Write your answer.".into());
             }
-            let kept = dir.join(format!("answers-{}.json", nanos_of(&r["id"])));
+            let kept = half(dir, &r["n"]);
             let mut answers: Map<String, Value> = std::fs::read(&kept).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
             let q = next_question(params, &answers).ok_or("it asks nothing now")?;
             let secret = q["isSecret"] == true;
@@ -362,9 +362,9 @@ fn id(kind: &str) -> String {
     format!("{kind}-{}", nanos())
 }
 
-/// A request's id as a file's name may hold it.
-fn nanos_of(id: &Value) -> String {
-    id.to_string().chars().filter(char::is_ascii_alphanumeric).collect()
+/// Where the answers to a set of questions wait for its last, by mallee's number of the request.
+fn half(dir: &Path, n: &Value) -> PathBuf {
+    dir.join(format!("answers-{n}.json"))
 }
 
 fn socket(dir: &Path) -> Option<String> {
@@ -478,6 +478,8 @@ struct Seen {
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
     count: u64,
+    /// numbers of requests closed by codex in this look: their half answers go
+    closed: Vec<u64>,
     /// file changes by item id
     changes: HashMap<String, Value>,
     /// the answers to the session's start and to `model/list`
@@ -503,12 +505,20 @@ impl Seen {
         for l in heard {
             s.take(l);
         }
+        for n in s.closed.drain(..) {
+            let _ = std::fs::remove_file(half(dir, &json!(n)));
+        }
         if !s.open.is_empty() {
             let (answered, _) = read(&dir.join("answered.jsonl"), 0);
             s.open.retain(|r| !answered.contains(&r["n"]));
         }
         s.starting = !s.asked_turns.is_empty();
         s.clone()
+    }
+
+    fn close(&mut self, which: impl Fn(&Value) -> bool) {
+        self.closed.extend(self.open.iter().filter(|r| which(r)).filter_map(|r| r["n"].as_u64()));
+        self.open.retain(|r| !which(r));
     }
 
     fn take(&mut self, l: Value) {
@@ -546,7 +556,7 @@ impl Seen {
             }
             (Some("turn/completed"), None) if ours => {
                 let turn = params["turn"]["id"].as_str().unwrap_or("").to_string();
-                self.open.retain(|r| r["params"]["turnId"] != turn.as_str());
+                self.close(|r| r["params"]["turnId"] == turn.as_str());
                 if self.turn.as_deref() == Some(&turn) {
                     self.turn = None;
                 }
@@ -561,7 +571,7 @@ impl Seen {
             (Some("item/fileChange/patchUpdated"), None) => {
                 self.changes.insert(params["itemId"].as_str().unwrap_or("").into(), params["changes"].clone());
             }
-            (Some("serverRequest/resolved"), None) => self.open.retain(|r| r["id"] != params["requestId"]),
+            (Some("serverRequest/resolved"), None) => self.close(|r| r["id"] == params["requestId"]),
             (Some(method @ ("item/started" | "item/completed")), None) => {
                 let item = &params["item"];
                 if item["type"] == "fileChange" {
@@ -629,7 +639,7 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
     let method = r["method"].as_str().unwrap_or("");
     let mut out = Request { id: r["n"].to_string(), permission: true, ..Default::default() };
     if method == QUESTIONS {
-        let answers = std::fs::read(dir.join(format!("answers-{}.json", nanos_of(&r["id"])))).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        let answers = std::fs::read(half(dir, &r["n"])).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
         let q = next_question(p, &answers).cloned().unwrap_or_default();
         let options = q["options"].as_array().cloned().unwrap_or_default();
         let word = |v: &Value| clean(v.as_str().unwrap_or(""), 2000);

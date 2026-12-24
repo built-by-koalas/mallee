@@ -330,6 +330,8 @@ fn the_mode_now_is_what_its_own_terminal_made_it_or_nothing() {
 fn a_long_stream_is_read_once() {
     let (_run, s) = run("long", "", &[]);
     Codex.start(&s).unwrap();
+    // everything it was asked at its start is answered: nothing more is written while this appends
+    until(|| (Codex.settings(&s.dir).len() == 3 && Codex.events(&s.dir, 0).0.iter().any(|e| matches!(e, Event::Limit { .. }))).then_some(()));
     let delta = json!({"method": "item/agentMessage/delta", "params": {"threadId": "th-1", "delta": "x".repeat(400)}});
     let mut out = std::fs::OpenOptions::new().append(true).open(s.dir.join("out.jsonl")).unwrap();
     use std::io::Write;
@@ -379,4 +381,24 @@ fn a_question_that_takes_your_own_words_says_so_to_every_screen() {
     Codex.start(&s).unwrap();
     let q = asked(&s.dir);
     assert!(q.custom && q.asks.options == ["Apple"] && crate::asks::own_key(&q.asks, "codex").is_some());
+}
+
+#[test]
+fn a_half_answered_set_stays_with_its_own_request_when_codex_uses_the_id_again() {
+    let (_run, s) = run("half", "ask", &[]);
+    Codex.start(&s).unwrap();
+    let first = asked(&s.dir);
+    Codex.answer(&s.dir, &first.id, &first.asks, "Apple").unwrap();
+    let halves = || std::fs::read_dir(&s.dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("answers-")).count();
+    assert_eq!(halves(), 1);
+    Codex.stop_turn(&s.dir).unwrap();
+    rests(&s.dir);
+    assert_eq!(halves(), 0, "thrown away with the turn");
+    Codex.tell(&s.dir, "ask", &[]).unwrap();
+    let again = asked(&s.dir);
+    assert_eq!(again.asks.text, "Which fruit?", "from its first question, with no answer of the old one");
+    Codex.answer(&s.dir, &again.id, &again.asks, "Apple").unwrap();
+    let next = asked(&s.dir);
+    Codex.answer(&s.dir, &next.id, &next.asks, "no figs").unwrap();
+    rests(&s.dir);
 }
