@@ -11,6 +11,8 @@ struct Settings {
     sharing: Option<bool>,
     stable_context: Option<bool>,
     reuse: Option<bool>,
+    overlap: Option<bool>,
+    coordination: Option<bool>,
 }
 
 fn settings(path: &Path) -> Result<Settings, ()> {
@@ -42,6 +44,10 @@ pub(crate) fn stable_context(project: &Path) -> bool {
 
 pub(crate) fn reuse(project: Option<&Path>) -> bool {
     policy(project, |s| s.reuse).0
+}
+
+pub(crate) fn overlap(project: Option<&Path>, coordinate: bool) -> bool {
+    if coordinate { policy(project, |s| s.coordination).0 } else { policy(project, |s| s.overlap).0 }
 }
 
 fn policy(project: Option<&Path>, setting: fn(&Settings) -> Option<bool>) -> (bool, &'static str) {

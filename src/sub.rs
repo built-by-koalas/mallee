@@ -20,6 +20,7 @@ const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--mod
     Prefer an idle helper on the same issue and revision. --new starts fresh.
     --independent isolates a review. --from THREAD forks or carries a chosen thread.
     --fresh-from THREAD uses only a short handoff from that thread.
+    --coordinate keeps a matching active owner. --no-overlap dismisses suggestions.
     --fast and --no-fast start a fresh Codex terminal with its own speed setting.
     --mode ask uses a local protocol where supported. --terminal forces a fresh screen.
     With --mode, reuse only a helper whose screen confirms that mode.
@@ -1913,6 +1914,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let mut share = true;
     let mut independent = false;
     let mut summary = false;
+    let mut coordinate = false;
+    let mut dismiss = false;
     let mut terminal = false;
     let mut fast = None;
     let mut mode = String::new();
@@ -1931,6 +1934,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 new = true;
             }
             "--terminal" => { terminal = true; new = true; }
+            "--coordinate" => coordinate = true,
+            "--no-overlap" => dismiss = true,
             "--no-brief" => share = false,
             "--independent" => { independent = true; new = true; }
             "--new" => new = true,
@@ -2023,6 +2028,29 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let revision = if machine.is_empty() && branch.is_empty() && reuse && !independent && !compare {
         Some(git(root, &["rev-parse", "--verify", "HEAD"])).filter(|s| !s.is_empty())
     } else { None };
+    if coordinate && (new || compare || dismiss || mode == "plan" || mux::factory_run().is_some()) {
+        return Err("--coordinate requires a single ordinary start without a fresh thread or comparison".into());
+    }
+    if coordinate && !crate::efficiency::overlap(project.as_deref(), true) {
+        return Err("Coordination is disabled. Nothing was started.".into());
+    }
+    if !new && !compare && !dismiss && mode != "plan" && mux::factory_run().is_none()
+        && (coordinate || crate::efficiency::overlap(project.as_deref(), false)) {
+        for p in subs(&mux::try_all_panes()?, root, false) {
+            if !p.machine.is_empty() || !p.worktree.is_empty() || !p.factory.is_empty()
+                || !reuse::overlap(&p.task, &task) || tag(&p.id, "isolated") == "1"
+                || !tag(&p.id, "pending").is_empty() || observe(&p).0 != State::Working { continue; }
+            let name = id_of(&p.id);
+            if coordinate && p.agent == *agent && p.model == model && p.effort == effort
+                && tag(&p.id, "mode") == mode && wired == crate::wired::is(&p.id)
+                && reuse::rank(&p.task, &task, &tag(&p.id, "task_head"), revision.as_deref()) == Some(reuse::Rank::SameTask) {
+                let _ = writeln!(out, "{name} already owns this task. No duplicate started. mallee sub wait {name}");
+                return Ok(out);
+            }
+            let _ = writeln!(out, "Possible overlap with {name}. Consider keeping {name} on the common investigation. Work proceeds independently. --no-overlap dismisses this hint.");
+            if !coordinate { break; }
+        }
+    }
     if !new && !compare && mode != "plan" && queue::limit(&session).is_none() {
         let mut candidates = Vec::new();
         if reuse {

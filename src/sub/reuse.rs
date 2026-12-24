@@ -21,6 +21,11 @@ fn issue(task: &str) -> Option<&str> {
     ids.all(|id| id == first).then_some(first)
 }
 
+pub(super) fn overlap(previous: &str, task: &str) -> bool {
+    (!previous.is_empty() && task == previous && previous.chars().count() < 80)
+        || issue(task).is_some_and(|id| issue(previous) == Some(id))
+}
+
 pub(super) fn rank(previous: &str, task: &str, saved: &str, head: Option<&str>) -> Option<Rank> {
     if previous.is_empty() || saved.is_empty() || head.is_none() { return Some(Rank::Legacy); }
     if Some(saved) != head { return None; }
@@ -32,6 +37,15 @@ pub(super) fn rank(previous: &str, task: &str, saved: &str, head: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ownership_requires_more_than_a_shared_path_or_ticket() {
+        assert!(!overlap("Translate main.rs", "Test main.rs"));
+        assert!(overlap("Find #5", "Reproduce #5"));
+        assert_ne!(rank("Find #5", "Reproduce #5", "abc", Some("abc")), Some(Rank::SameTask));
+        assert!(!overlap(&"x".repeat(80), &"x".repeat(80)));
+        assert!(overlap("Inspect logs", "Inspect logs"));
+    }
 
     #[test]
     fn only_matching_current_work_beats_idle_order() {
