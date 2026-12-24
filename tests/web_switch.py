@@ -831,6 +831,67 @@ def codex_speed(browser: Browser, m: Mallee) -> None:
     assert len(launched(m)) == 3
 
 
+def fresh_cli(browser: Browser, m: Mallee) -> None:
+    old = m.agent("Fix the till", "obsolete discussion", "Test receipts", model="opus", parent="-", name="till")
+    switching(m, "claude")
+    time.sleep(3.2)
+    cmd = [tui_terminal.BIN, "sub", "model", "claude:sonnet", "till", "--fresh", "--json"]
+    tmux(m, "set", "-pt", old, "@mallee_pending", "Check change")
+    assert "undelivered task" in subprocess.check_output(cmd, cwd=m.repo, env=m.env, text=True)
+    tmux(m, "set", "-put", old, "@mallee_pending")
+    result = subprocess.check_output(cmd, cwd=m.repo, env=m.env, text=True)
+    assert old not in panes(m), result
+    original = json.loads((m.home / "started").read_text())
+    replacement, = launched(m)
+    assert original[0] != replacement[1] and "--resume" not in replacement[2] and "sonnet" in replacement[2], replacement
+    log = next((m.home / ".claude/projects").glob("*/" + replacement[1] + ".jsonl"))
+    requests = [r["message"]["content"] for r in map(json.loads, log.read_text().splitlines()) if r["type"] == "user"]
+    assert len(requests) == 1, requests
+    text = json.dumps(requests[0])
+    assert "Goal: Fix the till" in text and "Test receipts" in text and "Outstanding:" in text, text
+    assert "obsolete discussion" not in text and "handoffs/" not in text, text
+    assert not list(m.repo.rglob("handoffs/*.md"))
+
+
+def fresh_waits(browser: Browser, m: Mallee) -> None:
+    old = m.agent("work", model="opus", parent="-", name="till")
+    switching(m, "codex")
+    result = subprocess.check_output([tui_terminal.BIN, "sub", "model", "codex:shop-one", "--fresh", "--all", "--json"],
+                                     cwd=m.repo, env=m.env, text=True)
+    assert json.loads(result)[0]["result"] == "after this turn" and not starts(m), result
+    types(m, old, "finish")
+    until("fresh switch stayed pending", lambda: old not in panes(m), 45)
+    (words,) = got(m, "codex").values()
+    assert "Progress: Finished" in words and "Goal: work" in words, words
+    assert not list(m.repo.rglob("handoffs/*.md"))
+
+
+def fresh_now(browser: Browser, m: Mallee) -> None:
+    # This stand-in stops on Escape. Claude also takes Ctrl+C, which sub model sends.
+    program = m.home / "bin/claude"
+    program.write_text(changed(program.read_text(), ('os.read(0, 4096)):', r'os.read(0, 4096).replace(b"\x03", b"\033")):')))
+    old = m.agent("work", model="opus", parent="-", name="till")
+    switching(m, "claude")
+    result = subprocess.check_output([tui_terminal.BIN, "sub", "model", "claude:sonnet", "till", "--fresh", "--now", "--json"],
+                                     cwd=m.repo, env=m.env, text=True)
+    until("interrupted helper was not replaced: " + result, lambda: old not in panes(m), 30)
+    (words,) = got(m, "claude").values()
+    assert words.count("Goal: work") == 1 and not any("Your turn was cut off" in line for line in words), words
+
+
+def fresh_failure(browser: Browser, m: Mallee) -> None:
+    old = m.agent("Fix the till", model="opus", parent="-", name="till")
+    switching(m, "codex")
+    fails(m, "codex")
+    time.sleep(3.2)
+    result = subprocess.check_output([tui_terminal.BIN, "sub", "model", "codex:shop-one", "till", "--fresh", "--json"],
+                                     cwd=m.repo, env=m.env, text=True)
+    assert json.loads(result)[0]["result"] == "not changed" and starts(m), (result, starts(m))
+    assert old in panes(m) and m.words(old) == ["Fix the till"]
+    subprocess.check_output([tui_terminal.BIN, "sub", "ask", "till", "Continue"], cwd=m.repo, env=m.env)
+    until("original helper could not continue", lambda: m.words(old) == ["Fix the till", "Continue"])
+
+
 def bulk_cli(browser: Browser, m: Mallee) -> None:
     lead = claude(m, "Check the shop")
     other = m.agent("Count pears", model="opus", parent=lead, name="pears")
@@ -844,7 +905,7 @@ def bulk_cli(browser: Browser, m: Mallee) -> None:
     assert not switches(m, other) and not switches(m, lead)
 
 
-SCENES = (helper_limit_stream, helper_limit, codex_speed, bulk_cli, marked_in_terminal, marked_in_browser, opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
+SCENES = (fresh_cli, fresh_waits, fresh_now, fresh_failure, helper_limit_stream, helper_limit, codex_speed, bulk_cli, marked_in_terminal, marked_in_browser, opens_over_the_words, by_keys_alone, switches_at_rest, waits_before_the_messages, one_waits_and_is_taken_back, not_while_it_asks,
           not_over_words_in_its_own_box, waits_on_over_words_in_its_own_box, after_a_stop_it_goes_and_no_message_does, never_is_never, started_again_it_asks_as_before,
           the_old_one_stays_where_the_new_one_fails, handed_over_with_the_message, a_hand_over_that_fails_gives_the_words_back,
           another_agent_not_while_it_works, to_one_that_never_asks_takes_a_second_yes, new_thread_gets_models_late, a_new_conversation_keeps_the_old_one,
