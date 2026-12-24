@@ -2086,10 +2086,11 @@ pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Res
     Ok(())
 }
 
-/// Why this answer isn't a command's to give, for agents run commands: whatever an agent of a factory run asks, and a yes
-/// to a plan. A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
+/// Commands leave manual decisions, factory questions and plan approvals to the person.
+/// A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
 /// ponytail: it stops mistakes and shortcuts, not an agent that sets out to get around it (docs/commands.md, Factory).
 pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: &asks::Reply) -> Result<(), String> {
+    if asks::manual_only(a) { return Err("Only the person can answer this in the agent's terminal. Nothing was sent.".into()); }
     if of_a_run(p)? { return Err("An agent of a factory run asks this. Only the person can answer it, in mallee: open the Inbox. Nothing was sent.".into()); }
     if !asks_for_plan(p, a, request) { return Ok(()); }
     let no = match reply {
@@ -2262,6 +2263,7 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     // who answers: a question about its task, the agent that gave it, where what the person asked
     // settles it; a permission, only the person
     if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
+    if asks::manual_only(a) { return format!("{}\n{}\nanswer it (only the person can): in the agent's terminal", a.text, opts.join("\n")); }
     let who = if request.is_some() && a.options == ["No"] { "send it back" }
         else if asks_for_plan(p, a, request) { "a plan: only the person can say yes, in mallee's Inbox. You can send it back" }
         else if permission(a) { "a permission: leave it to the person, unless they said to allow it" }
@@ -3447,6 +3449,32 @@ mod tests {
         assert!(goes(Choices(vec![1])) && goes(Words("smaller steps".into())));
         request("Bash");
         assert!(goes(Choices(vec![1])), "a lead still answers for its helper's command");
+    }
+
+    #[test]
+    fn a_manual_notice_and_its_approval_are_the_persons_to_answer() {
+        let p = mux::Pane { agent: "claude".into(), name: "tests".into(), ..Default::default() };
+        let notice = "Auto mode can't check actions in this session";
+        let question = " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel";
+        let short = format!(" {notice}, so this one needs your approval\n{question}");
+        let approval = format!("────────────\n Bash command\n\n   echo done\n\n{short}");
+        for screen in [
+            short.replace("this session", "this\n session"),
+            short,
+            approval.replace("this session", "this\n session"),
+            approval,
+            format!("{notice}\nThe check isn't getting through.\nYou can stay in auto mode and approve each action.\nenter to stay in auto mode · shift+tab to leave for accept edits mode and stop · esc to cancel"),
+        ] {
+            let a = asks::on_screen(&p.agent, &screen).unwrap();
+            assert!(asks::manual_only(&a), "{a:?}");
+            for n in [1, 2] {
+                assert!(by_command(&p, &a, None, &asks::Reply::Choices(vec![n])).is_err(), "{a:?}");
+            }
+            let said = said_asks(&p.name, &p, &a, Some("r1"));
+            assert!(said.contains("only the person") && !said.contains("sub answer"), "{said}");
+        }
+        let plain = asks::on_screen(&p.agent, question).unwrap();
+        assert!(!asks::manual_only(&plain));
     }
 
     #[test]
