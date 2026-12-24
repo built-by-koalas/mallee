@@ -22,7 +22,7 @@ div.dock { max-width: calc(var(--talk) + 40px); }
 
 /* ---- Canvas: a document the two write. ----
    All of it stands on ONE left edge: your words, each the heading of what follows; the agent's; its cards; the line you
-   write in. One rhythm: 8 from a heading to its words, 16 between paragraphs and blocks, 32 between parts, 4 in a list,
+   write in. One rhythm: 8 from a heading to its words, 16 between paragraphs and blocks, 24 after a list, 32 between parts, 4 in a list,
    and nothing else. What is hidden takes no room. */
 :root[data-canvas] .log { display: flex; flex-direction: column; flex: 0 1 auto; }
 :root[data-canvas] .log > .scroll { flex: 0 1 auto; height: auto; min-height: 0; scrollbar-gutter: stable; }
@@ -35,6 +35,7 @@ div.dock { max-width: calc(var(--talk) + 40px); }
 :root[data-canvas] .column .prose > * + * { margin-top: 4px; }
 /* (a line left empty: with the 4 above and under it, 16) */
 :root[data-canvas] .column .prose .gap { height: 8px; }
+:root[data-canvas] .column .prose .item + .gap { height: 16px; }
 :root[data-canvas] .column .prose .mark { width: 16px; min-width: 16px; }
 :root[data-canvas] .column .prose .item { gap: 4px; }
 
@@ -120,7 +121,14 @@ div.dock { max-width: calc(var(--talk) + 40px); }
   :root[data-canvas] .prose > .turn-end { right: 0; }
   :root[data-canvas] .dock .box > :is(.sw, .onbox) { bottom: 56px; }
 }
+/* The bar stands right under the line until the talk fills the window. What opens from the two then goes to the side
+   that has the room. (A browser that can't tell the sides keeps the bar at the window's foot and opens upwards.) */
+@supports (position-area: top center) {
+  :root[data-canvas] .dock .box { flex: none; anchor-name: --writing; }
+  :root[data-canvas] .dock .box > :is(.sw, .onbox) { position: fixed; inset: auto; position-anchor: --writing; position-area: top center; position-try: most-height flip-block; justify-self: start; margin-block: 8px; max-height: min(620px, calc(100% - 16px)); }
+}
 /* Nothing said yet: the page begins where its first words will stand. */
+:root[data-canvas] .log:has(.me-empty) + .dock .box { padding-top: 16px; }
 :root[data-canvas] .scroll > .me-empty { display: block; height: auto; max-width: calc(var(--talk) + 80px); margin: 0 auto; padding: min(12vh, 128px) 40px 0; }
 :root[data-canvas] .scroll > .me-empty .me-empty-inner { max-width: none; text-align: left; }
 :root[data-canvas] .scroll > .me-empty .me-title { color: var(--t3); font-size: var(--read); line-height: var(--read-l); font-weight: 400; }

@@ -12,7 +12,7 @@ code, pre { font-family: var(--mono); }
 h1:focus-visible, .lands > :focus-visible { outline: 0; }
 .lands { display: contents; }
 ::selection { background: var(--tint-s); }
-.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; user-select: none; }
+.hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; user-select: none; }
 .skip { position: fixed; z-index: 3; top: 6px; left: 6px; padding: 4px 12px; border-radius: var(--r1); background: var(--pop); }
 .skip:not(:focus) { clip-path: inset(50%); }
 .icon { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--t3); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }

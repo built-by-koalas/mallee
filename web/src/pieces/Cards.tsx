@@ -266,7 +266,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
     <div class="mc-card" role="group" aria-label={`Command ${title}`}>
       <header class="mc-head">
         <TermIcon />
-        <span class="mc-title mc-cmd" title={title}>{title}</span>
+        <span class="mc-title mc-cmd" title={title}><CodeLine text={title} lang="sh" /></span>
         {status !== undefined && <State of={status} />}
         {shownRuns.length > 0 && <Copy text={plain(shownRuns)} says="Copy" look="mc-copy" named="Copy the output" sign />}
       </header>
