@@ -97,21 +97,31 @@ pub fn last_said(dir: &Path) -> String {
     lines(&dir.join("out.jsonl")).iter().rev().find(|e| e["type"] == "result").and_then(|e| e["result"].as_str()).unwrap_or("").to_string()
 }
 
-/// The question of a request not yet answered (AskUserQuestion's next one).
-fn question(p: &Pending) -> Option<&Value> {
-    p.input["questions"].as_array()?.iter().find(|q| q["question"].as_str().is_some_and(|t| !p.answers.contains_key(t)))
+/// The field position identifies the card, but the response can only key answers by question text.
+pub fn question(p: &Pending) -> Option<(usize, &str, &Value)> {
+    if p.tool != "AskUserQuestion" { return None; }
+    let mut seen = std::collections::HashSet::new();
+    let mut next = None;
+    for (i, q) in p.input["questions"].as_array()?.iter().enumerate() {
+        let text = q["question"].as_str()?;
+        if text.trim().is_empty() || !seen.insert(text) { return None; }
+        if next.is_none() && !p.answers.contains_key(text) { next = Some((i, text, q)); }
+    }
+    next
 }
 
 /// What it asks, as a question: the words, the options, what each means.
 pub fn asks(p: &Pending) -> Asks {
-    if p.tool == "AskUserQuestion"
-        && let Some(q) = question(p)
-    {
+    if let Some((tab, text, q)) = question(p) {
         let opts = q["options"].as_array().cloned().unwrap_or_default();
         let label = |o: &Value| o["label"].as_str().unwrap_or("").to_string();
         let multi = q["multiSelect"].as_bool() == Some(true);
         return Asks {
-            text: q["question"].as_str().unwrap_or("").to_string(),
+            tab,
+            text: match q["header"].as_str().filter(|s| !s.is_empty()) {
+                Some(header) => format!("{header}\n{text}"),
+                None => text.to_string(),
+            },
             options: opts.iter().map(label).collect(),
             notes: opts.iter().map(|o| o["description"].as_str().unwrap_or("").to_string()).collect(),
             ticked: if multi { vec![false; opts.len()] } else { Vec::new() },
@@ -119,11 +129,17 @@ pub fn asks(p: &Pending) -> Asks {
             ..Default::default()
         };
     }
-    Asks { text: format!("Allow it? {}", tool(&p.tool, &p.input)), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() }
+    let reason = match p.tool.as_str() {
+        "AskUserQuestion" => "These questions can't be answered separately.",
+        "ExitPlanMode" => "The agent wants to leave plan mode. This card can't verify the plan.",
+        _ if p.tool.is_empty() || !p.input.is_object() => "This card can't show the full request.",
+        _ => return Asks { text: format!("Allow it? {}", tool(&p.tool, &p.input)), options: vec!["Yes".into(), "No".into()], numbered: true, ..Default::default() },
+    };
+    Asks { text: format!("{reason} Only No is available."), options: vec!["No".into()], numbered: true, ..Default::default() }
 }
 
 /// A tool it would use and all it gives it, for a yes allows all of that: a command as it stands, then whatever
-/// stands beside it but words about it; of another tool its only value, or each under its name.
+/// stands beside it but words about it; of another tool each value under its name.
 fn tool(name: &str, input: &Value) -> String {
     let said = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from);
     let shell = matches!(name.to_lowercase().as_str(), "bash" | "shell" | "exec_command" | "shell_command");
@@ -134,7 +150,7 @@ fn tool(name: &str, input: &Value) -> String {
     super::asks::visible(&match (command, &rest[..]) {
         (Some(command), _) => format!("Ran {command}{each}"),
         (None, []) => name.to_string(),
-        (None, [(_, Value::String(only))]) => format!("{name}: {only}"),
+        (None, [(_, Value::String(_))]) => format!("{name}: {input}"),
         _ => format!("{name}:{each}"),
     })
 }
@@ -146,8 +162,8 @@ pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<
     if request.is_empty() || p.id != request || asks(&p) != *expected {
         return Err("The question changed. Check the new choices before answering.".into());
     }
-    let response = if p.tool == "AskUserQuestion" {
-        p.answers.insert(expected.text.clone(), json!(said));
+    let response = if let Some((_, text, _)) = question(&p) {
+        p.answers.insert(text.to_owned(), json!(said));
         if question(&p).is_some() {
             let path = kept(dir, &p.id);
             let tmp = path.with_extension("tmp");
@@ -158,6 +174,7 @@ pub fn answer(dir: &Path, request: &str, expected: &Asks, said: &str) -> Result<
         input["answers"] = Value::Object(p.answers.clone());
         json!({"behavior": "allow", "updatedInput": input})
     } else if said == "Yes" {
+        if !expected.options.iter().any(|o| o == "Yes") { return Err("Only No is available for this request.".into()); }
         json!({"behavior": "allow", "updatedInput": p.input})
     } else {
         let why = if said == "No" { "The user said no." } else { said };
@@ -215,7 +232,7 @@ mod tests {
         assert_eq!(tool("Bash", &json!({"command": "ls", "dangerouslyDisableSandbox": true})), "Ran ls\ndangerouslyDisableSandbox: true");
         let edit = tool("Edit", &json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"}));
         assert!(["file_path: a.rs", "old_string: a", "new_string: b"].iter().all(|l| edit.lines().any(|e| e == *l)), "{edit}");
-        assert_eq!((tool("WebFetch", &json!({"url": "https://a.test"})), tool("Stop", &json!({}))), ("WebFetch: https://a.test".into(), "Stop".into()));
+        assert_eq!((tool("WebFetch", &json!({"url": "https://a.test"})), tool("Stop", &json!({}))), (r#"WebFetch: {"url":"https://a.test"}"#.into(), "Stop".into()));
         assert!(tool("Bash", &json!({"command": "ls \u{202e}x"})).contains("\\u{202e}"));
     }
 

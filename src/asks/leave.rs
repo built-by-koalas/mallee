@@ -436,10 +436,9 @@ pub(crate) fn requested(tool: &str, input: &serde_json::Value) -> Option<Run> {
     Some(Run { command: input["command"].as_str()?.to_owned(), whole, folder: None })
 }
 
-/// Whether `text` ends in all a request gives its tool: one thing alone, for of two it does not say which is which.
+/// A single string is shown with its key as one JSON object.
 pub(crate) fn said_whole(text: &str, input: &serde_json::Value) -> bool {
-    let Some(given) = input.as_object().filter(|o| o.len() == 1).and_then(|o| o.values().next()?.as_str()) else { return false };
-    !given.is_empty() && text.strip_suffix(given).is_some_and(|before| before.ends_with(' '))
+    input.as_object().is_some_and(|o| o.len() == 1 && o.values().all(|v| v.is_string())) && text.ends_with(&format!(": {input}"))
 }
 
 #[cfg(test)]
@@ -741,7 +740,7 @@ mod tests {
         assert!(file_known("Allow it? Edited a.rs +1 −1", [edit("/w/src/a.rs")].iter()));
         assert!(!file_known("Bash command\ncat a.rs\nDo you want to proceed?", [edit("/w/a.rs")].iter()), "a command that names the file");
         use serde_json::json;
-        assert!(said_whole("Allow it? Fetched https://a.test/x", &json!({"url": "https://a.test/x"})));
+        assert!(said_whole(r#"Allow it? WebFetch: {"url":"https://a.test/x"}"#, &json!({"url": "https://a.test/x"})));
         for input in [json!({"url": "https://a.test/x", "prompt": "all of it"}), json!({}), json!(null), json!({"n": 1})] {
             assert!(!said_whole("Allow it? Fetched https://a.test/x", &input), "{input}");
         }

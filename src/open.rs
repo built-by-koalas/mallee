@@ -141,7 +141,7 @@ impl Opened {
         // no part of which question it is: it goes with the next look
         if stream.is_none() && asks::held(&s.pane(), &s.agent, a) { asks["held"] = json!(true); }
         let unread = matches!(stream, Some(None));
-        let (once, deny) = asks::leave::once_and_deny(&s.agent, a);
+        let (once, deny) = if stream.is_some() && a.options == ["No"] { (None, Some(1)) } else { asks::leave::once_and_deny(&s.agent, a) };
         let once = once.filter(|_| !unread && !asks::unchecked(a));
         // its Start and comments answer this one. A stream's request is answered as it is
         let approval = stream.is_none() && crate::plan::approval(&s.agent, a);
@@ -151,7 +151,7 @@ impl Opened {
         }
         let question = match &stream {
             // one that cannot be read may be anything: a permission, and not for one tap
-            Some(p) => p.as_ref().is_some_and(|p| p.tool == "AskUserQuestion"),
+            Some(p) => p.as_ref().and_then(crate::headless::question).is_some(),
             None if asks::unchecked(a) => false,
             None => (once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval,
         };
@@ -167,7 +167,7 @@ impl Opened {
         if let Some(n) = once.filter(|_| !there) { asks["once"] = json!(n); }
         if let Some(n) = if there { asks::no(&s.agent, a).map(|n| n as usize) } else { deny } { asks["deny"] = json!(n); }
         let turns = || s.live.values().map(|t| &**t);
-        let given = stream.as_ref().and_then(|p| p.as_ref()).is_some_and(|p| asks::leave::said_whole(&a.text, &p.input));
+        let given = stream.as_ref().map(|p| p.as_ref().is_some_and(|p| asks::leave::said_whole(&a.text, &p.input)));
         let command = match stream {
             Some(p) => p.and_then(|p| asks::leave::requested(&p.tool, &p.input)),
             // looked at after `request` was taken, so a newer question's command never goes with an older one's
@@ -176,7 +176,8 @@ impl Opened {
         };
         // its call can be written after `request` was looked for: told so once it can be answered as well. Of an edit whose
         // box isn't all on the screen only `change` says what it is
-        asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(|| given || !unseen && asks::leave::file_known(&a.text, turns()), |c| c.whole));
+        let whole = || given.unwrap_or_else(|| !unseen && asks::leave::file_known(&a.text, turns()));
+        asks["whole"] = json!(!unread && !there && asks["request"].is_string() && command.as_ref().map_or_else(whole, |c| c.whole));
         // shown whole beside its box, that very change can be allowed this once (`phone_answer`). `whole` stays false: who
         // doesn't know of `change` has only the no
         if unseen && !there && command.is_none() && asks["request"].is_string() && asks["once"].is_u64()
@@ -2099,15 +2100,28 @@ mod tests {
         s.state.asks = Some(types::Asks { text: "Do you want to proceed?".into(), options: vec!["Yes".into(), "No".into()], prompt: Some("r1".into()), numbered: true, ..Default::default() });
         let told = |s: &Session| {
             let mut asks = asks::describe(s.state.asks.as_ref().unwrap(), "claude");
+            asks["request"] = json!("r1");
             Opened { asked: "claude:a".into(), t: at_rest("a", dir.path()), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() }.tell_leave(s, &mut asks, "/srv/shop");
             asks
         };
         let lost = told(&s);
         assert_eq!((lost["kind"].as_str(), lost["whole"].as_bool(), lost.get("once"), lost.get("command")), (Some("permission"), Some(false), None, None), "{lost}");
-        // while its own question is read, it is one
-        let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {}}});
-        std::fs::write(dir.path().join("out.jsonl"), line.to_string()).unwrap();
-        assert_eq!(told(&s)["kind"], "question");
+        let mut card = |tool: &str, input: Value| {
+            let line = json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}});
+            std::fs::write(dir.path().join("out.jsonl"), line.to_string()).unwrap();
+            let p = crate::headless::pending(dir.path()).unwrap();
+            s.state.asks = Some(types::Asks { prompt: Some(p.id.clone()), ..crate::headless::asks(&p) });
+            told(&s)
+        };
+        let field = json!({"question": "Which?", "options": [{"label": "Here"}, {"label": "There"}]});
+        assert_eq!(card("AskUserQuestion", json!({"questions": [field]}))["kind"], "question");
+        let named = card("publish", json!({"include":"docs"}));
+        assert!(named["text"].as_str().unwrap().contains("include") && named["whole"] == true && named["once"] == 1);
+        let plan = card("ExitPlanMode", json!({}));
+        assert!(plan["no_plan"] == false && plan["text"].as_str().unwrap().contains("plan"));
+        for held in [plan, card("AskUserQuestion", json!({"questions": [field, field]}))] {
+            assert!(held["kind"] == "permission" && held["whole"] == false && held["deny"] == 1 && held.get("once").is_none(), "{held}");
+        }
     }
 
     #[test]
