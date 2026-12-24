@@ -29,7 +29,7 @@ pub fn bridge_with(program: PathBuf) {
 /// How long starting waits for each of the server's answers.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Longer than this and it is not shown whole, so it can only be refused.
-const SHOWN: usize = 200_000;
+const SHOWN: usize = 20_000;
 const WORDS: usize = 1 << 20;
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
@@ -53,6 +53,7 @@ impl Wire for Codex {
         std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
         std::fs::write(s.dir.join("wire"), "codex").map_err(|e| e.to_string())?;
         keep(&s.dir, [("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)])?;
+        keep_mode(&s.dir, &s.mode)?;
         let argv: Vec<String> = match BRIDGE.get().filter(|_| crate::at::At::now().is_here()) {
             Some(program) => {
                 let run = format!("/tmp/mallee-cx-{}-{}", std::process::id(), nanos());
@@ -124,9 +125,9 @@ impl Wire for Codex {
     fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, String> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.open.iter().find(|r| known(r)).filter(|_| alive(dir)).ok_or("it asks nothing now")?;
+        let r = seen.open.iter().find(|r| known(r)).filter(|r| alive(dir) && r["n"].to_string() == request_id).ok_or("It no longer waits")?;
         let now = request(dir, r, &seen);
-        if now.id != request_id || now.asks != *expected {
+        if now.asks != *expected {
             return Err("The question changed. Check the new choices before answering.".into());
         }
         let method = r["method"].as_str().unwrap_or("");
@@ -200,6 +201,7 @@ impl Wire for Codex {
         }
         let mut now = kept_settings(dir);
         now.insert(setting.into(), json!(value));
+        if setting == "mode" { keep_mode(dir, value)?; }
         std::fs::write(dir.join("settings.json"), Value::Object(now).to_string()).map_err(|e| e.to_string())
     }
 
@@ -223,11 +225,9 @@ impl Wire for Codex {
         if let Some(sock) = socket(dir) {
             argv.extend(["--remote".into(), format!("unix://{sock}")]);
         }
-        // the same leave to act as here, not its config's
-        let mode = kept_settings(dir).get("mode").and_then(Value::as_str).map(|m| if m == "auto" { "auto" } else { "ask" });
-        argv.extend(crate::commands::mode_flags("codex", mode.unwrap_or(""))?);
         argv.push(id.into());
-        Ok(argv)
+        // the same leave to act as here, not its config's
+        super::in_mode(dir, "codex", argv)
     }
 }
 
@@ -311,6 +311,12 @@ fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
     std::fs::write(dir.join("settings.json"), Value::Object(kept).to_string()).map_err(|e| e.to_string())
 }
 
+/// `mode` as `mode_of` holds it, where `super::in_mode` reads it.
+fn keep_mode(dir: &Path, mode: &str) -> Result<(), String> {
+    let held = match mode { "" => "", "auto" => "auto", _ => "ask" };
+    std::fs::write(dir.join("mode"), held).map_err(|e| e.to_string())
+}
+
 fn kept_settings(dir: &Path) -> Map<String, Value> {
     std::fs::read(dir.join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
 }
@@ -380,7 +386,7 @@ struct Seen {
     failed: Option<String>,
     /// what it said in its last turn
     said: String,
-    /// its requests with no answer yet, the oldest first
+    /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
     /// file changes by item id
     changes: std::collections::HashMap<String, Value>,
@@ -394,6 +400,7 @@ impl Seen {
         let mut s = Seen::default();
         let mut done: Vec<String> = Vec::new();
         let mut began: Vec<&Value> = Vec::new();
+        let mut asked = 0u64;
         for l in &lines {
             let params = &l["params"];
             let ours = params["threadId"].as_str().is_none_or(|t| Some(t) == s.thread.as_deref());
@@ -401,7 +408,10 @@ impl Seen {
                 (Some(_), Some(i)) => {
                     // sent again: what stands now is what is shown, and answered
                     s.open.retain(|r| r["id"] != *i);
-                    s.open.push(l.clone());
+                    asked += 1;
+                    let mut r = l.clone();
+                    r["n"] = json!(asked);
+                    s.open.push(r);
                 }
                 (None, Some(i)) => {
                     let i = i.as_str().unwrap_or("");
@@ -492,7 +502,7 @@ fn next_question<'a>(params: &'a Value, answers: &Map<String, Value>) -> Option<
 fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
     let p = &r["params"];
     let method = r["method"].as_str().unwrap_or("");
-    let mut out = Request { id: r["id"].to_string(), permission: true, ..Default::default() };
+    let mut out = Request { id: r["n"].to_string(), permission: true, ..Default::default() };
     if method == QUESTIONS {
         let answers = std::fs::read(dir.join(format!("answers-{}.json", nanos_of(&r["id"])))).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
         let q = next_question(p, &answers).cloned().unwrap_or_default();
@@ -546,6 +556,8 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
     };
     if let Some(why) = p["reason"].as_str() { text += &format!("\nwhy: {why}"); }
     if text.chars().count() > SHOWN {
+        out.whole = Some(clean(&text, usize::MAX));
+        text = text.chars().take(SHOWN).collect::<String>() + "\nNot all of it is shown here, so it can only be refused.";
         whole = false;
     }
     session &= whole;
@@ -560,7 +572,7 @@ fn request(dir: &Path, r: &Value, seen: &Seen) -> Request {
     }
     out.deny = Some(options.len());
     options.push("No".into());
-    out.asks = Asks { text: clean(&text, SHOWN), options, numbered: true, ..Default::default() };
+    out.asks = Asks { text: clean(&text, usize::MAX), options, numbered: true, ..Default::default() };
     out
 }
 

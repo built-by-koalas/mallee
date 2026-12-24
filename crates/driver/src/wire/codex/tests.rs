@@ -60,7 +60,7 @@ fn a_thread_is_started_told_asked_and_taken_up() {
     assert_eq!(Codex.state(&dir), Some(State::Waiting));
     assert_eq!(r.asks.text, "Allow it? Ran make shop\\u{1b}[2J\nin: /w\nwhy: to build");
     assert_eq!((r.asks.options.len(), r.once, r.always, r.deny), (3, Some(0), Some(1), Some(2)));
-    assert!(Codex.answer(&dir, "99", &r.asks, "Yes").is_err());
+    assert_eq!(Codex.answer(&dir, "99", &r.asks, "Yes").unwrap_err(), "It no longer waits");
     assert!(Codex.answer(&dir, &r.id, &r.asks, "go on then").is_err());
     Codex.answer(&dir, &r.id, &r.asks, "No").unwrap();
     assert!(Codex.answer(&dir, &r.id, &r.asks, "Yes").is_err());
@@ -121,17 +121,19 @@ fn not_signed_in_is_said_and_a_fork_is_a_new_session() {
     assert_eq!(Codex.session(&s.dir).as_deref(), Some("th-2"));
     let asked = read(&s.dir.join("out.jsonl"), 0).0.into_iter().find_map(|l| l["result"].get("asked").cloned()).unwrap();
     assert_eq!(asked["params"], json!({"threadId": "th-0", "excludeTurns": true, "cwd": s.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only"}));
-    assert_eq!(Codex.terminal(&s.dir, "codex", "th-2").unwrap(), ["codex", "resume", "-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user", "th-2"]);
+    assert_eq!(Codex.terminal(&s.dir, "codex", "th-2").unwrap(), ["codex", "resume", "th-2", "-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user"]);
 }
 
 #[test]
 fn what_cannot_be_shown_whole_can_only_be_refused() {
     let seen = Seen::default();
-    let long = "x".repeat(SHOWN);
-    for params in [json!({"command": long}), json!({})] {
-        let r = request(Path::new("/nowhere"), &json!({"id": 1, "method": COMMAND, "params": params}), &seen);
-        assert_eq!((r.asks.options, r.once, r.always, r.deny), (vec!["No".to_string()], None, None, Some(0)));
-    }
+    let asked = |params: Value| request(Path::new("/nowhere"), &json!({"n": 1, "id": 0, "method": COMMAND, "params": params}), &seen);
+    let long = format!("{}; rm -rf ~", "x".repeat(SHOWN));
+    let cut = asked(json!({"command": long}));
+    assert!(cut.whole.unwrap().contains("rm -rf ~") && !cut.asks.text.contains("rm -rf ~"));
+    assert_eq!((cut.asks.options, cut.once, cut.always, cut.deny), (vec!["No".to_string()], None, None, Some(0)));
+    let none = asked(json!({}));
+    assert_eq!((none.whole, none.asks.options, none.deny), (None, vec!["No".to_string()], Some(0)));
 }
 
 #[test]
@@ -188,5 +190,5 @@ fn a_request_does_not_outlive_its_turn_or_its_agent() {
     Codex.start(&s).unwrap();
     until(|| matches!(Codex.state(&s.dir), Some(State::Failed(_))).then_some(()));
     assert!(Codex.pending(&s.dir).is_none());
-    assert_eq!(Codex.answer(&s.dir, "13", &Asks::default(), "Yes").unwrap_err(), "it asks nothing now");
+    assert_eq!(Codex.answer(&s.dir, "13", &Asks::default(), "Yes").unwrap_err(), "It no longer waits");
 }
