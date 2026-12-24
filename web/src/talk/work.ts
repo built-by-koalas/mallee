@@ -31,9 +31,8 @@ export function line(block: Block, folder: string): Summary {
   const changed = new Set(block.of?.filter((b) => b.kind === "edit").flatMap((b) => b.turns.map((t) => fileOf(t, folder))));
   const first = Date.parse(turns[0]?.at ?? ""), last = turns.at(-1);
   const minutes = Math.floor((Date.parse(last?.at ?? "") + (last?.took ?? 0) - first) / 60_000);
-  if (turns.length === 1 && changed.size === 0) return said;
-  const parts = [minutes > 0 ? `Worked ${minutes} min` : "Worked"];
-  if (changed.size > 0) parts.push(`${changed.size} ${changed.size === 1 ? "file" : "files"}`);
-  else parts.push(`${turns.length} steps`);
-  return { parts: [{ text: parts.join(" · "), name: false }], failed: said.failed };
+  // Only looked and ran: what it was says more than how much.
+  if (changed.size === 0) return said;
+  const text = [minutes > 0 ? `Worked ${minutes} min` : "Worked", `${changed.size} ${changed.size === 1 ? "file" : "files"}`].join(" · ");
+  return { parts: [{ text, name: false }], failed: said.failed };
 }
