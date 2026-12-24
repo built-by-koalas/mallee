@@ -61,7 +61,10 @@ def check(home: Path) -> None:
         run(*start, "--independent", "--fresh-from", thread, "Review main", refused=True)
         for name, flags in [("reviewer", ["--independent"]), ("plain", ["--independent", "--no-brief"]),
                             ("summary", ["--fresh-from", thread])]:
-            run(*start, "--name", name, *flags, "Review main")
+            pinned = ["--route", "review", "--model", "sonnet"] if name == "reviewer" else []
+            result = run(*start, "--name", name, *pinned, *flags, "Review main")
+            if pinned:
+                assert "Kept claude" in result and "pinned" in result, result
             for _ in range(100):
                 if received.exists() and received.stat().st_size:
                     break

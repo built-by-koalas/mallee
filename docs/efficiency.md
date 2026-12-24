@@ -148,3 +148,33 @@ the check timeout. A step waits for a helper slot in its worktree and rechecks
 proof before starting. If the slot disappears during launch the run pauses.
 Use `mallee factory open RUN` to recover a stopped carrier. An uncertain launch
 requires reconciliation in the Inbox. Never start another copy from an event.
+
+### Subscription routing
+
+For local ask-mode helpers, `mallee sub start codex --mode ask --independent
+--route review "Check #42"` permits a switch only under a matching project
+rule in the common Git directory's `mallee/config.toml`. Example for a team
+that considers these review settings equivalent and has verified that its
+local Claude CLI uses a subscription
+
+```toml
+[routes.review]
+primary = "codex"
+independent = true
+quality = "high"
+subscriptions = [{agent = "claude", model = "opus", quality = "high"}]
+```
+
+The quality labels are your approval of equivalence. Mallee checks exact
+labels and existing model rules. Only Codex and Claude default accounts are
+eligible. A switch needs a current account-wide limit on the primary and
+positive remaining capacity on all applicable reported alternative windows.
+Observations over five minutes old or without a future reset cannot justify
+moving work. Explicit models, effort, speed and held primary models stay put.
+The CLI explains its selection. Omit `--route` or set `routing = false` in
+`[efficiency]` to retain ordinary selection.
+
+Mallee does not add API credentials or switch to an API billing path. Known
+API key or endpoint overrides disqualify the alternative. The project owner
+must verify local provider billing before listing a subscription. The CLI
+cannot independently verify billing configured inside a provider.
