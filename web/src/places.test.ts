@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Link } from "./link.ts";
-import { bothIn, inProject, places, repeats, withAdded } from "./places.ts";
+import { bothIn, inProject, places, repeats, lost, withAdded } from "./places.ts";
 import type { Method, Places, Row, Told } from "./wire.ts";
 
 const agent = (name: string, installed = true) => ({ name, installed, model: "", models: [{ id: "big", label: "Big" }], efforts: ["low"] });
@@ -136,4 +136,12 @@ test("a picked model that can't be chosen any more isn't sent: the agent's own t
   const list = (usable: boolean) => [{ name: "claude", installed: true, model: "", models: [{ id: "big", label: "Big", usable, why: "limit reached" }], efforts: [] }];
   const picked = (usable: boolean) => places(told(["shop"]), "macbook", undefined, [], { agent: "claude", model: "big" }, undefined, list(usable)).model;
   assert.deepEqual([picked(true), picked(false)], ["big", ""]);
+});
+
+test("a picked model that is let go is said, with why", () => {
+  const list = (models: { id: string; label: string; usable?: boolean; why?: string }[]) => [{ name: "claude", installed: true, model: "", models, efforts: [] }];
+  const says = (models: Parameters<typeof list>[0], picked: string | undefined) => lost(picked, places(told(["shop"]), "macbook", undefined, [], { agent: "claude", ...(picked !== undefined && { model: picked }) }, undefined, list(models)), new Date());
+  assert.equal(says([{ id: "big", label: "Big", usable: false, why: "limit reached" }], "big"), "Big can’t be chosen now: limit reached. It starts with claude’s own model.");
+  assert.equal(says([{ id: "new", label: "New" }], "big"), "big can’t be chosen now: it isn’t offered any more. It starts with claude’s own model.");
+  assert.deepEqual([says([{ id: "big", label: "Big" }], "big"), says([{ id: "big", label: "Big" }], undefined)], [undefined, undefined]);
 });

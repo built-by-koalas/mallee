@@ -5,7 +5,7 @@ import { Field, NEW_LINE } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import type { Link } from "./link.ts";
-import { bothIn, inProject, KOALA, places, repeats, type Where } from "./places.ts";
+import { bothIn, inProject, KOALA, lost, places, repeats, type Where } from "./places.ts";
 import { lastNameOf } from "./start/logic.ts";
 import { offered } from "./switch/logic.ts";
 import { Models } from "./switch/Models.tsx";
@@ -26,6 +26,8 @@ export function New(props: { project: string | undefined; /** none yet: what fit
   desk.startsBeside = undefined;
   const [chosen, choose] = useState<Partial<Where>>(beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
+  // The model the person picked from the list here: one that is let go is said, not swapped in silence.
+  const [mine, setMine] = useState<string>();
   const [listing, setListing] = useState(false);
   const modelButton = useRef<HTMLButtonElement>(null);
   const unlist = (): void => { setListing(false); modelButton.current?.focus(); };
@@ -74,6 +76,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
     props.onStart(params);
   };
   const pick = (more: Partial<Where>): void => choose({ ...chosen, ...more });
+  const dropped = at && chosen.model === mine ? lost(mine, at, new Date()) : undefined;
   // (one that was just added is a whole path in the address)
   const name = at?.project?.name ?? (props.project && lastNameOf(props.project));
   // (over a reload only the start nobody knows of has it)
@@ -130,8 +133,9 @@ export function New(props: { project: string | undefined; /** none yet: what fit
               <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>
-          {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
+          {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); setMine(model); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
+          {dropped !== undefined && <p class="note bad" role="alert">{dropped}</p>}
           {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
           {box.sent.map((s) => (
             <p key={s.key} class="note bad" role="status">

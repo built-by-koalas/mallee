@@ -109,3 +109,11 @@ export function places(told: Places, host: string | undefined, name: string | un
     ...(picked.worktree && project?.worktrees.some((w) => w.name === picked.worktree) ? { where: picked.worktree } : picked.own === false && { where: "" }),
   };
 }
+
+/** What is said of a picked model that was let go. */
+export function lost(picked: string | undefined, { agent, model }: Chosen, now: Date): string | undefined {
+  if (!picked || !agent || model === picked) return undefined;
+  const its = agent.models.find((m) => m.id === picked);
+  const why = (its && whyNot({ usable: true, ...its }, now)) ?? "it isn’t offered any more";
+  return `${its?.label || picked} can’t be chosen now: ${why}. It starts with ${agent.name}’s own model.`;
+}
