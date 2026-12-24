@@ -598,16 +598,18 @@ mod tests {
     fn a_command_is_drawn_from_the_pending_request_alone() {
         let (_, dir) = fresh().unwrap();
         std::fs::write(dir.join("wire"), "acp").unwrap();
+        std::fs::write(dir.join("session"), "shop").unwrap();
         // one at work there, as `held` says it
         let held = std::fs::File::create(dir.join("held")).unwrap();
         held.lock().unwrap();
         let asks = |id: u64, command: &str, kind: &str| serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "shop",
             "toolCall": {"toolCallId": id.to_string(), "kind": kind, "rawInput": {"command": command}, "locations": [{"path": "/w"}]},
             "options": [{"optionId": "y", "name": "Yes", "kind": "allow_once"}, {"optionId": "n", "name": "No", "kind": "reject_once"}]}}).to_string() + "\n";
         // one asked and answered before, whose command reads like all of what is asked now
         std::fs::write(dir.join("out.jsonl"), asks(5, "make clean\npath: /w", "execute") + &asks(6, "make clean", "execute")).unwrap();
         let line = |v: serde_json::Value| v.to_string() + "\n";
-        std::fs::write(dir.join("in.jsonl"), line(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt"}))
+        std::fs::write(dir.join("in.jsonl"), line(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {"sessionId": "shop"}}))
             + &line(serde_json::json!({"jsonrpc": "2.0", "id": 5, "result": {"_meta": {"mallee": 1}}}))).unwrap();
         let q = wire::at(&dir).pending(&dir).unwrap();
         let shown = crate::types::Asks { prompt: Some(q.id.clone()), ..q.asks.clone() };

@@ -29,6 +29,7 @@ const WORDS: usize = 1 << 20;
 struct Seen {
     told: u64,
     heard: u64,
+    session: Option<String>,
     /// ids of the requests we made that have no answer yet, with their method and the mode asked for
     open: Vec<(u64, String, Option<String>)>,
     /// the config options and the mode, as it last said them
@@ -52,12 +53,22 @@ struct Seen {
     failed: Option<String>,
 }
 
+impl Seen {
+    fn for_this_session(&self, line: &Value) -> bool {
+        match line["params"].get("sessionId") {
+            Some(id) => self.session.as_deref().is_some_and(|s| id == s),
+            None => !matches!(line["method"].as_str(), Some(PERMISSION | "session/update")),
+        }
+    }
+}
+
 static SEEN: LazyLock<Mutex<HashMap<PathBuf, Seen>>> = LazyLock::new(Default::default);
 
 /// Reads on in both files. Under `lock` what it says of requests holds.
 fn seen(dir: &Path) -> Seen {
     let mut all = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let s = all.entry(dir.to_owned()).or_default();
+    if s.session.is_none() { s.session = session_id(dir).ok().filter(|id| !id.is_empty()); }
     // out.jsonl is read first: what it answers was asked before, and so is in the look at in.jsonl
     let (heard, heard_to) = read(&dir.join("out.jsonl"), s.heard);
     let (told, at) = read(&dir.join("in.jsonl"), s.told);
@@ -79,13 +90,13 @@ fn seen(dir: &Path) -> Seen {
     s.heard = heard_to;
     for l in heard {
         match (l["method"].as_str(), l.get("id")) {
-            // an id used again closes what had it
+            // Even a foreign request reusing an RPC id closes the old card and keeps its place in the log.
             (Some(_), Some(id)) => {
                 s.asked.retain(|(_, a)| a["id"] != *id);
                 s.count += 1;
-                s.asked.push((s.count, l));
+                if s.for_this_session(&l) { s.asked.push((s.count, l)); }
             }
-            (Some("session/update"), None) => {
+            (Some("session/update"), None) if s.for_this_session(&l) => {
                 let u = &l["params"]["update"];
                 match u["sessionUpdate"].as_str() {
                     Some("agent_message_chunk") if s.saying.len() < WORDS => s.saying += u["content"]["text"].as_str().unwrap_or(""),
@@ -778,7 +789,7 @@ impl Wire for Acp {
         let s = seen(dir);
         // an update that says no status leaves a step as it was: as told earlier in this look, else as last heard
         let mut told = HashMap::new();
-        let events = lines.iter().filter_map(|l| {
+        let events = lines.iter().filter(|l| s.for_this_session(l)).filter_map(|l| {
             let update = &l["params"]["update"];
             let mut event = event(l, &s.prompts)?;
             if let Event::Step { id, status, .. } = &mut event {

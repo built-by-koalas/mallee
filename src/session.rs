@@ -5210,6 +5210,7 @@ mod tests {
         let (pane, dir) = crate::wired::fresh().unwrap();
         let options = |model: &str| serde_json::json!({"configOptions": [{"id": "model", "category": "model", "type": "select", "name": "Model", "currentValue": model, "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]}]});
         std::fs::write(dir.join("wire"), "acp").unwrap();
+        std::fs::write(dir.join("session"), "shop").unwrap();
         std::fs::write(dir.join("session.json"), options("a").to_string()).unwrap();
         let t = super::Target { pane, epoch: 1, ..Default::default() };
         let (target, (tx, rx)) = (std::sync::Arc::new(std::sync::Mutex::new(t.clone())), std::sync::mpsc::channel());
@@ -5217,7 +5218,7 @@ mod tests {
         let looks = std::thread::spawn(move || super::wired_screen(&held, &its, &tx));
         let mut update = options("b");
         update["sessionUpdate"] = "config_option_update".into();
-        std::fs::write(dir.join("out.jsonl"), format!("{}\n", serde_json::json!({"method": "session/update", "params": {"update": update}}))).unwrap();
+        std::fs::write(dir.join("out.jsonl"), format!("{}\n", serde_json::json!({"method": "session/update", "params": {"sessionId": "shop", "update": update}}))).unwrap();
         // (its state comes each second, so the wait has its own end)
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         let heard = std::iter::from_fn(|| rx.recv_timeout(until.checked_duration_since(std::time::Instant::now())?).ok()).find_map(|m| match m { super::Msg::Model(_, model, _) if model == "b" => Some(model), _ => None });

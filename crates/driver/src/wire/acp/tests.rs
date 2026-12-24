@@ -39,6 +39,48 @@ fn permission(call: Value, options: Value) -> Request {
 }
 
 #[test]
+fn another_sessions_requests_and_updates_stay_out_of_this_one() {
+    let dir = std::env::temp_dir().join(format!("mallee-driver-acp-owner-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let held = std::fs::File::create(dir.join("held")).unwrap();
+    held.lock().unwrap();
+    keep(&dir, "session", "A").unwrap();
+    ask(&dir, &mut lock(&dir).unwrap(), "session/prompt", json!({"sessionId":"A"})).unwrap();
+    let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+    let mut r = json!({"id":17,"method":PERMISSION,"params":{"sessionId":"B",
+        "toolCall":{"toolCallId":"t","kind":"execute","rawInput":{"command":"pwd"}},
+        "options":[{"optionId":"once","kind":"allow_once","name":"Yes"}]}});
+    write(&mut out, &r).unwrap();
+    let expected = request(1, &r, &HashMap::new(), &dir).asks;
+    assert!(Acp.pending(&dir).is_none());
+    assert_eq!(Acp.answer(&dir, "1", &expected, "Yes"), Err(wire::Unanswered::Gone));
+    r["params"].as_object_mut().unwrap().remove("sessionId");
+    write(&mut out, &r).unwrap();
+    assert!(Acp.pending(&dir).is_none());
+
+    for (session, command) in [("A", "pwd"), ("B", "other")] {
+        write(&mut out, &json!({"method":"session/update","params":{"sessionId":session,"update":{
+            "sessionUpdate":"tool_call","toolCallId":"t","kind":"execute","rawInput":{"command":command}}}})).unwrap();
+    }
+    r["params"]["sessionId"] = json!("A");
+    r["params"]["toolCall"] = json!({"toolCallId":"t"});
+    write(&mut out, &r).unwrap();
+    let local = Acp.pending(&dir).unwrap();
+    assert_eq!(local.id, "3", "request numbers keep their place across a restart");
+    assert_eq!(local.asks, expected);
+    assert_eq!(Acp.events(&dir, 0).0.len(), 1);
+    // Reusing the RPC id closes the old card, even when the replacement belongs elsewhere.
+    r["params"]["sessionId"] = json!("B");
+    write(&mut out, &r).unwrap();
+    assert_eq!(Acp.answer(&dir, &local.id, &local.asks, "Yes"), Err(wire::Unanswered::Gone));
+    SEEN.lock().unwrap().remove(&dir);
+    assert!(Acp.pending(&dir).is_none());
+    Acp.stop_turn(&dir).unwrap();
+    assert_eq!(read(&dir.join("in.jsonl"), 0).0.len(), 2, "only prompt and stop, no replies");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_no_never_selects_an_approval() {
     for call in [
         json!({"kind":"switch_mode","rawInput":{"plan":"Do it"}}),
