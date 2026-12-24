@@ -120,7 +120,7 @@ pub(crate) fn close(root: &str, p: &mux::Pane) -> Result<String, String> {
         let _ = std::fs::remove_file(to);
         return not(e);
     }
-    Ok(format!("{0} {1} closed. mallee sub resume {0} takes it up again.", kept.name, kept.agent))
+    Ok(format!("{0} {1} closed. mallee sub resume {0} takes it up again.", if kept.name.is_empty() { &kept.conv } else { &kept.name }, kept.agent))
 }
 
 /// Starts a closed helper on its conversation again: its name, or its conversation's id. Without one, those that are

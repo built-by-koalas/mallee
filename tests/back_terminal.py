@@ -49,16 +49,20 @@ with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
         try: return {c["conv"] for c in json.loads((home / "config/mallee/working.json").read_text())["agents"]}
         except (OSError, ValueError): return set()
 
-    def restart(agy=False):
+    def start_pair(state):
         """Both at work, noted by mallee's own list, and then tmux is gone. `agy`: one is open beside them."""
         tmux("person.sock", "kill-server", check=False)
         tmux("agents.sock", "kill-server", check=False)
         panes = {}
         for name, conv in CONVS.items():
             panes[name] = pane = tmux("agents.sock", "new-session", "-d", "-s", name, "-x", "100", "-y", "20", "-c", str(shop), "-P", "-F", "#{pane_id}", "claude")
-            tags = {"mallee": "1", "agent": "claude", "started": "1", "conv": conv, "state": "busy"}
+            tags = {"mallee": "1", "agent": "claude", "started": "1", "conv": conv, "state": state}
             if name == "painter": tags.update(parent=panes["lead"], name="painter", task="Paint the shelf")
             for k, v in tags.items(): tmux("agents.sock", "set-option", "-p", "-t", pane, "@mallee_" + k, v)
+        return panes
+
+    def restart(agy=False):
+        start_pair("busy")
         if agy:
             pane = tmux("agents.sock", "new-session", "-d", "-s", "agy", "-c", str(shop), "-P", "-F", "#{pane_id}", "sleep 600")
             for k, v in {"mallee": "1", "agent": "agy", "started": "1"}.items(): tmux("agents.sock", "set-option", "-p", "-t", pane, "@mallee_" + k, v)
@@ -95,6 +99,17 @@ with tempfile.TemporaryDirectory(prefix="mb-", dir="/tmp") as temp:
         assert CONVS["lead"] in rows[0] and CONVS["painter"] in rows[1], rows
         assert not (home / "typed").read_text().strip(), f"something was sent: {(home / 'typed').read_text()!r}"
         print("PASS the offer after a restart: typed words, No, then y")
+
+        # A top-level lead has no sub name. Closing by thread id must keep its helper and task.
+        end_all()
+        pane = start_pair("done")["painter"]
+        until("helper not ready", lambda: "manual mode" in tmux("agents.sock", "capture-pane", "-pt", pane))
+        for verb in ("close", "resume"):
+            subprocess.run([BIN, "sub", verb, CONVS["lead"], "--with-helpers"], env=env, cwd=shop, check=True, timeout=60)
+        rows = tmux("agents.sock", "list-panes", "-a", "-F", "#{pane_id}|#{@mallee_conv}|#{@mallee_parent}|#{@mallee_task}").splitlines()
+        lead = next(row.split("|")[0] for row in rows if CONVS["lead"] in row)
+        assert any(row.endswith(f"|{lead}|Paint the shelf") for row in rows), rows
+        print("PASS close and resume a top-level lead with its helper")
 
         # koala's own: started by mallee itself, from a word said to it
         end_all()

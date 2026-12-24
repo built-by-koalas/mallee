@@ -189,9 +189,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "close" => {
-            let p = sub(rest.first().ok_or(HELP)?)?;
-            let root = if mux::panes(&root).iter().any(|q| q.id == p.id) { root } else { folder_of(&p) };
-            println!("{}", close::close_with(&root, &p, rest.iter().any(|a| a == "--with-helpers"))?);
+            let key = rest.first().ok_or(HELP)?;
+            let helpers = rest.iter().any(|a| a == "--with-helpers");
+            let panes = mux::try_all_panes()?;
+            let p = names::resolve(&panes, key).or_else(|why| {
+                // Only a person can close a top-level lead by its conversation id.
+                if !helpers || key.is_empty() || crate::halt::by_agent() { return Err(why); }
+                let mut leads = panes.iter().filter(|p| p.parent.is_empty() && p.managed && p.conversation() == key);
+                let lead = leads.next().ok_or(why)?;
+                if leads.next().is_some() { return Err("Several agents have that thread open.".into()); }
+                Ok(lead)
+            })?;
+            let root = if mux::panes(&root).iter().any(|q| q.id == p.id) { root } else { folder_of(p) };
+            println!("{}", close::close_with(&root, p, helpers)?);
             Ok(())
         }
         "resume" => {
