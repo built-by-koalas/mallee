@@ -47,6 +47,9 @@ const AFTER_G: Record<string, Goes> = { i: "inbox", u: "usage", r: "changes", n:
 export function heard({ key, ctrl, meta, alt, no, writes }: Pressed, after: boolean, mac: boolean, letters: boolean): Goes | "g" | undefined {
   if (no || alt) return undefined;
   if (key.toLowerCase() === "k" && (mac ? meta && !ctrl : ctrl && !meta)) return "find";
+  // (as in the terminal: ^L the Inbox, F1 the keys)
+  if (key.toLowerCase() === "l" && ctrl && !meta) return AFTER_G["i"];
+  if (key === "F1" && !ctrl && !meta) return "keys";
   if (!letters || ctrl || meta || writes) return undefined;
   if (after) return AFTER_G[key];
   return key === "g" ? "g" : key === "." ? "menu" : key === "?" ? "keys" : key === "o" ? "read" : undefined;

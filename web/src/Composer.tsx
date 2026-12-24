@@ -153,7 +153,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     : works && other === undefined ? `Tell ${name} more…`
     : state?.held && other === undefined ? `Write to ${told}. Only ${told} goes on.`
     : name === "koala" ? "Ask koala…"
-    : `Tell ${told} what to do next…`;
+    : `Message ${told}…`;
   const says =
     !up ? "Not connected. Your words are kept."
     : !typed ? undefined

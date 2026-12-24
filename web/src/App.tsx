@@ -5,11 +5,12 @@ import { Go, Going } from "./Go.tsx";
 import { sameFile } from "./changes/changes.ts";
 import { FileLeads } from "./pieces/Cards.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
+import { opensHere } from "./inbox/inbox.ts";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
 import { NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
 import { nameOf, type Came } from "./list.ts";
-import { Live, Logo } from "./Marks.tsx";
+import { Glyph, Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
 import { Empty } from "./pieces/Empty.tsx";
 import { threadOf, type Route } from "./route.ts";
@@ -178,12 +179,15 @@ function Page({ world, now, does, thread, up, works }: { world: World; now: numb
   const agent = state?.agent ?? row?.agent;
   const total = state?.files?.reduce((sum, f) => ({ added: sum.added + (f.added ?? 0), removed: sum.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
   const project = row ? (koala ? undefined : row.project) : (state?.project || undefined);
+  // (as the terminal's head: how many others wait, and a way to one of them)
+  const others = (world.threads ?? []).filter((r) => r.state === "asks" && r.thread !== thread && opensHere(r, world.host));
   return (
     <>
-      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={agent && <Logo agent={agent} />} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row?.branch && <> · <span title="Branch">{row.branch}</span></>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
+      <Top title={title} named={(h1) => <Named row={row} where="top">{h1}</Named>} back={{ at: "list", ...(project !== undefined && { project }) }} pic={<>{row && <Glyph state={row.state} />}{agent && <Logo agent={agent} />}</>} who={koala || !agent ? undefined : <>{agent}{row && row.project !== "" && <span class="wide"> · {placeOf(row)}</span>}{row?.worktree && <> · <span title="Worktree">{row.worktree}</span></>}{row?.branch && <> · <span title="Branch">{row.branch}</span></>}{row && world.host !== undefined && row.machine !== world.host && ` · on ${row.machine}`}</>}>
         {state?.review && (total && total.added + total.removed > 0
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
+        {others[0] && <Go class="link waits" to={{ at: "thread", thread: others[0].thread }}>{others.length} waiting</Go>}
         {works && <button type="button" class="plain works" aria-expanded={works.open} onClick={works.turn}>{works.open ? "Close the work" : "Show the work"}</button>}
         {row && <Dots row={row} />}
       </Top>

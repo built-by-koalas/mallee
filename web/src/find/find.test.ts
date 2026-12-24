@@ -82,6 +82,8 @@ test("the next one that waits: the longest first, round again, and never the ope
 
 test("keys: letters do nothing while somebody writes, and finding works everywhere", () => {
   const key = (key: string, more: Partial<Pressed> = {}): Pressed => ({ key, ctrl: false, meta: false, alt: false, no: false, writes: false, ...more });
+  // the terminal's two, also while something is written
+  assert.deepEqual([heard(key("l", { ctrl: true, writes: true }), false, true, true), heard(key("F1", { writes: true }), false, false, true)], [heard(key("i"), true, false, true), "keys"]);
   assert.deepEqual([heard(key("k", { meta: true, writes: true }), false, true, true), heard(key("k", { ctrl: true, writes: true }), false, false, true)], ["find", "find"]);
   // (there it takes away the rest of the line)
   assert.equal(heard(key("k", { ctrl: true, writes: true }), false, true, true), undefined);
