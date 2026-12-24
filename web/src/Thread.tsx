@@ -44,7 +44,7 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   const last = all.at(-1);
   const whole = replies(all, state?.busy === true);
   const foot = useMemo(() => feet(entries ?? [], state?.busy === true), [entries, state?.busy]);
-  const footOf = (b: Block) => { const at = b.turns.find((t) => foot.has(t.n)); return at && <p class="foot">{foot.get(at.n)}</p>; };
+  const footOf = (b: Block) => { const at = b.turns.find((t) => foot.has(t.n)); return at && <p class="turn-foot">{foot.get(at.n)}</p>; };
   const folder = state?.cwd ?? "";
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
