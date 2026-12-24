@@ -123,6 +123,15 @@ fn a_no_never_selects_an_approval() {
 }
 
 #[test]
+fn blank_diff_lines_keep_only_the_source_spaces() {
+    let q = permission(json!({"kind":"edit","title":"Edit","content":[
+        {"type":"diff","path":"notes.md","oldText":"","newText":"  "},
+        {"type":"diff","path":"more.md","oldText":"a\n\nb","newText":"a\n \t\nb"}
+    ]}), json!([{"kind":"allow_once","optionId":"y","name":"Yes"}]));
+    assert_eq!(q.asks.text, "Allow it? Edit\npath: notes.md\nold:\n\nnew:\n  \npath: more.md\nold:\n  a\n\n  b\nnew:\n  a\n \t\n  b");
+}
+
+#[test]
 fn every_location_is_shown_even_when_one_path_contains_another() {
     let q = permission(json!({"kind":"delete","title":"Delete",
         "locations":[{"path":"/work/report.old"},{"path":"/work/report"}]}), json!([

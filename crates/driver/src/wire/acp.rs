@@ -307,15 +307,25 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
         }
     }
     // what it would change, where it says so beside the input
+    // Leave blank lines flush: the card counts their trailing whitespace.
+    let block = |text: &str| {
+        let mut out = String::new();
+        for line in crate::asks::visible(text).split('\n') {
+            out.push('\n');
+            if !line.trim().is_empty() { out += "  "; }
+            out += line;
+        }
+        out
+    };
     let mut diffs = false;
     for c in whole["content"].as_array().into_iter().flatten() {
         match (c["type"].as_str(), c["content"]["text"].as_str()) {
             (Some("diff"), _) => {
                 diffs = true;
-                let text = |k: &str| super::set_in(c[k].as_str().unwrap_or(""));
-                what += &format!("\npath: {}\nold:\n  {}\nnew:\n  {}", super::one_line(c["path"].as_str().unwrap_or("")), text("oldText"), text("newText"));
+                let text = |k: &str| block(c[k].as_str().unwrap_or(""));
+                what += &format!("\npath: {}\nold:{}\nnew:{}", super::one_line(c["path"].as_str().unwrap_or("")), text("oldText"), text("newText"));
             }
-            (Some("content"), Some(text)) => what += &format!("\nThe agent adds:\n  {}", super::set_in(text)),
+            (Some("content"), Some(text)) => what += &format!("\nThe agent adds:{}", block(text)),
             _ => unshown = true,
         }
     }

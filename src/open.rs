@@ -150,7 +150,7 @@ impl Opened {
             if let Some(all) = now.as_ref().and_then(|q| q.whole.as_deref()) { asks["full"] = json!(mallee_driver::wire::clean(all, 200_000)); }
             // a command is drawn as claude's are, where all of it is shown: what is judged and answered stays as it is
             if whole && !question && let Some((command, rest)) = now.as_ref().and_then(crate::wired::split) {
-                (asks["command"], asks["text"]) = (json!(command), json!(rest));
+                (asks["command"], asks["text"]) = (json!(crate::wired::marked(&command)), json!(rest));
             }
             if let Some(q) = &now { tell_where(asks, q, folder); }
             // as drawn: its agent's long runs of spaces marked

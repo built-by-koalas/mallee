@@ -452,18 +452,30 @@ pub fn one_line_reason(reason: &str) -> String { marked(&reason.replace("\\n", "
 /// Mark long runs of spaces and the blanks a screen would trim off each line. Only for drawing.
 pub fn marked(text: &str) -> String {
     let line = |raw: &str| {
-        let l = raw.trim_end_matches([' ', '\t']);
+        let l = raw.trim_end();
         let lead = l.len() - l.trim_start_matches(' ').len();
         let mut out = if lead > 8 { format!("  ‹{lead} spaces›") } else { l[..lead].to_string() };
         let mut run = 0;
         for c in l[lead..].chars() {
             if c == ' ' { run += 1; continue; }
             if run > 8 { out += &format!(" ‹{run} spaces› "); } else { out.extend(std::iter::repeat_n(' ', run)); }
+            // Double a literal opening quote so a file cannot spell a mark of our own.
+            if c == '‹' { out.push(c); }
             (run, _) = (0, out.push(c));
         }
         if l.is_empty() && !raw.is_empty() { out.push(' '); }
-        for blanks in raw.as_bytes()[l.len()..].chunk_by(|a, b| a == b) {
-            let what = if blanks[0] == b' ' { "space" } else { "tab" };
+        let trailing: Vec<_> = raw[l.len()..].chars().collect();
+        for blanks in trailing.chunk_by(|a, b| a == b) {
+            let what = match blanks[0] {
+                ' ' => "space",
+                '\t' => "tab",
+                c => {
+                    let n = blanks.len();
+                    if n == 1 { out += &format!(" ‹U+{:04X}›", c as u32); }
+                    else { out += &format!(" ‹{n} × U+{:04X}›", c as u32); }
+                    continue;
+                }
+            };
             let plural = if blanks.len() == 1 { "" } else { "s" };
             out += &format!(" ‹{} {what}{plural}›", blanks.len());
         }
@@ -477,7 +489,7 @@ pub fn marked(text: &str) -> String {
 pub fn split(q: &wire::Request) -> Option<(String, String)> {
     let command = q.command.as_deref()?;
     let rest = q.asks.text.strip_prefix("Allow it? Ran ")?.strip_prefix(command)?;
-    (rest.is_empty() || rest.starts_with('\n')).then(|| (marked(command), rest.trim_start_matches('\n').to_string()))
+    (rest.is_empty() || rest.starts_with('\n')).then(|| (command.to_string(), rest.trim_start_matches('\n').to_string()))
 }
 
 /// What a card draws apart from a question's text, all of it fields of the pending request.
@@ -748,12 +760,23 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_space_mark_stays_distinct_from_spaces() {
+        assert_eq!(marked("  line ‹2 spaces›\n  line  "), "  line ‹‹2 spaces›\n  line ‹2 spaces›");
+        assert_ne!(marked("path: /a ‹1 space›"), marked("path: /a "));
+    }
+
+    #[test]
+    fn a_nonbreaking_space_at_the_end_of_a_path_is_visible() {
+        assert_eq!(marked("path: /a\u{a0}"), "path: /a ‹U+00A0›");
+    }
+
+    #[test]
     fn the_card_marks_trailing_spaces_in_edits_paths_and_commands() {
         assert_eq!(marked("old:\n  line\nnew:\n  line  \npath: /work/report "), "old:\n  line\nnew:\n  line ‹2 spaces›\npath: /work/report ‹1 space›");
         assert_eq!(marked("   \n\nend\t "), "  ‹3 spaces›\n\nend ‹1 tab› ‹1 space›");
         let mut q = wire::Request { command: Some("echo a  \necho b ".into()), ..Default::default() };
         q.asks.text = "Allow it? Ran echo a  \necho b ".into();
-        assert_eq!(split(&q).unwrap().0, "echo a ‹2 spaces›\necho b ‹1 space›");
+        assert_eq!(marked(&split(&q).unwrap().0), "echo a ‹2 spaces›\necho b ‹1 space›");
     }
 
     #[test]
