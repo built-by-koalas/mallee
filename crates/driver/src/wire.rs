@@ -94,6 +94,8 @@ pub struct Request {
     /// `command`: `asks` says what it says as before. None where the protocol tells neither.
     pub folder: Option<String>,
     pub reason: Option<String>,
+    /// the id of the tool call asked about, as its `Event::Step` carries it
+    pub call: Option<String>,
     /// all of it, where `asks.text` has only the start: to be opened and read
     pub whole: Option<String>,
     /// among `asks.options`: once, never, and for good (only where the agent offers it)

@@ -61,6 +61,9 @@ fn a_thread_is_started_told_asked_and_taken_up() {
     assert_eq!(Codex.state(&dir), Some(State::Waiting));
     assert_eq!(r.asks.text, "Allow it? Ran make shop\\u{1b}[2J\nin: /w\nwhy: to build");
     assert_eq!((r.asks.options.len(), r.once, r.always, r.deny), (3, Some(0), Some(1), Some(2)));
+    // the call asked about, as its step is told
+    assert_eq!(r.call.as_deref(), Some("c"));
+    assert!(Codex.events(&dir, 0).0.iter().any(|e| matches!(e, Event::Step { id, .. } if id == "c")));
     assert_eq!(Codex.answer(&dir, "99", &r.asks, "Yes").unwrap_err().to_string(), "It no longer waits");
     assert!(Codex.answer(&dir, &r.id, &r.asks, "go on then").is_err());
     Codex.answer(&dir, &r.id, &r.asks, "No").unwrap();

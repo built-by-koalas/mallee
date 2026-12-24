@@ -32,7 +32,7 @@ def say(turn, words):
 
 def request(number, turn, method, **params):
     waiting[number] = turn
-    send({"id": number, "method": method, "params": dict(params, threadId=THREAD, turnId=turn, itemId="i%d" % number, startedAtMs=1)})
+    send({"id": number, "method": method, "params": dict(params, threadId=THREAD, turnId=turn, itemId=params.get("itemId", "i%d" % number), startedAtMs=1)})
 
 
 def turn(words):
@@ -68,7 +68,7 @@ def begin(t, words):
         done(t, "failed", {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"})
     elif words == "run":
         note("item/started", threadId=THREAD, turnId=t, startedAtMs=1, item={"type": "commandExecution", "id": "c", "command": "make shop\u001b[2J", "cwd": "/w", "status": "inProgress", "commandActions": []})
-        request(7, t, "item/commandExecution/requestApproval", command="make shop\u001b[2J", cwd="/w", reason="to build")
+        request(7, t, "item/commandExecution/requestApproval", command="make shop\u001b[2J", cwd="/w", reason="to build", itemId="c")
     elif words == "net":
         request(15, t, "item/commandExecution/requestApproval", command="curl shop.example", cwd="/w",
                 networkApprovalContext={"protocol": "https", "host": "shop.example"})

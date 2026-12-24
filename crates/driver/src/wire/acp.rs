@@ -328,6 +328,7 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, dir: &Path) -> Req
         folder: input["cwd"].as_str().or_else(|| input["workdir"].as_str()).filter(|c| kind == "execute" && !c.is_empty()).map(str::to_owned)
             .or_else(|| std::fs::read_to_string(dir.join("cwd")).ok()).map(|f| super::one_line(&f)),
         reason: None,
+        call: r["params"]["toolCall"]["toolCallId"].as_str().map(|id| clean(id, usize::MAX)),
         plan: kind == "switch_mode",
     }
 }
