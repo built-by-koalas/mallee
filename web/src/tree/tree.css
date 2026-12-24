@@ -1,80 +1,8 @@
-/* A line runs from the trunk's ring and ends on each branch's sign. --y: where a row's sign sits. */
-.tree, .tr-home { --y: 14px; }
-.tree ul, .tr-home ul { padding-left: 8px; }
-.tree ul ul, .tr-home ul ul { padding-left: 16px; }
-.tree li, .tr-home li { position: relative; padding-left: 20px; }
-.tree li::before, .tree li::after, .tr-home li::before, .tr-home li::after { content: ""; position: absolute; left: -1px; top: 0; border: solid var(--bark); border-width: 0 0 0 2px; }
-.tree li::before, .tr-home li::before { bottom: 0; }
-.tree li:last-child::before, .tr-home li:last-child::before { display: none; }
-.tree li::after, .tr-home li::after { width: 29px; height: calc(var(--y) + 1px); border-bottom-width: 2px; border-bottom-left-radius: 12px; }
-/* (down from the parent's sign, however high its row is) */
-.tr-stem { position: relative; }
-.tr-stem[data-subs]::after { content: ""; position: absolute; left: 15px; top: calc(var(--y) + 8px); bottom: 0; border-left: 2px solid var(--bark); }
-.tr-stem .thread { padding-left: 8px; gap: 8px; }
-.tr-stem .thread .glyph, .tr-stem .thread.ren .glyph { width: 16px; text-align: center; flex: none; }
-.tr-trunk { margin-top: 12px; }
-.tr-trunk .folder { gap: 12px; padding-left: 0; }
-.tr-ring { width: 16px; height: 16px; border: 2px solid var(--leaf); border-radius: 50%; flex: none; }
-.tr-trunk h3 { font-weight: 550; }
-.tr-done { flex: none; color: var(--dim); font-size: 12px; min-height: 24px; }
-.tr-trunk > .earlier { padding-left: 36px; }
-.tr-new { opacity: 0; }
-.tr-trunk .folder:hover .tr-new, .tr-new:focus-visible, .tr-new[aria-current] { opacity: 1; }
-@media (hover: none) { .tr-new { opacity: 1; } }
-
-/* The start page: the tree, and the box at its foot. */
-.tr-home { --y: 19px; }
-.tr-home .tr-stem .thread { min-height: 38px; height: auto; align-items: flex-start; padding-block: 8px 2px; border-radius: 10px; }
-.tr-home .thread .glyph, .tr-home .thread .logo { margin-top: 3px; line-height: 16px; }
-.tr-home .thread .name { font-weight: 550; line-height: 22px; color: var(--ink); }
-.tr-home .thread small { font-weight: 400; }
-.tr-home .thread .count { line-height: 22px; font-weight: 400; }
-.tr-home .row.folder { min-height: 32px; padding-right: 0; }
-.tr-home .tr-new { opacity: 1; }
-.tr-counts { color: var(--dim); font-size: 13px; text-align: right; }
-.tr-asks { background: var(--askbg); border-radius: 12px; }
-.tr-home li:has(> .tr-asks) { padding-bottom: 4px; }
-.tr-asks .thread:hover { background: none; }
-.tr-koala { flex: none; align-self: flex-start; margin: 4px 6px; padding: 4px; border-radius: 8px; background: #131916; }
-.tr-koala .koala { display: block; background-position-y: 0; }
-[data-theme="light"] .tr-koala .koala { background-position-y: 0; }
-@media (min-width: 721px) {
-  .gl-scroll:has(.tr-home) { display: flex; flex-direction: column; overflow: hidden; }
-  .at-home:has(> .tr-home) { display: flex; flex-direction: column; width: 100%; height: 100%; max-width: 800px; padding-block: 8px 12px; }
-  .at-home:has(> .tr-home) > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .at-home > .tr-home { order: -1; flex: 1; min-height: 0; overflow: hidden auto; margin-bottom: 12px; height: auto; }
-  .at-home:has(> .tr-home) > :first-child:not(h2) { order: -2; }
-  .at-home:has(> .tr-home) > * { flex-shrink: 0; }
-  .at-home:has(> .tr-home) > .tr-home { flex-shrink: 1; }
-  /* (the list beside it holds no thread here: it stands along the top) */
-  .frame:has(> .side.bare) { grid-template-columns: minmax(0, 1fr); grid-template-rows: 44px minmax(0, 1fr); }
-  .side.bare kbd { display: none; }
-  .side.bare .list * { white-space: nowrap; }
-  .side.bare .list > div { align-items: center; }
-  .side.bare .part { gap: 4px; }
-  .side.bare .part .halt { gap: 8px; }
-  .frame:has(> .side.bare) .main > .top { height: 0; border: 0; overflow: hidden; }
-  .gl-scroll:has(.tr-home) > div { flex: 1; min-height: 0; }
-  .side.bare .part > *, .side.bare .part > div > * { width: auto; flex: none; }
-  .side.bare .list { min-width: 0; }
-  .side.bare { flex-direction: row; align-items: center; border: 0; background: var(--bg); overflow: visible; }
-  .side.bare .head { border: 0; }
-  .side.bare .head .hide, .side.bare h2 { display: none; }
-  .side.bare .list { display: flex; justify-content: flex-end; align-items: center; overflow: visible; padding: 4px 0; }
-  .side.bare .part { display: flex; border: 0; padding: 0; }
-  .side.bare .part .row { flex: none; }
-  .side.bare .gl-nav { display: contents; }
-  .side.bare .list > .row { width: auto; flex: none; }
-  .side.bare .foot { border: 0; }
-}
-
-.tree ul.tr-subs, .tr-home ul.tr-subs { padding-left: 16px; }
-/* (the first line starts in the ring above it) */
-.tr-trunk > ul:first-of-type > li:first-child::before, .tr-trunk > ul:first-of-type > li:first-child::after { top: -8px; }
-.tr-trunk > ul:first-of-type > li:first-child::after { height: calc(var(--y) + 9px); }
-.side .tr-trunk { padding-left: 8px; }
-.tr-home .thread .koala, .tr-home .tr-koala .koala, .side .tr-stem .koala { width: 16px; height: 16px; margin: 0; background-size: auto 32px; transform: none; flex: none; }
-.tr-koala { height: 24px; }
-.side.bare .part > div { display: contents; }
-.at-home:has(> .tr-home) { box-sizing: border-box; }
+/* What the list has beyond 0.5.0's: a project says what folded into it, and New thread stands on its row. */
+.tr-done { flex: none; color: var(--t3); font-size: 12px; min-height: 24px; }
+.tr-new { flex: none; color: var(--t3); }
+/* (a narrow window: the start page stands in the list, and the list is what scrolls) */
 .side .list.scroll { height: auto; }
+.side .tr-wt { cursor: default; min-height: 24px; color: var(--t2); font-size: 13px; padding-left: 32px; }
+.side .tr-wt:hover { background: none; }
+.side .tr-tree .thread { padding-left: 44px; }

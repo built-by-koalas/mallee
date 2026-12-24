@@ -4,7 +4,7 @@ import { FindRow, KeysButton, TellButton } from "./find/Day.tsx";
 import { StopRow } from "./stop/Stop.tsx";
 import { turnList, turnTheme } from "./looks.ts";
 import { Glyph, Icon } from "./Marks.tsx";
-import { Branch, Trunks } from "./tree/Branch.tsx";
+import { Branch, Project } from "./tree/Branch.tsx";
 import { grow } from "./tree/tree.ts";
 import { Rows } from "./pieces/Empty.tsx";
 import { Go } from "./Go.tsx";
@@ -19,14 +19,11 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
   const all = threads && list(threads, now, props.projects);
   const [first, ...later] = all ? parts(all, props.came) : [];
   const older = all && olderOn(props.machines, host);
-  // (where the start page is shown, the tree is on it: here only what is no thread. `over` is the narrow window's)
-  const bare = !props.over && route.at === "list" && some;
-  const treed = !bare && !props.over;
-  const look = { open, host, wide: false, nowMs: now.getTime() };
-  const koalas = (of: Node[]) => treed && of.map((n) => <Branch key={n.row.thread} node={n} look={look} koala />);
-  const its = (of: Parameters<typeof grow>[0]) => treed && grow(of, open).map((t) => <Trunks key={t.name} trunk={t} look={look} anew={route.at === "new" && route.project === t.name} />);
+  const look = { open, host };
+  const koalas = (of: Node[]) => of.map((n) => <Branch key={n.row.thread} node={n} look={look} koala />);
+  const its = (of: Parameters<typeof grow>[0]) => grow(of, open).map((t) => <Project key={t.name} trunk={t} look={look} anew={route.at === "new" && route.project === t.name} />);
   return (
-    <nav class={bare ? "side tree bare" : "side tree"} aria-label="Threads">
+    <nav class="side" aria-label="Threads">
       <div class="head">
         <b class="name">mallee</b>
         <button type="button" class="tic hide" aria-label="Hide the list" title="Hide the list" onClick={turnList}><Icon of="sidebar" /></button>
@@ -38,6 +35,8 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             {/* (a narrow window: the start page's box first, then what waits, and these in one row) */}
             {props.over}
             <div class={props.over ? "gl-nav" : undefined}>
+            {/* (the terminal's order: search first, then the inbox) */}
+            {some && <FindRow />}
             {some && <Go class="row" to={{ at: "inbox" }} current={route.at === "inbox" && "page"}>
               <Icon of="inbox" /><span class="name">Inbox</span>
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
@@ -46,7 +45,6 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
             <Go class="row" to={{ at: "usage" }} current={route.at === "usage" && "page"}>
               <Icon of="usage" /><span class="name">Usage</span>
             </Go>
-            {some && <FindRow />}
             </div>
             {some && <StopRow />}
             {first && koalas(first.koalas)}
@@ -54,7 +52,7 @@ export function Sidebar(props: { threads: readonly Row[] | undefined; projects: 
         )}
         {all && (
           <>
-            {treed && <h2 class="hidden">Projects</h2>}
+            <h2>Projects</h2>
             {first && its(first.projects)}
             <button type="button" class="row quiet" aria-haspopup="dialog" onClick={props.onAdd}><Icon of="plus" /><span class="name">Add a folder…</span></button>
             {later.map((l, i) => <Fragment key={i}>{koalas(l.koalas)}{its(l.projects)}</Fragment>)}

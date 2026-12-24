@@ -1,4 +1,4 @@
-// The tree: a project is a trunk, its threads and their helpers grow from it, and what is finished folds into it.
+// The list: each project with its threads, helpers under them, and what is finished folded away.
 import { wants, holds, type Node, type Project } from "../list.ts";
 import { opensHere } from "../inbox/inbox.ts";
 import type { Row, ThreadId } from "../wire.ts";
@@ -40,13 +40,18 @@ export function longest(rows: readonly Row[], host: string | undefined): Row | u
   return rows.filter((r) => opensHere(r, host)).sort((a, b) => stamp(a) - stamp(b) || (a.thread < b.thread ? -1 : 1))[0];
 }
 
-/** The line under a title on the start page. */
-export const news = (row: Row): string => (row.state === "asks" ? row.asks?.trim() || "Waiting for your answer" : row.doing.trim());
-
-/** "1 needs you · 3 working", nothing when nobody does. */
-export function counts(rows: readonly Row[]): string {
-  const asks = rows.filter((r) => r.state === "asks").length;
-  const working = rows.filter((r) => r.state === "working").length;
-  return [asks > 0 && `${asks} need${asks === 1 ? "s" : ""} you`, working > 0 && `${working} working`].filter(Boolean).join(" · ");
+export interface Worktree {
+  name: string;
+  /** Where it differs from the name. */
+  branch: string;
+  nodes: Node[];
 }
 
+/** A project's threads by where they work, as in the terminal. The order of the threads is kept, so what asks stands first. */
+export function byWorktree(nodes: readonly Node[]): Worktree[] {
+  return [...Map.groupBy(nodes, (n) => n.row.worktree)].map(([worktree, its]) => {
+    const branch = its.find((n) => n.row.branch !== "")?.row.branch ?? "";
+    const name = worktree || branch || "this folder";
+    return { name, branch: branch === name ? "" : branch, nodes: its };
+  });
+}
