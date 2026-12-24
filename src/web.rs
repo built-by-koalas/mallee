@@ -58,9 +58,9 @@ X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-
 const WINDOWS: usize = 3;
 const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
-const ADDS: bool = false;
+const ADDS: bool = true;
 /// The agents that were seen to take a file in mallee, each by itself. To any other none goes, whatever the page asks.
-const TAKES_FILES: &[&str] = &[];
+const TAKES_FILES: &[&str] = &["claude"];
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
 const OFF: &[&str] = &[];
 /// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
@@ -728,6 +728,10 @@ impl Server {
                 }
             }
             ("POST", "/api/file") => self.file(&stream, &mut r),
+            ("GET", path) if path.starts_with("/api/file/") => match self.words.added.shown(&path["/api/file/".len()..]).filter(|_| self.takes_now().is_some_and(|takes| !takes.is_empty())) {
+                Some((kind, bytes)) => http::send(&stream, 200, kind, &format!("{HEADERS}Cache-Control: no-store\r\n"), &bytes),
+                None => say(404, refused("There is no such picture.", "gone")),
+            },
             _ => say(404, json!({"error": "There is no such thing."})),
         }
     }
@@ -772,15 +776,16 @@ impl Server {
         if open.is_some_and(|open| self.same(&open, thread)) { agent } else { String::new() }
     }
 
-    /// Words with files go only to an agent that takes them: said here, whatever the page shows. A switch and a fork go
-    /// to the one they name, a start to its own, the rest to the thread's, as the child said it.
+    /// Words with files go only to an agent that takes them: said here, whatever the page shows. A switch goes to the one
+    /// it names, the rest to the thread's, as the child said it. A start and a fork take none.
     fn takes_them(&self, method: &str, p: &Value, stream: &str) -> Result<(), Value> {
         let Some(stream) = self.streams.lock().unwrap().get(stream).cloned() else { return Err(lost()) };
         let thread = p["thread"].as_str().unwrap_or("");
         let named = |who: &Value| who["agent"].as_str().map(str::to_owned);
+        // the first words of a new thread or a fork reach their agent as it starts: not proven yet that it takes a picture
+        // among them as a picture
+        if matches!(method, "start" | "fork") { return Err(refused("Send the picture with your next message. Nothing was started.", "unsupported")); }
         let to = match method {
-            "start" => vec![named(p).unwrap_or_default()],
-            "fork" => vec![named(&p["to"]).unwrap_or_else(|| self.runs(&stream, thread))],
             _ => match named(&p["with"]).filter(|with| named(&p["from"]).as_ref() != Some(with)) {
                 Some(with) => vec![with],
                 // (and the one that was looked at, where it is another by now)
@@ -1973,9 +1978,9 @@ mod tests {
     #[test]
     fn a_file_comes_up_only_from_the_page_itself_and_goes_out_nowhere() {
         let dir = tempfile::tempdir().unwrap();
-        let off = server(dir.path());
+        let off = Server { adds: false, takes: &[], ..server(dir.path()) };
         // (on, and no agent seen with a file yet: nothing is taken)
-        let none = Server { adds: true, ..server(dir.path()) };
+        let none = Server { adds: true, takes: &[], ..server(dir.path()) };
         let server = Server { adds: true, takes: &["claude"], ..server(dir.path()) };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         // what is sent, and how it is answered
@@ -2019,6 +2024,16 @@ mod tests {
         for path in [format!("/api/file/{id}"), "/api/file".into(), format!("/web-files/{id}.csv"), format!("/{id}.csv")] {
             assert!(!sends(&server, format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:7447\r\nX-Mallee-Key: the key\r\n\r\n")).2.contains("kettle"), "{path}");
         }
+        // of what lies there a picture alone is given back, by its first bytes, with the key, where files are on
+        std::fs::write(dir.path().join("web-files/0123456789ab.gif"), "GIF89a, a kettle").unwrap();
+        std::fs::write(dir.path().join("web-files/ab0123456789.png"), "kettle, no picture").unwrap();
+        let get = |server: &Server, id: &str, key: &str| sends(server, format!("GET /api/file/{id} HTTP/1.1\r\nHost: 127.0.0.1:7447\r\n{key}\r\n"));
+        const KEY: &str = "X-Mallee-Key: the key\r\n";
+        let (status, _, bytes) = get(&server, "0123456789ab", KEY);
+        assert_eq!((status, bytes.as_str()), (200, "GIF89a, a kettle"));
+        assert_eq!(get(&server, "0123456789ab", "").0, 401);
+        assert_eq!(get(&off, "0123456789ab", KEY).0, 404);
+        for id in ["ab0123456789", "0123456789ac", "../web-files/0123456789ab", "0123456789ab.gif"] { assert_eq!(get(&server, id, KEY).0, 404, "{id}"); }
         // a command of an agent's own goes without
         for (text, code) in [("/compact", "command"), (" /model opus", "command"), ("/copy-check", "stream")] {
             let told = server.act(&Ask { stream: "one".into(), method: "say".into(), params: json!({"thread": "claude:c1", "target": {"machine": ""}, "text": text, "files": [id]}), key: None }, "press-one");
@@ -2047,7 +2062,7 @@ mod tests {
         let no = |agent: &str| refused(&format!("{agent} wasn't seen to take files in mallee yet. Nothing was sent."), "unsupported");
 
         assert_eq!(state("codex"), "codex wasn't seen to take files in mallee yet.");
-        for method in ["say", "queue", "fork"] { assert_eq!(act(method, json!({})), no("codex"), "{method}"); }
+        for method in ["say", "queue"] { assert_eq!(act(method, json!({})), no("codex"), "{method}"); }
         assert_eq!(state("claude"), true);
         // the list of agents says it of each, for a thread that isn't there yet
         let (send, told) = mpsc::sync_channel(8);
@@ -2057,8 +2072,8 @@ mod tests {
         // (past the table: here it ends at a file that isn't there, or in the queue's own words)
         assert_ne!(act("queue", json!({}))["code"], "unsupported");
         assert_eq!(act("say", json!({"with": {"agent": "codex"}, "from": {"agent": "claude"}})), no("codex"));
-        assert_eq!(act("fork", json!({"to": {"agent": "codex"}})), no("codex"));
-        assert_eq!(act("start", json!({"agent": "codex"})), no("codex"));
+        // the first words of a start and of a fork take none, also for an agent that takes them
+        for method in ["start", "fork"] { assert_eq!(act(method, json!({"agent": "claude"})), refused("Send the picture with your next message. Nothing was started.", "unsupported"), "{method}"); }
         assert_eq!(act("say", json!({"target": {"agent": "codex"}})), no("codex"));
         // another thread than the window's: nobody knows whose
         assert_eq!(act("say", json!({"thread": "claude:c2"}))["code"], "unsupported");

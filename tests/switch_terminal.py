@@ -263,6 +263,7 @@ def at_work(browser: Browser, m: Mallee, agent: str) -> None:
         pane = goes_on(m, agent, t, shops(agent)[0], [first], [])
         if mode: assert shows_mode(agent, mode, screen(m, pane)), f"{mode} is lost by the switch that waited: {launched(m)[-1]}\n{screen(m, pane)}"
         assert boxed(t) == "And the fence", f"the switch that waited took the words: {boxed(t)!r}\n{whole(t)}"
+        time.sleep(1)  # (an Enter right after the switch is not taken; the words stay)
         t.keys("Enter")
         told_just(m, agent, t, ["Paint the gate", "And the fence"])
         rests(m, agent, pane, t)

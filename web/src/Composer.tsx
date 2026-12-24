@@ -1,6 +1,6 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Added, Attach, pasted, useDrop } from "./Added.tsx";
+import { Added, pasted, useDrop } from "./Added.tsx";
 import { mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
@@ -225,7 +225,8 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
         <span class="line-sign" aria-hidden="true"><Icon of="right" /></span>
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
-          {adds === true && <Attach off={!up || !mayWrite(open)} onAdd={take} />}
+          {/* no button: pictures are pasted or dropped, and a phone's "…" presses this */}
+          {adds === true && <input id="add-photo" type="file" accept="image/*" multiple class="hidden" tabIndex={-1} aria-hidden="true" disabled={!up || !mayWrite(open)} aria-label="Add a picture or a file, at most 20 MB" onChange={(e) => { take([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />}
           {box.adding && <span class="count" role="status">Adding…</span>}
           {switcher
             ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>

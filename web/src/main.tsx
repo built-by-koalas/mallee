@@ -1,5 +1,5 @@
 import { render } from "preact";
-import { keepsDrops, pictureOf } from "./Added.tsx";
+import { keepsDrops, pictureOf, picturesFrom } from "./Added.tsx";
 import { App, titleOf, type Does, type Shown } from "./App.tsx";
 import { Desk, NEW, type Memory, type Start } from "./desk.ts";
 import { withAdded } from "./places.ts";
@@ -111,6 +111,7 @@ class Page implements Does {
     setInterval(() => this.draw(), 30_000); // "4 min" goes on
     this.arrives = this.route.at === "inbox" && this.route.thread === undefined;
     this.link = connect({ line: (line) => this.hear(line), status: (status) => this.stands(status) });
+    picturesFrom(async (id) => this.link.picture?.(id));
     this.draw();
   }
 

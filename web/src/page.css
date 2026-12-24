@@ -352,11 +352,13 @@ th { font-weight: 600; }
 /* (a sign and a count, apart from what stands before it) */
 .top .waits { margin-left: 8px; color: var(--wait); }
 
-.added { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
+.added { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
 .added li { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0 0 0 10px; border: 1px solid var(--line); border-radius: var(--r2); }
 .added .cut { min-width: 0; }
 .added canvas { height: 32px; width: auto; max-width: 64px; object-fit: cover; margin-left: -6px; border-radius: var(--r1); }
 .added li:not(:has(button)) { padding: 4px 10px; }
+.added li.alone { gap: 0; }
+.added li.alone canvas { height: 56px; max-width: 96px; margin: 4px 0 4px -6px; }
 .queue .added { margin: 0; }
 .person .added { margin-bottom: 4px; }
 .added .count { flex: none; color: var(--t3); font-size: var(--small); }
