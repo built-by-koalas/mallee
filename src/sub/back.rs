@@ -68,7 +68,7 @@ pub fn note(panes: &[mux::Pane]) {
     if mux::under() != mallee_mux::Mux::Tmux { return; }
     let Some(_lock) = lock() else { return };
     // (none listed: no server, or the list failed)
-    let Some(pane) = panes.iter().find(|p| p.machine.is_empty()) else { return };
+    let Some(pane) = panes.iter().find(|p| p.machine.is_empty() && !crate::wired::is(&p.id)) else { return };
     let server = server(&pane.id);
     if server.is_empty() { return; }
     let mut before = read("working.json");
