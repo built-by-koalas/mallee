@@ -35,6 +35,7 @@ On hc, t<hex> and st<hex> are terminal IDs too.
 
 mallee sub list [--all] [--json] [--week]  tokens and speed, --week includes the weekly total in JSON
 mallee sub limit [n|off]                   cap helper starts here (waiting approvals count)
+mallee sub codex-updates [off|inherit]     startup checks for local Codex helper terminals
 mallee sub rename <name> <new-name>        change a live name, keeping its ID and thread
 mallee sub wait [<name>…] [--timeout s]    wait for short reports or a question (default 540 s)
 mallee sub ask <name> <words…>             tell a sub more as its next turn
@@ -63,6 +64,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let (cmd, rest) = args.split_first().ok_or(HELP)?;
     if matches!(cmd.as_str(), "--help" | "-h" | "help") {
         println!("{HELP}");
+        return Ok(());
+    }
+    if cmd == "codex-updates" {
+        let file = crate::config_file("codex-updates");
+        if !file.is_absolute() { return Err("Set an absolute HOME or XDG_CONFIG_HOME".into()); }
+        match rest {
+            [] => {}
+            [choice] if matches!(choice.as_str(), "off" | "inherit") => crate::files::write(&file, choice)?,
+            _ => return Err("mallee sub codex-updates [off|inherit]".into()),
+        }
+        let choice = crate::files::read(&file)?;
+        println!("Local Codex helper update checks: {}", if choice == "off" { "off" } else { "inherit" });
+        println!("For hooks, review each definition in Codex /hooks. Skipping once leaves it untrusted. Changed hooks need review again.");
         return Ok(());
     }
     let root = root()?;
@@ -816,6 +830,7 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let wire = mallee_driver::wire::at(dir);
     let id = wire.session(dir).ok_or_else(|| format!("{} has no session yet to open", called(p)))?;
     let mut argv = wire.terminal(dir, &p.agent, &id)?;
+    codex_updates(&mut argv);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let (labels, cwd) = (moved(&p.id), p.folder().to_string());
     if wire.can(dir).both { return Err("This agent's terminal can't be opened yet.".into()); }
@@ -1377,10 +1392,17 @@ fn codex_again() -> bool { CODEX_AGAIN || cfg!(debug_assertions) && std::env::va
 /// Why a codex on another machine that ended stays so.
 pub const CODEX_ENDED: &str = "Mallee can't take up a codex on another machine again yet: that has not been tried with a real one.";
 
+fn codex_updates(argv: &mut Vec<String>) {
+    if argv.first().is_some_and(|a| a == "codex") && crate::files::read(&crate::config_file("codex-updates")).as_deref() == Ok("off") {
+        argv.splice(1..1, ["-c".into(), "check_for_update_on_startup=false".into()]);
+    }
+}
+
 /// `own`: what the session of a claude, codex or pi on another machine is noted by there, "" for none: `last_session`
 /// reads it. Claude is started as that one; pi says its own there, by an extension given to it alone; codex in its title.
 pub fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str, own: &str) -> Vec<String> {
     let agent = argv[0].clone();
+    if on.is_empty() { codex_updates(&mut argv); }
     if !own.is_empty() && agent == "codex" && codex_again() {
         // its default title, with its session: a hook given to it here would ask to be trusted there
         argv.extend(["-c".into(), r#"tui.terminal_title=["activity","thread-id","thread-title","project-name"]"#.into()]);
