@@ -61,6 +61,8 @@ def make_home():
     (HOME / "bin").mkdir(parents=True)
     (HOME / "config/mallee").mkdir(parents=True)
     (HOME / ".profile").write_text("PS1='$ '\n")   # a shell tab's prompt names no real machine or person
+    # tests/grid.py's numbers are Chat's: it chooses Chat, whatever a new home opens in
+    if os.environ.get("MALLEE_SCREENS_CHAT"): (HOME / "config/mallee/tui.toml").write_text('mode = "chat"\n')
     (HOME / "config/mallee/places.toml").write_text('names = ["sydney", "perth", "hobart", "darwin"]\n')
     cache = HOME / ".cache/mallee/driver"; cache.mkdir(parents=True)
     for p in ("pi", "opencode", "agy", "grok"):
@@ -643,7 +645,7 @@ def sidebar():
     (kept / "sections").write_text("c2345678-cart\tRelease 0.3\n")
     (kept / "hidden").write_text("b1234567-old\t9999999999\n")
     s.keys("Escape")
-    s.wait("Send ↵", gone="Esc back")
+    s.wait("Enter Send", gone="Esc back")
     if COLS < 100:
         s.keys("C-z", "e")
     s.row("Pinned")

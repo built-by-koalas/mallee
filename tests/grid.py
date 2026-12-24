@@ -312,7 +312,7 @@ def check(shot: Shot) -> None:
 
 def run(out: Path, size: tuple[int, int], scene: str) -> str:
     """One scene in its own made-up home and tmux; what went wrong taking it."""
-    env = {**os.environ, "MALLEE_SCREENS_TEXT": "1", "MALLEE_SCREENS_LOGOS": "1", "MALLEE_SCREENS_SIZE": "%dx%d" % size,
+    env = {**os.environ, "MALLEE_SCREENS_TEXT": "1", "MALLEE_SCREENS_LOGOS": "1", "MALLEE_SCREENS_CHAT": "1", "MALLEE_SCREENS_SIZE": "%dx%d" % size,
            "MALLEE_SCREENS_OUT": str(out / ("%dx%d" % size))}
     p = subprocess.run([sys.executable, str(ROOT / "design/screens.py"), BIN, scene], env=env, text=True, capture_output=True, timeout=240)
     return "" if p.returncode == 0 else f"{scene} {size}: could not be taken\n{p.stdout}{p.stderr}"
