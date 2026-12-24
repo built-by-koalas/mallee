@@ -330,28 +330,16 @@ pub(crate) fn turn_of(dir: &std::path::Path) -> usize {
     wire::at(dir).events(dir, 0).0.iter().filter(|e| matches!(e, Event::Ended { .. })).count()
 }
 
-/// The folder and the reason of codex's request, as `fields` finds them. Of codex alone: it is mallee that writes
-/// them there, where another's `in:` is a key of its agent's own input.
-pub fn request_fields(agent: &str, text: &str) -> (String, Option<String>, Option<String>) {
-    if agent == "codex" { fields(text) } else { (text.to_string(), None, None) }
+/// The request's folder and reason are its own fields; where its text ends in the lines made of them, they are not
+/// said twice. Only that very line is left out: nothing is read back from a text.
+pub fn unsaid(text: &str, folder: Option<&str>, reason: Option<&str>) -> String {
+    // (the field spells a line's end; in the text the further lines are set in)
+    let text = reason.and_then(|why| text.strip_suffix(&format!("\nwhy: {}", why.replace("\\n", "\n  ")))).unwrap_or(text);
+    folder.and_then(|at| text.strip_suffix(&format!("\nin: {at}"))).unwrap_or(text).to_string()
 }
 
-/// The folder and the reason a request's text ends with (codex's `in:` and `why:`), apart from what it asks: drawn
-/// as a card's small words. An agent's own lines are set in, so only the request's begin at the edge.
-fn fields(text: &str) -> (String, Option<String>, Option<String>) {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let field = |l: &str| l.starts_with("in: ") || l.starts_with("why: ");
-    let from = (1..lines.len()).find(|&i| field(lines[i]) && lines[i..].iter().all(|l| field(l) || l.starts_with("  ")));
-    let Some(from) = from else { return (text.to_string(), None, None) };
-    let (mut folder, mut why) = (None::<String>, None::<String>);
-    let mut into = &mut folder;
-    for l in &lines[from..] {
-        if let Some(v) = l.strip_prefix("in: ") { into = &mut folder; *into = Some(v.into()); }
-        else if let Some(v) = l.strip_prefix("why: ") { into = &mut why; *into = Some(v.into()); }
-        else if let Some(said) = into { *said = format!("{said}\n{}", &l[2..]); }
-    }
-    (lines[..from].join("\n"), folder, why)
-}
+/// The request's reason as a card draws it, on one line.
+pub fn one_line_reason(reason: &str) -> String { marked(&reason.replace("\\n", " ⏎ ")) }
 
 /// An agent's words in a question as they are drawn (what is judged and answered is untouched): a run of more than
 /// 8 spaces as a mark with its number, so none of it is pushed out of sight. A line set in stays set in.
@@ -378,20 +366,30 @@ pub fn split(q: &wire::Request) -> Option<(String, String)> {
     (rest.is_empty() || rest.starts_with('\n')).then(|| (command.to_string(), rest.trim_start_matches('\n').to_string()))
 }
 
+/// What a card draws apart from a question's text, all of it fields of the pending request.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Apart {
+    /// the command, and what the text says beside it
+    pub command: Option<(String, String)>,
+    pub folder: Option<String>,
+    pub reason: Option<String>,
+}
+
 /// The same for the question shown, from the request that is pending under its own id.
-fn command_of(dir: &std::path::Path, a: &crate::types::Asks) -> Option<(String, String)> {
-    wire::at(dir).pending(dir).filter(|q| Some(&q.id) == a.prompt.as_ref() && q.asks.text == a.text).and_then(|q| split(&q))
+fn apart_of(dir: &std::path::Path, a: &crate::types::Asks) -> Apart {
+    let q = wire::at(dir).pending(dir).filter(|q| Some(&q.id) == a.prompt.as_ref() && q.asks.text == a.text);
+    q.map_or_else(Apart::default, |q| Apart { command: split(&q), folder: q.folder, reason: q.reason })
 }
 
 /// The same for a thread's pane, as the card draws it.
-pub fn drawn_command(pane: &str, a: &crate::types::Asks) -> Option<(String, String)> {
+pub fn apart(pane: &str, a: &crate::types::Asks) -> Apart {
     // asked for at each frame: the stream is read once for each question, also with two threads' questions in turns
-    type Found = (Option<String>, String, Option<(String, String)>);
+    type Found = (Option<String>, String, Apart);
     static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Found>>> = std::sync::LazyLock::new(Default::default);
-    if !is(pane) { return None; }
+    if !is(pane) { return Apart::default(); }
     let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((prompt, text, found)) = last.get(pane) && *prompt == a.prompt && *text == a.text { return found.clone(); }
-    let found = command_of(&dir(pane), a);
+    let found = apart_of(&dir(pane), a);
     last.insert(pane.to_string(), (a.prompt.clone(), a.text.clone(), found.clone()));
     found
 }
@@ -500,9 +498,9 @@ mod tests {
             + &line(serde_json::json!({"jsonrpc": "2.0", "id": 5, "result": {"_meta": {"mallee": 1}}}))).unwrap();
         let q = wire::at(&dir).pending(&dir).unwrap();
         let shown = crate::types::Asks { prompt: Some(q.id.clone()), ..q.asks.clone() };
-        assert_eq!(command_of(&dir, &shown), Some(("make clean".to_string(), "path: /w".to_string())), "{}", shown.text);
+        assert_eq!(apart_of(&dir, &shown).command, Some(("make clean".to_string(), "path: /w".to_string())), "{}", shown.text);
         // another question than the pending one has none
-        assert_eq!(command_of(&dir, &crate::types::Asks { prompt: Some("1".into()), ..shown }), None);
+        assert_eq!(apart_of(&dir, &crate::types::Asks { prompt: Some("1".into()), ..shown }), Apart::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -546,15 +544,14 @@ mod tests {
     }
 
     #[test]
-    fn a_requests_folder_and_reason_stand_apart_from_what_it_asks() {
-        let of = |text| request_fields("codex", text);
-        // an ACP agent's input has keys of those names: they are its words, not the request's folder
-        let input = "Allow it? Ran rm -rf build\nin: /tmp/x\nwhy: tidy";
-        assert_eq!(request_fields("grok", input), (input.to_string(), None, None));
-        let some = |s: &str| Some(s.to_string());
-        assert_eq!(of("Allow it? Ran make\nin: /w\nwhy: to build\n  and test"), ("Allow it? Ran make".into(), some("/w"), some("to build\nand test")));
-        // the command's own lines are no field, and a text with none is left whole
-        assert_eq!(of("Allow it? Ran a\n  in: /etc"), ("Allow it? Ran a\n  in: /etc".into(), None, None));
+    fn only_the_requests_own_folder_and_reason_are_left_out_of_its_text() {
+        let text = "Allow it? Ran make\nin: /w\nwhy: to build";
+        assert_eq!(unsaid(text, Some("/w"), Some("to build")), "Allow it? Ran make");
+        assert_eq!(unsaid("Run it\nwhy: one\n  two", None, Some("one\\ntwo")), "Run it");
+        assert_eq!(one_line_reason("one\\ntwo"), "one ⏎ two");
+        // an agent's input can name keys so: with no such field of the request's, or another value, they stay
+        let input = "Allow it? Ran rm -rf build\nin: /tmp/x\nwhy: tidy\nfolder: /x";
+        assert_eq!([unsaid(input, None, None), unsaid(input, Some("/shop"), None)], [input, input]);
     }
 
     #[test]

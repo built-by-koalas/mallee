@@ -219,12 +219,13 @@ fn question_lines(text: &str, w: usize) -> Vec<String> {
 const SMALL: char = '\u{2063}';
 
 /// A request's folder and reason as such words; its folder is the one that counts, and another than the thread's is said.
-fn small_fields(agent: &str, text: &str, root: &std::path::Path) -> String {
-    let (mut text, folder, why) = mallee::wired::request_fields(agent, text);
+fn small_fields(text: &str, of: &mallee::wired::Apart, root: &std::path::Path) -> String {
+    let (folder, why) = (of.folder.as_deref(), of.reason.as_deref());
+    let mut text = mallee::wired::unsaid(text, folder, why);
     let mut add = |line: String| text += &format!("\n{SMALL}{line}");
-    if let Some(why) = why { why.lines().for_each(|l| add(l.to_string())); }
+    if let Some(why) = why { add(mallee::wired::one_line_reason(why)); }
     if let Some(folder) = folder {
-        add(format!("in {folder}{}", if std::path::Path::new(&folder) == root { "" } else { ", not this thread's folder" }));
+        add(format!("in {folder}{}", if std::path::Path::new(folder) == root { "" } else { ", not this thread's folder" }));
     }
     text
 }
@@ -412,14 +413,20 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
         // ponytail: wrapped again at each frame, so cut at 200k characters
         let plan = app.session.state.whole.as_ref().map(|all| crate::types::Asks { text: format!("{}\n\n{}", mallee_driver::wire::clean(all, 200_000), a.text), ..a.clone() }).or(plan);
         // a command of a thread with no terminal, drawn as one; only drawn
-        // an agent's words over its protocol, their long runs of spaces marked
-        let marked = (plan.is_none() && mallee::wired::is(&app.session.pane())).then(|| crate::types::Asks { text: small_fields(&app.session.agent, &mallee::wired::marked(&a.text), &app.session.root), ..a.clone() });
-        let command = plan.is_none().then(|| mallee::wired::drawn_command(&app.session.pane(), a)).flatten().map(|(command, rest)| {
-            let rest = small_fields(&app.session.agent, &mallee::wired::marked(&rest), &app.session.root);
-            let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
-            crate::types::Asks { text: format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" }), ..a.clone() }
+        // an agent's words over its protocol, their long runs of spaces marked; a command drawn as one. Only drawn
+        let wired = (plan.is_none() && mallee::wired::is(&app.session.pane())).then(|| {
+            let of = mallee::wired::apart(&app.session.pane(), a);
+            let text = match &of.command {
+                Some((command, rest)) => {
+                    let block = command.lines().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
+                    let rest = small_fields(&mallee::wired::marked(rest), &of, &app.session.root);
+                    format!("Run this command?\n\n{block}{}{rest}", if rest.is_empty() { "" } else { "\n\n" })
+                }
+                None => small_fields(&mallee::wired::marked(&a.text), &of, &app.session.root),
+            };
+            crate::types::Asks { text, ..a.clone() }
         });
-        let mut rows = question_body(&app.question, plan.as_ref().or(command.as_ref()).or(marked.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
+        let mut rows = question_body(&app.question, plan.as_ref().or(wired.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
         let text = question_text(&rows);
         if plan.is_some() {
             let asked = question_text(&question_body(&app.question, a, app.session.own_key(), w, notes, room));
@@ -7014,7 +7021,8 @@ pub(crate) mod tests {
     fn a_requests_folder_and_reason_are_small_words() {
         let q = crate::Question::default();
         q.no_cursor.set(true);
-        let text = small_fields("codex", "Allow it to change files?\nin: /w\nwhy: to build", std::path::Path::new("/shop"));
+        let of = mallee::wired::Apart { folder: Some("/w".into()), reason: Some("to build".into()), ..Default::default() };
+        let text = small_fields("Allow it to change files?\nin: /w\nwhy: to build", &of, std::path::Path::new("/shop"));
         let a = crate::types::Asks { text, options: vec!["No".into()], ..Default::default() };
         let rows = question_body(&q, &a, None, 80, crate::tui::Notes::All, 20);
         let said: Vec<String> = rows.iter().take(3).map(|r| r.0.to_string()).collect();
