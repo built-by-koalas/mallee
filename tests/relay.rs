@@ -775,3 +775,18 @@ fn the_kit_pipe_is_for_roster_init_alone() {
         assert!(!dir.path().join("mallee").exists(), "{args:?}");
     }
 }
+
+#[test]
+fn an_agents_shell_cannot_take_a_kit_through_a_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let print = "ab".repeat(32);
+    let said = std::process::Command::new(env!("CARGO_BIN_EXE_mallee"))
+        .args(["relay", "roster", "init", &print, "--kit-pipe"])
+        .env("XDG_DATA_HOME", dir.path())
+        .env("CLAUDECODE", "1")
+        .stdin(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    let why = String::from_utf8_lossy(&said.stderr);
+    assert!(!said.status.success() && why.contains("an agent"), "{why}");
+}

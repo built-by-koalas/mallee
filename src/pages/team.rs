@@ -881,6 +881,21 @@ mod tests {
     }
 
     #[test]
+    fn what_is_cut_off_a_post_is_said() {
+        let cut: Text = serde_json::from_str(r#"{"text":"the start","omitted":12}"#).unwrap();
+        assert_eq!(cut.shown(), "the start\n… 12 more characters not shown here");
+    }
+
+    #[test]
+    fn a_new_readers_code_stands_on_the_screen_before_enter_counts() {
+        let seen = Seen { posts: Vec::new(), readers: Ok(vec![person("bo", "b")]), added: Vec::new(), held: None, here: Vec::new(), offline: None };
+        let mut open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
+        open.readers_changed(vec![person("bo", "b"), person("cy", "c")]);
+        assert!(drawn(&open).iter().any(|l| l.contains("cy's code")), "{:#?}", drawn(&open));
+        assert!(open.readers_new.is_some() && open.seen.unwrap().added.iter().any(|p| p.fingerprint == "c"));
+    }
+
+    #[test]
     fn somebody_shut_out_can_write_nothing() {
         let asked = Default::default();
         let shut = stand_in(&asked, false, "relay access denied or no change. Check the grants");
