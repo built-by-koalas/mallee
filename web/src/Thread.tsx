@@ -8,6 +8,7 @@ import { Markdown } from "./Markdown.tsx";
 import { gathered } from "./talk/work.ts";
 import { feet } from "./talk/foot.ts";
 import { ToolCard } from "./talk/Tool.tsx";
+import { long } from "./talk/long.ts";
 import { Ticks } from "./talk/Ticks.tsx";
 import { firstWords } from "./talk/ticks.ts";
 import { Tip } from "./ui/Tip.tsx";
@@ -420,7 +421,8 @@ const BlockView = memo(
       case "tools":
         return <Steps block={block} folder={folder} />;
       case "marker":
-        return <p class="marker">{marker(t)}</p>;
+        // (where another agent goes on, its sign stands in Canvas's margin)
+        return <p class="marker">{t.kind === "switch" && <span class="margin-sign" aria-hidden="true"><Logo agent={t.to as AgentName} /></span>}{marker(t)}</p>;
       case "work":
         return <Work block={block} folder={folder} live={live} agent={agent} />;
     }
@@ -474,12 +476,16 @@ function Going({ sent, open, up, desk }: { sent: Sent; open: Open; up: boolean; 
 }
 
 function Person({ text, files, note, bad = false }: { text: string; files?: readonly { id: string; name: string; size?: number }[] | undefined; note?: ComponentChildren; bad?: boolean }) {
+  // (Canvas shows the beginning of a long one only)
+  const folds = long(text);
+  const [whole, setWhole] = useState(false);
   return (
-    <div class="person">
+    <div class={folds && !whole ? "person folded" : "person"}>
       <span class="avatar" aria-hidden="true"><Icon of="person" /></span>
       <span class="hidden">You:</span>
       <Added files={files} label="Sent with it" />
       {text !== "" && <Markdown text={text} />}
+      {folds && <button type="button" class="more unfold" aria-expanded={whole} onClick={() => setWhole(!whole)}>{whole ? "less" : "more"}</button>}
       {note && <p class={bad ? "note bad" : "note"} role={bad ? "alert" : "status"}>{note}</p>}
     </div>
   );

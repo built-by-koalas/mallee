@@ -24,7 +24,8 @@ function mark(on: boolean): void {
   root.toggleAttribute("data-no-stats", look()?.turn_stats === false);
   for (const hear of hears) hear();
 }
-mark(local.get("mallee-mode") === "canvas");
+// (Canvas from the first frame, unless Chat was chosen here)
+mark(local.get("mallee-mode") !== "chat");
 
 // How wide a scrollbar is here (0 where it floats over the words): the writing line leaves the same room as the talk does.
 const probe = document.body.appendChild(document.createElement("div"));
@@ -104,6 +105,7 @@ export function LayoutRow({ onDone }: { onDone: () => void }) {
   return (
     <>
       {last && <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { last.click(); onDone(); }}><span class="cut">Copy last reply</span></button>}
+      {canvas() && <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { onDone(); root.toggleAttribute("data-feet"); }}><span class="cut">{root.hasAttribute("data-feet") ? "Hide" : "Show"} times and tokens</span></button>}
       <button type="button" role="menuitem" class="mn-row layout-row" onClick={() => { onDone(); turnTo(!canvas()); }}><span class="cut">Switch to {canvas() ? "Chat" : "Canvas"}</span></button>
     </>
   );

@@ -19,9 +19,25 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 }
 
 /* Canvas reads like a page: your words a quiet band at the right, no round signs, the next line under the last reply. */
-:root[data-canvas] .avatar { display: none; }
-:root[data-canvas] .person { display: flex; flex-direction: column; align-items: flex-end; }
-:root[data-canvas] .person .prose { max-width: 86%; padding: 6px 14px; border-radius: 6px; background: var(--sel); }
+/* A document the two write: your words stand on the same left edge as all else, a step heavier, each the heading of what
+   follows; your sign is in the margin. */
+:root[data-canvas] .person { display: flex; flex-direction: column; align-items: flex-start; margin-top: 32px; }
+:root[data-canvas] .column > .person:first-child { margin-top: 0; }
+:root[data-canvas] .person .prose { align-self: stretch; max-width: none; padding: 0; border-radius: 0; background: none; font-weight: 600; }
+:root[data-canvas] .person .added { order: 1; margin: 8px 0 0; justify-content: flex-start; }
+:root[data-canvas] .person > .note, :root[data-canvas] .person > .unfold { order: 2; }
+:root[data-canvas] .person.folded > .prose { max-height: 81px; overflow: hidden; }
+.person .unfold { display: none; }
+:root[data-canvas] .person .unfold { display: block; margin-top: 4px; }
+:root[data-canvas] .person > .avatar, :root[data-canvas] .margin-sign { display: grid; place-items: center; position: absolute; left: -32px; top: 3px; width: 20px; height: 20px; border: 1px solid var(--line2); border-radius: 50%; background: none; color: var(--t3); }
+:root[data-canvas] .person > .avatar .icon { width: 11px; height: 11px; stroke: currentColor; stroke-width: 1.8; }
+.margin-sign { display: none; }
+:root[data-canvas] .marker { position: relative; text-align: left; }
+/* what a turn took is said at a pointing, at focus, or when asked for in the … menu */
+@media (hover: hover), (max-width: 700px) {
+  :root[data-canvas]:not([data-feet]) .turn-foot { opacity: 0; }
+  :root[data-canvas] .prose:hover .turn-foot, :root[data-canvas] .prose:focus-within .turn-foot, :root[data-canvas] p.turn-foot:hover { opacity: 1; }
+}
 :root[data-canvas] .log { display: flex; flex-direction: column; flex: 0 1 auto; }
 :root[data-canvas] .log > .scroll { flex: 0 1 auto; height: auto; min-height: 0; }
 :root[data-canvas] .log .column { padding-bottom: 6px; }
@@ -45,6 +61,10 @@ div.dock { max-width: calc(var(--talk, 720px) + 40px); }
 @media (max-width: 700px) {
   :root[data-canvas] .log .column, :root[data-canvas] div.dock { padding-inline: 16px; }
   :root[data-canvas] .dock .box > .line-sign { display: none; }
+  /* no margin there: the sign stands in front of the words */
+  :root[data-canvas] .person { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 8px; }
+  :root[data-canvas] .person > * { grid-column: 2; }
+  :root[data-canvas] .person > .avatar { position: static; grid-column: 1; grid-row: 1; margin-top: 3px; }
 }
 /* Reading: the words a little larger and further apart; code and cards stay close. */
 :root[data-canvas] .column > .prose, :root[data-canvas] .column .person > .prose { font-size: 17px; line-height: 27px; }
