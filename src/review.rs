@@ -3625,10 +3625,13 @@ fn code_width(text: &str) -> usize {
     Span::raw(text.replace('\t', "    ")).width()
 }
 
-/// Whether the new side of row `i` shows whole with `chip` cells of the line kept for a finding.
+/// The least of a line's code a finding's mark beside it leaves; a shorter line stays whole.
+const CODE_KEPT: usize = 24;
+
+/// Whether the new side of row `i` keeps that much with `chip` cells of the line kept for a finding.
 fn split_fits(rows: &[Row], i: usize, pairs: &[Option<usize>], w: usize, chip: usize) -> bool {
     let new = if rows[i].kind == "del" { facing(pairs, i).map(|b| &rows[b]) } else { Some(&rows[i]) };
-    6 + new.map_or(0, |row| code_width(&row.text)) + chip <= w.saturating_sub(2) / 2
+    (w.saturating_sub(2) / 2).saturating_sub(6 + chip) >= new.map_or(0, |row| code_width(&row.text).min(CODE_KEPT))
 }
 
 /// Row `i` side by side: the old side at the left, the new at the right, each numbered as it is on that side,
@@ -3853,14 +3856,14 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             Item::Row(i) => {
                 let row = &r.rows[*i];
                 // folded to chips: the finding at the line's end, as Xcode's issue bubble (↵ opens it); where
-                // that would cut the code, the code stays whole and the bubble stands under it
+                // that would leave the code too little to read, the bubble stands under it
                 let on: Vec<&String> = r.threads_at(*i, &pairs).collect();
                 let bubble = on.first().and_then(|t| r.finding(t)).filter(|_| r.chips).map(|f| {
                     let more = if on.len() > 1 { format!(" +{}", on.len() - 1) } else { String::new() };
                     (format!("◉ {}{}{more}", if f.outdated.is_some() { "outdated · " } else { "" }, cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
                 });
                 let chip = bubble.as_ref().map_or(0, |b| Span::raw(b.0.as_str()).width() + 2);
-                let beside = if r.split { split_fits(&r.rows, *i, &pairs, dw, chip) } else { 9 + code_width(&row.text) + chip <= dw };
+                let beside = if r.split { split_fits(&r.rows, *i, &pairs, dw, chip) } else { dw.saturating_sub(9 + chip) >= code_width(&row.text).min(CODE_KEPT) };
                 let room = if beside { dw.saturating_sub(chip) } else { dw };
                 let (mut line, bg) = if r.split { (split_line(&r.rows, *i, &pairs, dw, room, &lang_of(&r.shown_path)), None) } else { code_line(row, room, &lang_of(&r.shown_path), wash) };
                 let mut under = None;
