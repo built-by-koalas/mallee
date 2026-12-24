@@ -11,7 +11,10 @@ import {
   diffRowNumber,
   diffRowSign,
   fileEntries,
+  byFolder,
   fileList,
+  nextAt,
+  stepOf,
   findingsNote,
   inPlace,
   openFindings,
@@ -28,6 +31,8 @@ export interface ChangesProps {
   title: string;
   ask: Link["ask"];
   up: boolean;
+  /** in the work pane, which has the head: whether the list of files is asked for */
+  files?: boolean;
   /** It becomes another one whenever its agent changed files: read them again then, and keep the reader's place. */
   mark: string;
 }
@@ -70,10 +75,11 @@ const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Elemen
   const hasNote = showNote(entry);
 
   return (
-    <div class="ch-card" id={entry.id} role="group" aria-label={entry.path}>
+    <div class="ch-card" id={entry.id} role="group" aria-label={entry.path} data-open={entry.open}>
       <header class="ch-card-head">
         <FileIcon />
         <h2 class="ch-card-title" tabIndex={-1}>{entry.path}</h2>
+        {entry.open !== undefined && <span class="ch-open">{entry.open} finding{entry.open === 1 ? "" : "s"}</span>}
         <Counts added={entry.added} removed={entry.removed} told={toldOf([entry])} />
       </header>
       {hasNote && (
@@ -117,11 +123,12 @@ const FileCard = memo(function FileCard(props: { entry: FileEntry }): JSX.Elemen
 });
 
 /** What a thread changed, read only. Refreshes one request at a time when `mark` changes, keeping the reader's place. */
-export const Changes = memo(function Changes({ thread, title, ask, up, mark }: ChangesProps): JSX.Element {
+export const Changes = memo(function Changes({ thread, title, ask, up, mark, files: shown }: ChangesProps): JSX.Element {
   const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
   const [limit, setLimit] = useState(FILES_PAGE);
   /** the list of files, where it is folded away */
-  const [listed, setListed] = useState(false);
+  const [folded, setListed] = useState(false);
+  const listed = shown ?? folded;
   const inFlight = useRef(false);
   /** Try again was pressed, and hasn't helped yet. */
   const pressed = useRef(false);
@@ -231,6 +238,31 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
   const entries = current.entries ?? NONE;
   const files = useMemo(() => fileList(entries), [entries]);
 
+  // the terminal review's keys, wherever the keyboard is but in a field
+  const key = useRef("");
+  useEffect(() => {
+    const press = (e: KeyboardEvent): void => {
+      const scroller = activeScroller();
+      if (!scroller || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.key === "Shift" || document.querySelector("dialog[open]")
+        || (e.target instanceof Element && e.target.closest("textarea, select, input, [contenteditable]"))) return;
+      const step = stepOf(key.current, e.key);
+      key.current = e.key;
+      if (!step) return;
+      const at = [...scroller.querySelectorAll<HTMLElement>(step.to === "file" ? ".ch-card" : step.to === "finding" ? ".ch-card[data-open]" : ".mc-add, .mc-del")]
+        // (of a change, its first line)
+        .filter((el) => step.to !== "change" || !el.previousElementSibling?.matches(".mc-add, .mc-del"));
+      // (a little under the upper edge, so that what stands over a change is seen)
+      const under = step.to === "change" ? 60 : 0;
+      const top = scroller.getBoundingClientRect().top + under;
+      const i = nextAt(at.map((el) => el.getBoundingClientRect().top), top, step.way);
+      if (i === undefined) return;
+      e.preventDefault();
+      scroller.scrollTop += at[i]!.getBoundingClientRect().top - top;
+    };
+    addEventListener("keydown", press);
+    return () => removeEventListener("keydown", press);
+  }, []);
+
   const jumpTo = (id: string): void => {
     const card = document.getElementById(id);
     if (!card) return;
@@ -238,7 +270,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
     card.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
   };
 
-  const head = (
+  const head = shown === undefined && (
     <Top title="Changes" who={title !== "" ? title : undefined} back={{ at: "thread", thread }}>
       <button type="button" class="b ch-fold" aria-pressed={listed} onClick={() => setListed(!listed)}>Files</button>
       <Go class="ch-close" to={{ at: "thread", thread }}>
@@ -307,7 +339,9 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
             {fileCount === 0 ? "No changes any more" : <>{`${fileCount} file${fileCount === 1 ? "" : "s"} \u00b7 `}<Counts added={changes.added} removed={changes.removed} /></>}
           </p>
           <ul class="ch-files-list">
-            {files.map((file) => (
+            {byFolder(files).flatMap(([dir, its]) => [
+              dir !== "" && <li key={`${dir}/`} class="ch-folder">{dir}/</li>,
+              ...its.map((file) => (
               <li key={file.path}>
                 <button
                   type="button"
@@ -321,12 +355,12 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark }: C
                   <FileIcon />
                   <span class="ch-file-label">
                     <span class="ch-file-base">{file.base}</span>{" "}
-                    {file.dir !== "" && <span class="ch-file-dir">{file.dir}</span>}
                   </span>{" "}
                   <Counts added={file.added} removed={file.removed} told={file.told} />
                 </button>
               </li>
-            ))}
+              )),
+            ])}
           </ul>
         </nav>
         <div class="scroll" ref={scrollRef} tabIndex={0} role="region" aria-label="Changed lines">

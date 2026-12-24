@@ -13,6 +13,8 @@ export interface FileEntry {
   rows: readonly DiffRow[];
   /** some of its lines, or all, aren't in `rows` */
   cut: boolean;
+  /** open findings on this part; missing: none */
+  open?: number;
   /** it was here as the page was opened, and has no changes any more */
   gone?: true;
 }
@@ -60,6 +62,7 @@ export function fileEntries(changes: Changes): FileEntry[] {
       why: stop.why,
       rows: stop.rows,
       cut: stop.cut,
+      ...(stop.findings?.some((f) => f.state === "open") && { open: stop.findings.filter((f) => f.state === "open").length }),
     });
   }
   return entries;
@@ -158,3 +161,32 @@ export function diffRowSign(row: DiffRow): "" | " " | "-" | "+" {
 
 /** Whether a name in the conversation is this file: it can be the whole path or from the root of the folder. */
 export const sameFile = (said: string, file: string): boolean => said === file || said.endsWith(`/${file}`);
+
+/** The files by folder, as the terminal's review lists them: folders in the order their first file came. */
+export function byFolder<T extends { dir: string }>(files: readonly T[]): [string, T[]][] {
+  const folders = new Map<string, T[]>();
+  for (const file of files) folders.set(file.dir, [...(folders.get(file.dir) ?? []), file]);
+  return [...folders];
+}
+
+export interface Step {
+  to: "file" | "change" | "finding";
+  way: 1 | -1;
+}
+
+/** The terminal review's keys: J and K a file, n and N a finding, "]" or "[" then h (a change), f (a file) or t (a finding). */
+export function stepOf(before: string, key: string): Step | undefined {
+  if (before === "]" || before === "[") {
+    const to = key === "h" ? "change" : key === "f" ? "file" : key === "t" ? "finding" : undefined;
+    return to && { to, way: before === "]" ? 1 : -1 };
+  }
+  if (key === "J" || key === "K") return { to: "file", way: key === "J" ? 1 : -1 };
+  if (key === "n" || key === "N") return { to: "finding", way: key === "n" ? 1 : -1 };
+  return undefined;
+}
+
+/** Of places down a page, the next one past `from`, or the one before it. */
+export function nextAt(tops: readonly number[], from: number, way: 1 | -1): number | undefined {
+  const i = way === 1 ? tops.findIndex((top) => top > from + 2) : tops.findLastIndex((top) => top < from - 2);
+  return i === -1 ? undefined : i;
+}
