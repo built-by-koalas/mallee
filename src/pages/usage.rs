@@ -569,7 +569,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
 
     // Header row: Usage                                        updated 3 min ago
     let title = Span::styled("Usage", HOME_TEXT.bold());
-    put(frame, hx, y, w, Line::from(title));
+    put(frame, x, y, w, Line::from(title));
     let status = if let Some((done, of)) = page.progress {
         Line::styled(format!("Counting, {done} of {of} days"), home_key())
     } else if page.count_running {
