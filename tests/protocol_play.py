@@ -119,7 +119,7 @@ def refused(t, page_of, mallee, home: Path, out: Path, name: str) -> None:
     assert '"decision":"decline"' in told and '"decision":"accept' not in told, told
 
 
-def resumed(t, mallee, own, home: Path) -> None:
+def resumed(t, mallee, own, home: Path, in_browser) -> None:
     """A stopped thread, and a closed one, go on over the protocol with the same session: never in a terminal of its own."""
     def took_up() -> list[str]:
         """The session of every stream that took one up."""
@@ -150,7 +150,13 @@ def resumed(t, mallee, own, home: Path) -> None:
     assert len(took_up()) == 1, f"its session was not taken up over the protocol: {took_up()}\n{t.tmux('capture-pane', '-pt', 'look')}"
     # every message of the person's is there, the earlier ones too
     shows("hello shop", "again shop")
-    time.sleep(3)
+    time.sleep(12)
+    # once: it is not drawn again as one still on its way (the side list's line and the stand-in's reply say the words too)
+    shown = t.tmux("capture-pane", "-pt", "look")
+    assert "unconfirmed" not in shown and shown.count("again shop") <= 3, f"said twice, or never seen to arrive:\n{shown}"
+    # and in the browser: each message once
+    talk = in_browser()
+    assert "hello shop" in talk and "again shop" in talk and "unconfirmed" not in talk, talk
     listed = mallee("sub", "list", "--all", "--json")
     assert '"till"' in listed, f"its name is lost: {listed}\n" + t.tmux("capture-pane", "-pt", "look") + "\n".join(f"{p.parent.name}/{p.name}: {p.read_text()[-400:]}" for p in sorted((home / ".cache/mallee/streams").glob("w-*/*")) if p.name != "session.json")
     mallee("sub", "close", "till")
@@ -218,7 +224,20 @@ def play(agent: str, browser) -> list[str]:
         time.sleep(3)
         picture("terminal-asks", screen())
         if kind == "resume":
-            resumed(t, mallee, own, home)
+            def in_browser() -> str:
+                nonlocal web
+                web = subprocess.Popen([BIN, "web", "--serve"], cwd=repo, env=env, stdout=subprocess.PIPE, text=True, start_new_session=True)
+                assert web.stdout and web.stdout.readline() == "ready\n", "mallee web did not start"
+                page = browser.new_page(viewport={"width": 1200, "height": 800})
+                page.goto(re.search(r"http://\S+", mallee("web", "--no-open"))[0])
+                page.get_by_role("navigation", name="Threads").get_by_text(task).first.click()
+                page.get_by_role("main").get_by_text("again shop").first.wait_for(timeout=15000)
+                time.sleep(1.5)
+                page.screenshot(path=OUT / f"{name}-browser-resumed.png")
+                said_there = page.get_by_role("main").inner_text()
+                page.close()
+                return said_there
+            resumed(t, mallee, own, home, in_browser)
             picture("terminal-resumed", screen())
             mallee("sub", "stop", "till", may_fail=True)
             return said

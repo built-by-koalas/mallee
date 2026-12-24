@@ -3057,6 +3057,10 @@ impl Session {
                 // each one said as changed: `mallee web` is told only what is
                 let gone: Vec<u64> = self.live.keys().copied().filter(|n| !turns.iter().any(|t| t.n == *n)).collect();
                 for n in gone { changed(n, self.live.remove(&n).map(|b| *b)); }
+                // with no transcript, mallee's own record is what says that what was sent arrived
+                if self.pending.as_deref().is_some_and(|words| turns.iter().any(|t| t.kind == "asked" && t.n > self.sent_after && t.text.trim().ends_with(words.trim()))) {
+                    (self.pending, self.sent) = (None, None);
+                }
                 for t in turns { changed(t.n, self.live.insert(t.n, Box::new(t)).map(|b| *b)); }
                 (self.unwritten, self.dirty) = (true, true);
             }
@@ -5965,6 +5969,21 @@ mod tests {
         assert_eq!(s.live[&1].text, "Ran sleep 300");
         s.see(WindowState { cut: true, ..Default::default() });
         assert_eq!((s.live[&1].text.as_str(), s.live[&1].status.as_str()), ("Stopped sleep 300", "interrupted"));
+    }
+
+    /// A thread with no transcript: the message sent is pending till mallee's record of it is drawn.
+    #[test]
+    fn a_message_is_seen_to_arrive_by_mallees_own_record_too() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "grok".into(), Arc::new(Mutex::new(Target::default())), tx, rx);
+        let e = s.target().epoch;
+        let asked = |n, text: &str| Turn { n, kind: "asked".into(), text: text.into(), ..Default::default() };
+        s.take(Msg::Unwritten(e, vec![asked(0, "again")]));
+        s.record_send("again", None, false);
+        s.take(Msg::Unwritten(e, vec![asked(0, "again")]));
+        assert_eq!(s.pending.as_deref(), Some("again"), "the same words said before are not this one");
+        s.take(Msg::Unwritten(e, vec![asked(0, "again"), asked(1, "again")]));
+        assert_eq!(s.pending, None);
     }
 
     #[test]
