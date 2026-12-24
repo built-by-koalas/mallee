@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "mallee queue -- <command> [args…]\nmallee queue list\nmallee queue cancel <waiting-id>\nCtrl+C stops your foreground command.";
+const HELP: &str = "mallee queue [--build <profile>] -- <command> [args…]\nmallee queue list\nmallee queue cancel <waiting-id>\nCtrl+C stops your foreground command.";
 
 struct Ticket {
     id: u128,
@@ -45,7 +45,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let lock = || crate::files::turn(&dir.join("tickets")).map_err(io::Error::other);
     let mut guard = lock()?;
     let mut jobs = live(&dir)?;
-    match (action, args.len()) {
+    let (profile, argv) = match (action, args.len()) {
         ("list", 1) | ("", 0) => {
             for job in jobs {
                 let state = if job.running { "running" } else { "waiting" };
@@ -59,9 +59,10 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
             if job.running { return Err(io::Error::other("already running, interrupt it in its terminal")); }
             return fs::remove_file(&job.path);
         }
-        ("--", 2..) => {}
+        ("--", 2..) => (None, &args[1..]),
+        ("--build", 4..) if args[2] == "--" => (Some(&args[1]), &args[3..]),
         _ => return Err(io::Error::other(HELP)),
-    }
+    };
     if std::env::var_os("MALLEE_QUEUE").as_deref() == Some(dir.as_os_str()) {
         return Err(io::Error::other("already inside this repository's queue"));
     }
@@ -71,7 +72,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     let mut ticket = File::options().write(true).create_new(true).mode(0o600).open(&path)?;
     ticket.lock()?;
     // Arguments and the environment may contain secrets. Only the executable and location are listed.
-    write!(ticket, "{:?}  {cwd:?}", args[1])?;
+    write!(ticket, "{:?}  {cwd:?}", argv[0])?;
     while jobs.iter().any(|job| job.id < id) {
         drop(guard);
         std::thread::sleep(Duration::from_millis(200));
@@ -81,8 +82,10 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
     }
     fs::rename(&path, path.with_extension("running"))?;
     drop(guard);
-    crate::storage::space(&cwd, false)?;
+    crate::storage::space(if profile.is_some() { &common } else { &cwd }, false)?;
+    let mut command = Command::new(&argv[0]);
+    let _build = profile.map(|p| crate::storage::prepare(&common, &cwd, p, argv, &mut command)).transpose()?;
     // Replace this process so the caller gets the command's exact streams, signals and exit status.
     rustix::io::fcntl_setfd(&ticket, rustix::io::FdFlags::empty())?;
-    Err(Command::new(&args[1]).args(&args[2..]).env("MALLEE_QUEUE", dir).exec())
+    Err(command.args(&argv[1..]).env("MALLEE_QUEUE", dir).exec())
 }

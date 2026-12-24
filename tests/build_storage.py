@@ -33,3 +33,30 @@ with tempfile.TemporaryDirectory() as temp:
     assert warned.stdout == "still runs\n" and "Low disk space" in warned.stderr
     env["MALLEE_MIN_FREE_GIB"] = "0"
     print("PASS  worktree usage, symlink exclusion and low-space warnings")
+
+    env.setdefault("RUSTUP_HOME", str(Path.home() / ".rustup"))
+    env["CARGO_HOME"] = str(root / "cargo")
+    for tree in (a, b):
+        (tree / "Cargo.toml").write_text('[package]\nname="demo"\nversion="0.1.0"\nedition="2021"\n')
+        (tree / "src").mkdir()
+        (tree / "src/main.rs").write_text('fn main() { println!("' + tree.name + '"); }')
+
+    build = [BIN, "queue", "--build", "native", "--", "sh", "-ec",
+             'cargo build --offline -j 1; echo "$MALLEE_BUILD_DIR"']
+
+    def output(tree: Path) -> Path:
+        result = run(tree, *build, check=False)
+        assert result.returncode == 0, result.stderr
+        out = Path(result.stdout.strip())
+        assert run(tree, str(out / "debug/demo")).stdout.strip() == tree.name
+        return out
+
+    first = output(a)
+    second = output(b)
+    assert first != second and first == output(a)
+    env["RUSTFLAGS"] = "-C opt-level=1"
+    different = output(a)
+    assert different not in (first, second)
+    del env["RUSTFLAGS"]
+    assert (b / "target/existing").read_text() == "unmanaged"
+    print("PASS  real Cargo outputs reused locally and isolated across worktrees and compiler settings")
