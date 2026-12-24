@@ -181,6 +181,7 @@ th { font-weight: 600; }
 
 .note { margin-top: 5px; font-size: 13px; line-height: 18px; }
 .note.bad, .bad { color: var(--delt); }
+.nodrop { position: fixed; z-index: 100; bottom: 16px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); margin: 0; padding: 8px 14px; border: 1px solid var(--delt); border-radius: 8px; background: var(--bg); color: var(--delt); font-size: 14px; }
 .note button { margin-left: 6px; }
 .note button:not(.plain) { color: var(--tint-t); font-weight: 500; }
 .note button:disabled { color: var(--t3); }

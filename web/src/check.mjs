@@ -1074,6 +1074,37 @@ const rules = {
     await said(p, "Look at these").waitFor();
     await p.close();
   },
+  async "a file dropped anywhere never opens in mallee's place: where none can go, that is said"() {
+    // (the browser opens a dropped file unless both the drag over and the drop are kept from it)
+    const drop = (where) => where.evaluate((on) => {
+      const data = new DataTransfer();
+      data.items.add(new File(["x"], "shot.png", { type: "image/png" }));
+      return ["dragover", "drop"].map((type) => on.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data })));
+    });
+    const no = "A file can’t be added here. Nothing was opened or sent.";
+    // where no box for words is: said
+    for (const path of ["/usage?sample=shop", "/inbox?sample=shop", "/start?sample=shop"]) {
+      // (`open` waits for a box, and these have none)
+      const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+      p.setDefaultTimeout(6000);
+      await p.goto(`${AT}${path}`);
+      await p.locator("nav").first().waitFor();
+      await p.waitForTimeout(500);
+      for (const on of ["body", "nav"]) assert.deepEqual(await drop(p.locator(on).first()), [false, false], `${path} ${on}`);
+      await p.getByText(no).waitFor().catch(() => assert.fail(`${path}: not said`));
+      assert.equal(await p.getByText(no).count(), 1);
+      await p.close();
+    }
+    // a box for words takes it, wherever on the page it fell
+    for (const path of ["/?sample=shop", "/new?sample=shop", "/t/window?sample=shop"]) {
+      const p = await open(path);
+      await p.locator('input[type="file"]').first().waitFor({ state: "attached" });
+      assert.deepEqual(await drop(p.locator("nav").first()), [false, false], path);
+      await p.getByRole("list", { name: "Added to the message" }).waitFor().catch(() => assert.fail(`${path}: not taken`));
+      assert.equal(await p.getByText(no).count(), 0, path);
+      await p.close();
+    }
+  },
   async "a dropped picture is drawn small, goes without words and is named in the queue; one too big is said"() {
     const p = await open("/t/window?sample=shop");
     const drop = (name, size) => p.evaluate(async ([name, size]) => {
