@@ -105,12 +105,22 @@ def nothing_left(w: Window) -> None:
     expect(w.page.get_by_role("list", name="Waiting to be sent")).to_have_count(0)
 
 
+def told_once(w: Window) -> None:
+    """The message stands once: one turn with its files, and no bubble beside it that still sends it or offers it again."""
+    expect(w.page.get_by_role("list", name="Sent with it")).to_have_count(1)
+    w.wait(5)   # (after 4 s the page says what may not have arrived)
+    expect(w.page.get_by_role("list", name="Sent with it")).to_have_count(1)
+    expect(w.page.get_by_text("Sending…")).to_have_count(0)
+    expect(w.button("Send it again")).to_have_count(0)
+
+
 def shown(w: Window) -> None:
     """The turn says what was written and names what went with it, and no path."""
     expect(w.conversation).to_contain_text("Water the far bed")
     expect(w.conversation).to_contain_text("mug.png")
     expect(w.conversation).to_contain_text("beds.csv")
     expect(w.conversation).not_to_contain_text("web-files")
+    told_once(w)
 
 
 def chosen_and_sent_once(browser: Browser, m: Mallee) -> None:
@@ -141,6 +151,7 @@ def dropped_and_pasted_go_without_words(browser: Browser, m: Mallee) -> None:
         w.wait(.7)
         w.box.press("Enter")
         whole(once(w, m, pane, "beds.csv"))
+        told_once(w)
         nothing_left(w)
 
 
@@ -159,6 +170,7 @@ def added_then_loaded_again(browser: Browser, m: Mallee) -> None:
         w.wait(.7)
         w.box.press("Enter")
         whole(once(w, m, pane, "Water the far bed"))
+        shown(w)
         nothing_left(w)
 
 
@@ -242,7 +254,8 @@ def send_when_done(browser: Browser, m: Mallee) -> None:
 
 def another_agent_takes_none(browser: Browser, m: Mallee) -> None:
     """For an agent not in the table there is no button, and a drop is answered in words; the words still go."""
-    m.agent("Count the apples", program="opencode")
+    (m.home / "opencode-boxed").touch()   # (its box takes what is typed, as opencode's does)
+    pane = m.agent("Count the apples", program="opencode")
     with window(browser, m) as w:
         w.threads.get_by_role("link").filter(has_text="Count the apples").first.click()
         expect(w.box).to_be_visible()
@@ -252,6 +265,10 @@ def another_agent_takes_none(browser: Browser, m: Mallee) -> None:
             window.dispatchEvent(new DragEvent("drop", { dataTransfer: d, cancelable: true, bubbles: true })) }""")
         expect(w.page.get_by_role("main")).to_contain_text("opencode wasn't seen to take files in mallee yet.")
         expect(w.page.get_by_role("list", name="Added to the message")).to_have_count(0)
+        w.box.fill("And the apples")
+        w.wait(.7)
+        w.box.press("Enter")
+        w.until("the words never went", lambda: "And the apples" in m.words(pane), 30)
         assert not (m.home / "config/mallee/web-files").exists() or not list((m.home / "config/mallee/web-files").iterdir()), "a file was kept"
 
 
@@ -267,12 +284,34 @@ def the_picture_goes_as_a_picture(browser: Browser, m: Mallee) -> None:
         assert message["images"], f"no picture was pasted by itself: {message['text']!r}"
 
 
+def a_typed_picture_path(browser: Browser, m: Mallee) -> None:
+    """Words that name a picture that is there, with nothing added: the path goes as a picture, the words still count as arrived."""
+    (m.repo / "bed.png").write_bytes(PNG)
+    words = f"Look at {m.repo / 'bed.png'} before noon"
+    with window(browser, m) as w:
+        pane = thread(m, w)
+        w.box.fill(words)
+        w.wait(.7)
+        w.box.press("Enter")
+        message = once(w, m, pane, "before noon")
+        assert message["images"] == [str(m.repo / "bed.png")], message
+        for when in ("then", "loaded again"):
+            if when == "loaded again": w.page.reload()
+            expect(w.conversation).to_contain_text("before noon")
+            w.wait(8)   # (after 4 s the page says what may not have arrived)
+            expect(w.button("Send it again")).to_have_count(0)
+            expect(w.page.get_by_text("Sending…")).to_have_count(0)
+            expect(w.page.get_by_text("may or may not have arrived")).to_have_count(0)
+            expect(w.box).to_have_value("")
+        once(w, m, pane, "before noon")
+
+
 def with_mallee(play: Callable[[Browser, Mallee], None]) -> Scene:
     def scene(browser: Browser) -> None:
         with mallee() as m: play(browser, m)
     return scene
 
 
-REAL = [chosen_and_sent_once, dropped_and_pasted_go_without_words, added_then_loaded_again, answer_lost_and_the_line_cut, answer_lost_and_loaded_again, send_when_done, another_agent_takes_none, the_picture_goes_as_a_picture]
+REAL = [chosen_and_sent_once, dropped_and_pasted_go_without_words, added_then_loaded_again, answer_lost_and_the_line_cut, answer_lost_and_loaded_again, send_when_done, another_agent_takes_none, the_picture_goes_as_a_picture, a_typed_picture_path]
 
 if __name__ == "__main__": main({s.__name__: with_mallee(s) for s in REAL})
