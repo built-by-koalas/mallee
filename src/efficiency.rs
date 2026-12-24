@@ -13,6 +13,7 @@ struct Settings {
     reuse: Option<bool>,
     overlap: Option<bool>,
     coordination: Option<bool>,
+    routing: Option<bool>,
 }
 
 fn settings(path: &Path) -> Result<Settings, ()> {
@@ -48,6 +49,10 @@ pub(crate) fn reuse(project: Option<&Path>) -> bool {
 
 pub(crate) fn overlap(project: Option<&Path>, coordinate: bool) -> bool {
     if coordinate { policy(project, |s| s.coordination).0 } else { policy(project, |s| s.overlap).0 }
+}
+
+pub(crate) fn routing(project: &Path) -> bool {
+    policy(Some(project), |s| s.routing).0
 }
 
 fn policy(project: Option<&Path>, setting: fn(&Settings) -> Option<bool>) -> (bool, &'static str) {

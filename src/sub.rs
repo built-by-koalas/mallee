@@ -9,6 +9,7 @@ pub(crate) mod close;
 pub(crate) mod names;
 mod queue;
 mod reuse;
+mod routing;
 
 use crate::halt::Who;
 use crate::session::NotSwitched;
@@ -20,6 +21,7 @@ const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--mod
     Prefer an idle helper on the same issue and revision. --new starts fresh.
     --independent isolates a review. --from THREAD forks or carries a chosen thread.
     --fresh-from THREAD uses only a short handoff from that thread.
+    --route CLASS selects among project-approved subscriptions for a local --mode ask task.
     --coordinate keeps a matching active owner. --no-overlap dismisses suggestions.
     --fast and --no-fast start a fresh Codex terminal with its own speed setting.
     --mode ask uses a local protocol where supported. --terminal forces a fresh screen.
@@ -1918,6 +1920,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let mut share = true;
     let mut independent = false;
     let mut summary = false;
+    let mut route = None;
     let mut coordinate = false;
     let mut dismiss = false;
     let mut terminal = false;
@@ -1938,6 +1941,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 new = true;
             }
             "--terminal" => { terminal = true; new = true; }
+            "--route" => route = Some(it.next().ok_or("--route requires a task class")?),
             "--coordinate" => coordinate = true,
             "--no-overlap" => dismiss = true,
             "--no-brief" => share = false,
@@ -1982,6 +1986,30 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if task.trim().is_empty() {
         return Err("mallee sub start: say its task".into());
     }
+    let project = mallee_branches::common_dir(std::path::Path::new(root)).map(|p| p.join("mallee"));
+    let lead = lead_of(&me());
+    model = held_model(root, &lead, agent, &model)?;
+    let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
+    let chosen;
+    let agent = if let Some(class) = route {
+        let flexible = model.is_empty() && effort.is_empty() && fast.is_none() && mode == "ask"
+            && !terminal && !headless && machine.is_empty() && from.is_empty() && group.is_none()
+            && mux::factory_run().is_none() && !coordinate;
+        let selection = project.as_deref().filter(|_| flexible).and_then(|dir| {
+            routing::choose(dir, class, agent, independent, |a, m| {
+                held_model(root, &lead, a, m).is_ok() && crate::models::allow_with(&rules, a, m).is_ok()
+            })
+        });
+        if let Some((provider, approved, reason)) = selection {
+            chosen = provider;
+            model = approved;
+            let _ = writeln!(out, "Route {class} · {chosen} {model} · {reason}");
+            &chosen
+        } else {
+            let _ = writeln!(out, "Kept {agent} · {}", if flexible { "no eligible route with fresh limits" } else { "pinned selection or launch settings" });
+            agent
+        }
+    } else { agent };
     if agent == "pi" && mode == "ask" {
         return Err(format!("mallee sub start: {}. Nothing was started.", crate::agents::asks(agent, &mode)));
     }
@@ -2002,8 +2030,6 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if wired && agent != "claude" && mode.is_empty() { mode = "ask".into(); }
     let headless = headless || wired;
     crate::trace("sub args");
-    model = held_model(root, &lead_of(&me()), agent, &model)?;
-    let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
     let named = model.clone();
     let from_thread = (!from.is_empty() && model.is_empty())
         .then(|| -> Result<crate::readers::Conversation, String> {
@@ -2027,7 +2053,6 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let compare = group.is_some();
     let mut skipped = false;
     let session = tmux::session(root);
-    let project = mallee_branches::common_dir(std::path::Path::new(root)).map(|p| p.join("mallee"));
     let reuse = crate::efficiency::reuse(project.as_deref());
     let revision = if machine.is_empty() && branch.is_empty() && reuse && !independent && !compare {
         Some(git(root, &["rev-parse", "--verify", "HEAD"])).filter(|s| !s.is_empty())
