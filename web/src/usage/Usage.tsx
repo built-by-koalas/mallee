@@ -42,6 +42,7 @@ export interface UsageProps {
 
 const POLL_MS = 2000;
 const ASK_POLL_MS = 1000;
+const REREAD_MS = 15_000;
 
 function AgentNameCell({ name, subtitle }: { name: AgentName; subtitle?: string }): JSX.Element {
   return (
@@ -103,7 +104,7 @@ function Limits({
             <Fragment key={agent.name}>
               <div class="us-lim">
                 <AgentNameCell name={agent.name} {...(subtitle !== undefined && { subtitle })} />
-                <span class="us-none">{agent.limits_why ?? ""}</span>
+                <span class="us-none">{agent.limits_why ?? "not known yet"}</span>
               </div>
               {failed}
               {hint}
@@ -130,12 +131,12 @@ function Limits({
                   {pct !== undefined ? (
                     <>
                       <progress class="us-bar" max={100} value={pct} aria-label={`${agent.name}, ${lim.name}, used`} />
-                      <b>{lim.reached ? "Reached" : `${Math.round(pct)}%`}</b>
+                      <b>{lim.reached ? "reached" : `${Math.round(pct)}%`}</b>
                     </>
                   ) : (
                     <>
                       <span />
-                      <span />
+                      <span class="us-none">not known</span>
                     </>
                   )}
                   <span class="us-t">{time}</span>
@@ -179,14 +180,19 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   const [counted30, setCounted30] = useState<number>();
   const [askPressed, setAskPressed] = useState(false);
   const [error, setError] = useState<string>();
-  const [openAgent, setOpenAgent] = useState<AgentName>();
-  /** the threads of one agent in so many days, or why they couldn't be read: shown under no other */
-  const [threads, setThreads] = useState<{ agent: AgentName; days: UsageDays; rows: UsageUsed[]; error?: string }>();
+  /** the open row, by what it is grouped by: an agent, a project, a model or a day */
+  const [openRow, setOpenRow] = useState<string>();
+  /** the threads of one row in so many days, or why they couldn't be read: shown under no other */
+  const [threads, setThreads] = useState<{ by: UsageBy; row: string; days: UsageDays; rows: UsageUsed[]; error?: string }>();
   const seq = useRef(0);
   const threadSeq = useRef(0);
+  const readAt = useRef(Date.now());
+  const [round, setRound] = useState(0);
+  const [, setBeat] = useState(0);
 
   const load = (wantDays: UsageDays, wantBy: UsageBy): void => {
     const id = ++seq.current;
+    readAt.current = Date.now();
     setError(undefined);
     void ask("usage", { days: wantDays, by: [wantBy] }).then((told) => {
       if (id !== seq.current) return;
@@ -224,6 +230,36 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   }, [up, days, by]);
 
   const counting = isCounting(counted30);
+
+  // While the page is seen: its age goes on, and every 15 s it reads anew without a word (at once when seen again).
+  // What can't be read then leaves the numbers as they are, growing older. Nobody is asked for limits by this.
+  const quiet = !up || counting || asking;
+  useEffect(() => {
+    // (one at a time: an answer slower than 15 s would else always be overtaken by the next)
+    let reading = false;
+    const beat = (): void => {
+      if (document.hidden) return;
+      setBeat((b) => b + 1);
+      if (quiet || reading || Date.now() - readAt.current < REREAD_MS) return;
+      reading = true;
+      readAt.current = Date.now();
+      const id = ++seq.current;
+      void ask("usage", { days, by: [by] }).then((told) => {
+        reading = false;
+        if (id !== seq.current || "error" in told) return;
+        setError(undefined);
+        setData(told.result);
+        setCounted30((prev) => nextCounted30(prev, days, told.result.counted));
+        setRound((r) => r + 1);
+      });
+    };
+    const timer = setInterval(beat, 1000);
+    document.addEventListener("visibilitychange", beat);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", beat);
+    };
+  }, [quiet, days, by]);
   const fits = fitsChoice(data, days, by);
   const currentIncomplete = fits.sum && data?.counted !== undefined;
   // While counting, switch off windows that aren't whole yet (keep 30 only when nothing is ready).
@@ -300,27 +336,27 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
   }, [up, data?.asking, days, by]);
 
   useEffect(() => {
-    if (!up || by !== "agent" || openAgent === undefined || currentIncomplete) {
+    if (!up || by === "thread" || openRow === undefined || currentIncomplete) {
       setThreads(undefined);
       return;
     }
     const id = ++threadSeq.current;
-    void ask("usage", { days, by: ["agent", "thread"] }).then((told) => {
+    void ask("usage", { days, by: by === "project" ? [by, "thread"] : [by, "project", "thread"] }).then((told) => {
       if (id !== threadSeq.current) return;
-      const of = { agent: openAgent, days };
-      setThreads("error" in told ? { ...of, rows: [], error: told.error } : { ...of, rows: told.result.used.filter((r) => r.agent === openAgent) });
+      const of = { by, row: openRow, days };
+      setThreads("error" in told ? { ...of, rows: [], error: told.error } : { ...of, rows: told.result.used.filter((r) => (r[by] ?? "") === openRow) });
     });
-  }, [up, by, days, openAgent, currentIncomplete]);
+  }, [up, by, days, openRow, currentIncomplete, round]);
 
   const rows = data?.used ?? [];
-  const under = threads?.agent === openAgent && threads?.days === days ? threads : undefined;
+  const under = threads?.by === by && threads.row === openRow && threads.days === days ? threads : undefined;
   const totals = totalTokens(rows);
   const pricesDate = fmtPricesDate(data?.prices_of);
   const without = data?.without;
   const plans = planText(data?.plan_times);
   const own = ownCostText(data?.own_cost);
   const byTitle = BY_OPTIONS.find((o) => o.value === by)?.label ?? "Agent";
-  const status = data ? usageStatusText(counted30, data.as_of, now) : "";
+  const status = data ? usageStatusText(counted30, data.as_of, new Date()) : "";
 
   return (
     <>
@@ -386,7 +422,7 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                           aria-pressed={by === opt.value}
                           onClick={() => {
                             setBy(opt.value);
-                            if (opt.value !== "agent") setOpenAgent(undefined);
+                            if (opt.value !== by) setOpenRow(undefined);
                           }}
                         >
                           {opt.label}
@@ -408,24 +444,26 @@ export function Usage({ ask, up, now }: UsageProps): JSX.Element {
                         </tr>
                       </thead>
                       <tbody>
-                        {rows.map((row, idx) => {
+                        {rows.map((row) => {
                           const label = rowLabel(row, by, now);
                           const rowAgent = by === "agent" ? row.agent : undefined;
-                          const expanded = rowAgent !== undefined && openAgent === rowAgent;
-                          const key = `${by}-${row.agent ?? ""}-${row.project ?? ""}-${row.model ?? ""}-${row.day ?? ""}-${row.thread ?? ""}-${idx}`;
+                          const value = by === "thread" ? undefined : (row[by] ?? "");
+                          const expanded = value !== undefined && openRow === value;
+                          // (not by its place: a row that moves up as it grows keeps its button, and the keyboard on it)
+                          const key = `${by}-${row.agent ?? ""}-${row.project ?? ""}-${row.model ?? ""}-${row.day ?? ""}-${row.thread ?? ""}`;
                           return (
                             <Fragment key={key}>
                               <tr>
                                 <td>
-                                  {rowAgent !== undefined ? (
+                                  {value !== undefined ? (
                                     <button
                                       type="button"
                                       class="us-row-btn"
                                       aria-expanded={expanded}
-                                      onClick={() => setOpenAgent(expanded ? undefined : rowAgent)}
+                                      onClick={() => setOpenRow(expanded ? undefined : value)}
                                     >
                                       <Icon of="right" />
-                                      <Logo agent={rowAgent} />
+                                      {rowAgent !== undefined && <Logo agent={rowAgent} />}
                                       {label}
                                     </button>
                                   ) : (

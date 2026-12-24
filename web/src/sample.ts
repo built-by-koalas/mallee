@@ -1058,8 +1058,10 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[], counted =
   const long = kind === "usageLong";
   if (long) claudeThreads.push({ agent: "claude", thread: "t4", title: "Move the orders, the customers and all of their old receipts to the new table without closing the shop for one single minute", project: "shop", input: s(4000), output: s(900), replies: s(2), at_api_rates: usd(0.3) });
   let used: UsageUsed[] = byAgent;
-  if (by.includes("agent") && by.includes("thread")) {
-    used = claudeThreads;
+  if (by.includes("thread") && by.length > 1) {
+    const now = new Date();
+    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    used = claudeThreads.map((t) => ({ ...t, ...(by.includes("model") && { model: "Opus 5.6" }), ...(by.includes("day") && { day }) }));
   } else if (by[0] === "project") {
     used = [{ project: long ? "shop-with-every-label-receipt-and-order-of-the-last-ten-years" : "shop", input: s(10_950_000), cache_read: s(106_500_000), output: s(2_607_000), replies: s(365), at_api_rates: usd(217.44) }];
   } else if (by[0] === "model") {

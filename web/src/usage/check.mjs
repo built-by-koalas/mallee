@@ -137,6 +137,39 @@ const rules = {
       assert.equal(await calls(p, "usage_ask"), times, "and after they have told");
     }));
   },
+  async "a row opens into its threads under Agent, Project, Model and Day, as in the terminal; another grouping closes it"() {
+    const p = await open();
+    for (const [by, row] of [["Agent", "claude"], ["Project", "shop"], ["Model", "Opus 5.6"], ["Day", "Today"]]) {
+      await button(p, by).click();
+      const name = p.locator(".us-row-btn", { hasText: row });
+      assert.equal(await name.getAttribute("aria-expanded"), "false", by);
+      await name.click();
+      await p.locator(".us-in", { hasText: "Checkout in one step · shop · with 3 helpers" }).waitFor();
+    }
+    await button(p, "Thread").click();
+    assert.equal(await p.locator(".us-row-btn").count(), 0);
+  },
+  async "while it is seen it reads anew by itself and its age goes on; not seen, it costs nothing; the open row stays"() {
+    const p = await open("usage", { clock: true });
+    await p.locator(".us-row-btn", { hasText: "claude" }).click();
+    const hide = (hidden) => p.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    }, hidden);
+    const open_ = await p.locator(".us-row-btn[aria-expanded=true]").innerText();
+    const from = await calls(p, "usage");
+    await p.clock.runFor(31_000);
+    assert.ok(await calls(p, "usage") >= from + 4, "twice the page and twice its open threads");
+    assert.equal(await p.locator(".us-row-btn[aria-expanded=true]").innerText(), open_);
+    await hide(true);
+    const looks = await calls(p, "usage");
+    await p.clock.runFor(600_000);
+    assert.equal(await calls(p, "usage"), looks, "not seen: nothing is asked");
+    await hide(false);
+    await p.clock.runFor(100);
+    assert.ok(await calls(p, "usage") > looks, "seen again: at once");
+    assert.equal(await calls(p, "usage_ask"), 0);
+  },
   async "Ask all asks once however often it is pressed, says so until they have told, and then their limits stand there with the time"() {
     const p = await open();
     await button(p, "Ask all").dblclick();
@@ -174,9 +207,9 @@ const rules = {
     await no.getByRole("alert").waitFor({ state: "detached" });
     assert.equal(await calls(no, "usage_ask"), 1, "Try again reads, and asks nobody");
   },
-  async "near its limit an agent is marked, and at it the page says Reached and when it goes on"() {
+  async "near its limit an agent is marked, and at it the page says reached and when it goes on"() {
     const color = (p, name) => p.locator(".us-lim", { hasText: name }).locator("b").first().evaluate((e) => getComputedStyle(e).color);
-    for (const [kind, says, time] of [["usageNear", "92%", /^resets /], ["usageReached", "Reached", /^goes on /]]) {
+    for (const [kind, says, time] of [["usageNear", "92%", /^resets /], ["usageReached", "reached", /^goes on /]]) {
       const p = await open(kind);
       const codex = (await limits(p)).find(([first]) => first === "codex Plus");
       assert.equal(codex?.[2], says);
@@ -222,7 +255,7 @@ const rules = {
     const words = await p.locator(".main").innerText();
     for (const one of ["at API rates", "What the same tokens would cost at the makers’ public API prices of 23 Dec. Not a bill.", "Without GLM 6: no price known.", "Cost the agents give themselves: opencode $6.62, pi $2.10", "Not counted: box, its mallee is older."]) assert.ok(words.includes(one), one);
     assert.doesNotMatch(words, /\b(spent|paid|you pay|your bill)\b/i);
-    assert.match(await p.locator(".us-age").innerText(), /^Counted at (\d+ \w{3} )?\d\d:\d\d$/);
+    assert.match(await p.locator(".us-age").innerText(), /^updated (just now|\d+ (s|min|h|d) ago)$/);
   },
   async "what a plan costs is compared only at 30 days, and only where the person gave its price"() {
     const p = await open("usagePlan");
@@ -283,14 +316,14 @@ const rules = {
     const under = p.locator(".us-in");
     await row("claude").click();
     await under.first().waitFor();
-    await tells(p, { usageSlow: "30 agent thread" });
+    await tells(p, { usageSlow: "30 agent project thread" });
     await row("codex").click();
     await p.waitForTimeout(300);
     assert.deepEqual([await row("codex").getAttribute("aria-expanded"), await under.count()], ["true", 0], "claude's threads under codex");
     await tells(p, { usageSlow: "" });
     await row("claude").click();
     await under.first().waitFor();
-    await tells(p, { usageFails: "30 agent thread" });
+    await tells(p, { usageFails: "30 agent project thread" });
     await row("codex").click();
     await under.getByText("The numbers couldn’t be read.").waitFor();
     assert.equal(await under.count(), 1, "only the failure, no thread of claude");
@@ -309,7 +342,7 @@ const rules = {
     await sum(p, "$60.40");
     assert.deepEqual([await chosen(p, "Days"), await button(p, "30 days").isDisabled(), await button(p, "Today").isDisabled()], [["7 days"], true, false]);
     await tells(p, { usageCounted: 30 });
-    await p.locator(".us-age", { hasText: "Counted at" }).waitFor();
+    await p.locator(".us-age", { hasText: "updated " }).waitFor();
     assert.deepEqual(await chosen(p, "Days"), ["7 days"], "what is read isn't changed under somebody's eyes");
     await button(p, "30 days").click();
     await sum(p, "$217.44");
