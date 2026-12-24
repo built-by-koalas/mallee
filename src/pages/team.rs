@@ -16,17 +16,21 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType};
 use mallee::relay::ui::{grouped, sanitize};
 use serde::Deserialize;
 
 use super::{Did, Page, keys};
-use crate::view::{HOME_META, HOME_SELECTED, HOME_TEXT, cut, home_key, put};
+use crate::view::{HOME_META, HOME_SELECTED, HOME_TEXT, SOLID_BACKGROUND, YOURS, cut, grey, home_key, put};
 use crate::App;
 
 const REREAD: Duration = Duration::from_secs(10);
 /// An Enter this soon after the readers changed was meant for the ones shown before.
 const LOOK: Duration = Duration::from_millis(700);
 const WARN: Style = Style::new().fg(Color::Yellow);
+/// Names and words stand this far in from the signs, as a thread's do.
+const IN: &str = "   ";
+const SEND: &str = "Send ↵";
 
 /// Words typed and not sent, by thread, so they are there again.
 static KEPT: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
@@ -520,7 +524,7 @@ impl Team {
     }
 
     fn list_lines(&self, width: usize) -> Vec<Line<'static>> {
-        let say = |text: &str| wrap(text, width).into_iter().map(|l| Line::styled(l, HOME_META)).collect::<Vec<_>>();
+        let say = |text: &str| wrap(text, width.saturating_sub(3)).into_iter().map(|l| Line::styled(format!("{IN}{l}"), HOME_META)).collect::<Vec<_>>();
         match &self.threads {
             None => say("Reading…"),
             Some(Err(why)) => say(&format!("{why}\n\ns starts a team · j joins one")),
@@ -536,8 +540,10 @@ impl Team {
                         (_, 0) => String::new(),
                         (_, n) => format!("{n} new"),
                     };
-                    let name = cut(&t.log, width.saturating_sub(note.len() + 2));
-                    let line = Line::from(vec![Span::styled(name, HOME_TEXT), Span::raw("  "), Span::styled(note, HOME_META)]);
+                    let name = cut(&t.log, width.saturating_sub(note.len() + 5));
+                    let gap = width.saturating_sub(3 + Span::raw(name.as_str()).width() + note.len()).max(2);
+                    let mark = if i == self.selected { "›  " } else { IN };
+                    let line = Line::from(vec![Span::styled(mark, home_key().bold()), Span::styled(name, HOME_TEXT), Span::raw(" ".repeat(gap)), Span::styled(note, HOME_META)]);
                     if i == self.selected { line.style(Style::new().bg(HOME_SELECTED)) } else { line }
                 })
                 .collect(),
@@ -549,22 +555,34 @@ impl Team {
         let mut posts = Vec::new();
         let mut under = Vec::new();
         if let Some(seen) = &open.seen {
+            let inner = width.saturating_sub(3);
             for post in &seen.posts {
-                let who = if post.mine { "you".into() } else { named(&post.author, post.name.as_deref()) };
-                let mut head = vec![Span::styled(who, home_key().bold())];
-                if post.new {
-                    head.push(Span::styled("  new", HOME_META));
-                }
                 if !posts.is_empty() {
                     posts.push(Line::default());
                 }
-                posts.push(Line::from(head));
                 let (text, style) = match (&post.body, &post.rejected) {
                     (_, Some(why)) => (format!("not shown: {why}"), WARN),
                     (Some(body), None) => (body.text.clone(), HOME_TEXT),
                     (None, None) => ("written before you joined".into(), HOME_META),
                 };
-                posts.extend(wrap(&text, width.saturating_sub(2)).into_iter().map(|l| Line::styled(format!("  {l}"), style)));
+                if post.mine {
+                    // (as your words stand in a thread: a block at the right, on a ground)
+                    let lines = wrap(&text, inner.min(58).saturating_sub(2));
+                    let wide = lines.iter().map(|l| Span::raw(l.as_str()).width()).max().unwrap_or(0);
+                    for l in lines {
+                        let fill = " ".repeat(wide - Span::raw(l.as_str()).width());
+                        let pad = " ".repeat(width.saturating_sub(wide + 2));
+                        posts.push(Line::from(vec![Span::raw(pad), Span::styled(format!(" {l}{fill} "), style.bg(YOURS))]));
+                    }
+                    continue;
+                }
+                let who = named(&post.author, post.name.as_deref());
+                let mut head = vec![Span::raw(IN), Span::styled(who, home_key().bold())];
+                if post.new {
+                    head.push(Span::styled("  new", HOME_META));
+                }
+                posts.push(Line::from(head));
+                posts.extend(wrap(&text, inner).into_iter().map(|l| Line::styled(format!("{IN}{l}"), style)));
             }
             let (reads, style) = match &seen.readers {
                 Ok(readers) => {
@@ -587,11 +605,11 @@ impl Team {
                 }
                 Err(why) => (why.clone(), WARN),
             };
-            under.extend(wrap(&reads, width).into_iter().map(|l| Line::styled(l, style)));
+            under.extend(wrap(&reads, inner).into_iter().map(|l| Line::styled(format!("{IN}{l}"), style)));
             if !seen.added.is_empty() {
                 let new: Vec<String> = seen.added.iter().map(|p| named(&p.account, p.name.as_deref())).collect();
                 let new = format!("New since you last wrote: {}", new.join(", "));
-                under.extend(wrap(&new, width).into_iter().map(|l| Line::styled(l, WARN)));
+                under.extend(wrap(&new, inner).into_iter().map(|l| Line::styled(format!("{IN}{l}"), WARN)));
             }
             // Names are the relay's word. Where somebody is new, their code is here to compare.
             let new = match &seen.held {
@@ -601,7 +619,7 @@ impl Team {
             if seen.held.is_some() || !seen.added.is_empty() {
                 for p in new.iter().filter(|p| !p.you) {
                     let code = format!("{}'s code: {}", named(&p.account, p.name.as_deref()), grouped(&p.fingerprint));
-                    under.extend(wrap(&code, width).into_iter().map(|l| Line::styled(l, HOME_META)));
+                    under.extend(wrap(&code, inner).into_iter().map(|l| Line::styled(format!("{IN}{l}"), HOME_META)));
                 }
             }
             if let Some(held) = &seen.held {
@@ -610,21 +628,26 @@ impl Team {
                 let names = if names.is_empty() { "only you".into() } else { names.join(", ") };
                 for text in &held.texts {
                     posts.push(Line::default());
-                    posts.push(Line::styled("held, not sent", WARN));
-                    posts.extend(wrap(text, width.saturating_sub(2)).into_iter().map(|l| Line::styled(format!("  {l}"), WARN)));
+                    posts.push(Line::styled(format!("{IN}held, not sent"), WARN));
+                    posts.extend(wrap(text, inner).into_iter().map(|l| Line::styled(format!("{IN}{l}"), WARN)));
                 }
                 let ask = format!("Held: who reads this changed. Empty line and Enter sends it to {names}; ctrl-d throws it away");
-                under.extend(wrap(&ask, width).into_iter().map(|l| Line::styled(l, WARN)));
+                under.extend(wrap(&ask, inner).into_iter().map(|l| Line::styled(format!("{IN}{l}"), WARN)));
             }
         } else {
-            under.push(Line::styled("Reading…", HOME_META));
+            under.push(Line::styled(format!("{IN}Reading…"), HOME_META));
         }
+        // the composer, as a thread's: a rule, ❯, and two free rows where the window has them
+        under.push(Line::default());
+        under.push(Line::styled("─".repeat(width), Style::new().fg(Color::Indexed(238))));
+        let free = if height >= 14 { 2 } else { 0 };
         // All that would be sent is shown, or how much of it is above.
-        let mut typed = wrap(&open.words, width.saturating_sub(3));
+        let room_to_type = width.saturating_sub(3 + SEND.chars().count() + 2);
+        let mut typed = wrap(&open.words, room_to_type);
         if typed.is_empty() || open.words.ends_with('\n') {
             typed.push(String::new());
         }
-        let fits = height.saturating_sub(under.len()).max(2);
+        let fits = height.saturating_sub(under.len() + free).max(2);
         let mut up = open.up;
         if typed.len() > fits {
             let shown = fits - 1;
@@ -641,18 +664,29 @@ impl Team {
         }
         let last = typed.len().saturating_sub(1);
         for (i, line) in typed.into_iter().enumerate() {
-            let mark = if i == 0 { "> " } else { "  " };
+            let mark = if i == 0 { "❯  " } else { IN };
             let cursor = if i == last { "▏" } else { "" };
-            under.push(Line::from(vec![Span::styled(mark, home_key()), Span::styled(line, HOME_TEXT), Span::styled(cursor, HOME_META)]));
+            let mut spans = vec![Span::styled(mark, home_key().bold()), Span::styled(line, HOME_TEXT), Span::styled(cursor, HOME_META)];
+            if open.words.is_empty() {
+                spans.push(Span::styled(cut(&format!("Message {}…", open.log), room_to_type), HOME_META));
+            }
+            if i == 0 {
+                let used: usize = spans.iter().map(Span::width).sum();
+                spans.push(Span::raw(" ".repeat(width.saturating_sub(used + SEND.chars().count()))));
+                spans.push(Span::styled(SEND, HOME_META));
+            }
+            under.push(Line::from(spans));
         }
+        under.resize(under.len() + free, Line::default());
         if under.len() >= height {
             // (longer than the window where it can't all be seen: `draw` says so, and Enter sends nothing)
             return under;
         }
         let room = height.saturating_sub(under.len() + 1);
         let end = posts.len().saturating_sub(up.min(posts.len().saturating_sub(room)));
-        let mut out: Vec<Line> = posts.drain(end.saturating_sub(room)..end).collect();
-        out.resize(room, Line::default());
+        let shown: Vec<Line> = posts.drain(end.saturating_sub(room)..end).collect();
+        let mut out = vec![Line::default(); room - shown.len()];
+        out.extend(shown);
         out.push(Line::default());
         out.extend(under);
         out
@@ -661,11 +695,24 @@ impl Team {
 
 impl Page for Team {
     fn draw(&mut self, _app: &App, frame: &mut Frame, area: Rect) {
-        let (x, w) = (area.x + 2, area.width.saturating_sub(4));
+        let (x, w) = (area.x + 2, area.width.saturating_sub(5));
         put(frame, x, area.y, w, self.head());
         let height = area.height.saturating_sub(2) as usize;
+        if let Some(form) = &self.form {
+            // a box at the bottom, as Ctrl-P's
+            let lines = form.lines(w.saturating_sub(4) as usize);
+            let tall = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+            let top = area.y + area.height - tall;
+            let ground = Block::bordered().border_type(BorderType::Rounded).border_style(grey()).style(HOME_TEXT.bg(SOLID_BACKGROUND));
+            frame.render_widget(ground, Rect::new(x, top, w + 1, tall).intersection(frame.area()));
+            put(frame, (x + w).saturating_sub(5), top, 5, Line::styled(" Esc ", HOME_META));
+            for (i, line) in lines.into_iter().take(tall.saturating_sub(2) as usize).enumerate() {
+                put(frame, x + 2, top + 1 + i as u16, w.saturating_sub(3), line);
+            }
+            self.low = false;
+            return;
+        }
         let mut lines = match &self.open {
-            _ if self.form.is_some() => self.form.as_ref().map_or_else(Vec::new, |f| f.lines(w as usize)),
             Some(open) => Self::thread_lines(open, w as usize, height),
             None => {
                 let lines = self.list_lines(w as usize);
@@ -673,11 +720,15 @@ impl Page for Team {
                 lines.into_iter().skip(from).collect()
             }
         };
-        self.low = self.open.is_some() && self.form.is_none() && lines.len() > height;
+        self.low = self.open.is_some() && lines.len() > height;
         if self.low {
             lines = vec![Line::styled("Make the window taller: who reads and what you'd send don't fit", WARN)];
         }
         for (i, line) in lines.into_iter().take(height).enumerate() {
+            // (the composer's rule goes from edge to edge)
+            let rule = line.spans.first().is_some_and(|s| s.content.starts_with('─'));
+            let (x, w) = if rule { (area.x, area.width) } else { (x, w) };
+            let line = if rule { Line::styled("─".repeat(w as usize), line.style) } else { line };
             put(frame, x, area.y + 2 + i as u16, w, line);
         }
     }
@@ -844,14 +895,15 @@ mod tests {
         let seen = Seen { posts: Vec::new(), readers: Ok(readers.clone()), added: Vec::new(), held: None, here: vec!["bo-account".into()], offline: None };
         let open = Open { log: "shop/cart".into(), seen: Some(seen), words: "Try the till".into(), up: 0, readers_new: None, agreed: Vec::new(), throwing: false };
         let lines = drawn(&open);
-        assert_eq!(&lines[6..], ["Read by bo and you · here now: bo", "> Try the till▏"], "{lines:#?}");
+        assert_eq!(lines[4], "   Read by bo and you · here now: bo", "{lines:#?}");
+        assert!(lines[6].starts_with('─') && lines[7].starts_with("❯  Try the till▏") && lines[7].ends_with("Send ↵"), "{lines:#?}");
         // a long paste: what is above is said, and can be gone to
         let long: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
         let mut open = Open { words: long.join("\n"), ..open };
         let lines = drawn(&open);
-        assert!(lines.iter().any(|l| l.starts_with("+6 lines above")) && lines.iter().any(|l| l.contains("line 12")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.starts_with("+8 lines above")) && lines.iter().any(|l| l.contains("line 12")), "{lines:#?}");
         open.up = 100;
-        assert!(drawn(&open).iter().any(|l| l == "> line 1"), "{:#?}", drawn(&open));
+        assert!(drawn(&open).iter().any(|l| l.starts_with("❯  line 1 ")), "{:#?}", drawn(&open));
         assert!(same(&readers, &[person("bo", "b"), person("ada", "a")]));
         assert!(!same(&readers, &[person("ada", "a"), person("bo", "b"), person("cy", "c")]));
         assert!(!same(&readers, &[person("ada", "a"), person("bo", "other key")]));

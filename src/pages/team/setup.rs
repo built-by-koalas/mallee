@@ -181,21 +181,28 @@ impl Setup {
     }
 
     pub(super) fn lines(&self, width: usize) -> Vec<Line<'static>> {
-        let mut out = vec![Line::styled(self.kind.title(), HOME_TEXT), Line::default()];
-        let mut say = |text: &str, style: Style| out.extend(wrap(text, width).into_iter().map(|l| Line::styled(l, style)));
-        if matches!(self.kind, Kind::Start | Kind::Join) && matches!(self.stage, Stage::Asking) {
-            say("A computer is signed in to one team's relay at a time.", HOME_META);
-        }
-        let typing = |text: String| Line::from(vec![Span::styled("> ", home_key()), Span::styled(text, HOME_TEXT), Span::styled("▏", HOME_META)]);
+        let inner = width.saturating_sub(3);
+        let title = Line::styled(format!("   {}", self.kind.title()), HOME_TEXT);
+        let mut out = vec![title.clone(), Line::default()];
+        let mut say = |text: &str, style: Style| out.extend(wrap(text, inner).into_iter().map(|l| Line::styled(format!("   {l}"), style)));
+        let typing = |text: String| Line::from(vec![Span::styled("›  ", home_key()), Span::styled(text, HOME_TEXT), Span::styled("▏", HOME_META)]);
         match &self.stage {
+            // the question stands in the line typed on till something is, then the title under it
             Stage::Asking => {
                 let fields = self.kind.fields();
                 let at = self.values.len() - 1;
-                say(fields[at], HOME_META);
                 let value = self.values.last().map_or("", |v| v.as_str());
                 let secret = fields[at].starts_with("Password");
                 let shown = if secret { "•".repeat(value.chars().count()) } else { value.to_owned() };
-                out.push(typing(shown));
+                let mut first = typing(shown);
+                if value.is_empty() {
+                    first.spans.push(Span::styled(fields[at], HOME_META));
+                }
+                out = vec![first, Line::default(), title];
+                if matches!(self.kind, Kind::Start | Kind::Join) {
+                    let one = "A computer is signed in to one team's relay at a time.";
+                    out.extend(wrap(one, inner).into_iter().map(|l| Line::styled(format!("   {l}"), HOME_META)));
+                }
             }
             Stage::Working => say("Working…", HOME_META),
             Stage::Kit { kit, typed, wrong } => {
@@ -211,7 +218,7 @@ impl Setup {
                     say("Those are not its last 6 characters.", WARN);
                 }
                 say("Type its last 6 characters, to show you kept it:", HOME_META);
-                out.push(typing(wrap(typed, width.saturating_sub(3)).pop().unwrap_or_default()));
+                out.push(typing(wrap(typed, inner).pop().unwrap_or_default()));
             }
             Stage::Done(done) => {
                 match done {
@@ -366,7 +373,7 @@ mod tests {
         form.stage = Stage::Kit { kit: Secret::new("mallee1.abc.QrStUvWx".into()), typed: Secret::default(), wrong: false };
         form.paste("xxxxxx");
         form.key(KeyCode::Enter);
-        assert!(sent.try_recv().is_err() && form.lines(60).iter().any(|l| l.to_string().starts_with("Those are not")));
+        assert!(sent.try_recv().is_err() && form.lines(60).iter().any(|l| l.to_string().contains("Those are not")));
         form.paste("StUvWx");
         form.key(KeyCode::Enter);
         assert_eq!(sent.try_recv().unwrap().as_str(), "mallee1.abc.QrStUvWx");
