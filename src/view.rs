@@ -2078,8 +2078,9 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if canvas {
         let asking: Vec<(String, u64)> = subs.iter().filter(|s| open(s)).filter_map(of).collect();
         let mut order = app.asked_order.borrow_mut();
-        order.retain_mut(|o| asking.iter().find(|a| a.0 == o.0).map(|a| o.1 = a.1).is_some());
-        for a in asking { if !order.iter().any(|o| o.0 == a.0) { order.push(a); } }
+        // by when each was asked: a new question of the same sub goes to the back, or one that asks a lot holds up the rest
+        order.retain(|o| asking.contains(o));
+        for a in asking { if !order.contains(&a) { order.push(a); } }
     }
     let in_hand = canvas.then(|| {
         let order = app.asked_order.borrow();
@@ -6201,6 +6202,12 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     let tail = if inline { separation + chips as usize + if modes { n as usize } else { rows } } else { 0 };
     let after = field.as_ref().map_or(0, |d| if modes { 0 } else { rows.saturating_sub(d.cursor.0 + 1) });
     let rows = app.fit_page(body.height, tail, after);
+    // (by what stands around the page, not by how the page is laid out: else a card too big and its one line take turns)
+    let card_room = bottom.saturating_sub(below + chips + 2);
+    if card_room != app.card_room {
+        app.card_room = card_room;
+        if app.canvas_on() && !app.asked_order.borrow().is_empty() { app.session.dirty = true; }
+    }
     let visible = tail.saturating_sub(app.scroll);
     if inline {
         // A note starts at the top and only follows the bottom once it fills the viewport.

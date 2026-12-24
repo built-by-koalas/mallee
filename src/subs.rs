@@ -309,9 +309,17 @@ fn asks(app: &App, s: &Sub, text: &str, width: usize, page: &mut Page<'_>) {
         (view::one_row(vec![Span::styled(said, style)], inner), (quick.is_none() && !sending).then(|| format!("tab|{}", p.id)))
     });
     let (foot, opens) = foot.map_or((None, None), |(line, key)| (Some(line), key));
-    let mut card = ask_card::rows(&ask_card::Ask { who, text: "", command: None, choices: &choices, picked: picked.map(|n| n as usize - 1),
-        send: (picked.is_some() && !sending).then_some(if sends { "send" } else { "open" }), keys: keyed, foot }, width).into_iter();
+    let card = ask_card::rows(&ask_card::Ask { who, text: "", command: None, choices: &choices, picked: picked.map(|n| n as usize - 1),
+        send: (picked.is_some() && !sending).then_some(if sends { "send" } else { "open" }), keys: keyed, foot }, width);
     page.blank();
+    // a canvas's card stands over the writing line with three rows of the thread over it, and choices are never cut: where
+    // they don't fit, one line that opens the sub's thread
+    if app.canvas_on() && card.len() + 3 > usize::from(app.card_room) && let Some(p) = pane {
+        let line = view::one_row(vec![Span::styled("◆ ", Style::new().fg(Color::Yellow)), Span::styled(format!("{} asks · tab or click to answer", s.name), Style::new().bold())], width);
+        page.actions(line, vec![format!("fit|{}", p.id)]);
+        return page.blank();
+    }
+    let mut card = card.into_iter();
     page.out.extend(card.next().map(|row| row.line));
     let barred = |line: Line<'static>| {
         let mut spans = vec![ask_card::bar(keyed)];

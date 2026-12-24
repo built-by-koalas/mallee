@@ -1012,6 +1012,8 @@ struct App {
     pub vim_ed: mallee::vim::Vim,
     /// Viewport height and the editable rows after the transcript in Canvas.
     body_rows: u16,
+    /// the rows a card may have over the writing line, however the page is laid out just now
+    pub(crate) card_room: u16,
     inline_rows: usize,
     reveal_caret: bool,
     /// Screen rows of the thread, bottom up, and whether each wraps into the next.
@@ -1259,6 +1261,7 @@ impl App {
             vim: false,
             vim_ed: mallee::vim::Vim::default(),
             body_rows: 20,
+            card_room: u16::MAX,
             inline_rows: 0,
             reveal_caret: false,
             rows: std::cell::RefCell::new(Vec::new()),
@@ -5509,6 +5512,12 @@ impl App {
 
     /// Tab: the keys to the card of the next sub up that asks in the thread, after the topmost one back to the message box.
     fn next_card(&mut self) -> bool {
+        // no room for its choices on a canvas: Tab goes to where they are
+        if let Some(pane) = self.folds.iter().find_map(|(_, k)| k.strip_prefix("fit|"))
+            && let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) {
+            self.to_tab(i);
+            return true;
+        }
         let mut cards: Vec<(String, u64)> = self.folds.iter().filter_map(|(_, k)| {
             let mut of = k.strip_prefix("pick|")?.split('|');
             Some((of.next()?.into(), of.next()?.parse().ok()?))
@@ -5655,7 +5664,7 @@ impl App {
         self.session.dirty = true;
         match key.split_once('|') {
             Some(("sub", id)) => self.sub_open = Some(id.into()),
-            Some(("tab", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
+            Some(("tab" | "fit", pane)) => if let Some(i) = self.session.tabs.iter().position(|t| t.pane == pane) { self.to_tab(i) },
             Some(("stage", words)) => {
                 if !self.input.text.trim().is_empty() { return self.session.note = "Send or clear your draft first".into(); }
                 self.input.set(words.to_owned());
@@ -5727,7 +5736,7 @@ impl App {
             }
             self.open_row(&f);
             // gone into a sub, or words put in the message box: reading is over
-            if f.starts_with("tab|") || f.starts_with("stage|") { return; }
+            if f.starts_with("tab|") || f.starts_with("fit|") || f.starts_with("stage|") { return; }
             (self.shown, self.folds) = view::lines(self);
             self.nav = Some(n);
             return self.follow_nav();
