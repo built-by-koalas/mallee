@@ -102,6 +102,9 @@ pub struct Coverage {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Used {
     pub coverage: Coverage,
+    pub covered_input: u64,
+    pub covered_reads: u64,
+    pub covered_replies: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,6 +204,20 @@ impl From<Line> for Reply {
 
 impl From<Reply> for Line {
     fn from(r: Reply) -> Self { (r.id, r.at, r.thread, r.model, r.input, r.cache_read, r.write_short, r.write_long, r.output, r.usd, r.fast, r.calls, r.coverage) }
+}
+
+impl Answer {
+    pub fn cache_summary(&self) -> String {
+        let (mut reads, mut input, mut covered, mut replies) = (0u64, 0u64, 0u64, 0u64);
+        for row in &self.used {
+            reads += row.covered_reads;
+            input += row.covered_input;
+            covered += row.covered_replies;
+            replies += row.replies;
+        }
+        let share = if input == 0 { "—".into() } else { format!("{:.1}%", 100.0 * reads as f64 / input as f64) };
+        format!("{share} input tokens served from cache · {covered}/{replies} replies")
+    }
 }
 
 impl Reply {
@@ -614,6 +631,12 @@ fn sum(dir: &Path, days: u32, by: &[By], prices_own: &Own, now: i64, offset: &im
         row.coverage.cache_read += r.coverage.cache_read;
         row.coverage.cache_write += r.coverage.cache_write;
         row.coverage.output += r.coverage.output;
+        // Codex reports total input including reads. Claude reports three disjoint counters.
+        if r.coverage.input == 1 && r.coverage.cache_read == 1 && (agent == "codex" || r.coverage.cache_write == 1) {
+            row.covered_input += r.given();
+            row.covered_reads += r.cache_read;
+            row.covered_replies += 1;
+        }
         let theirs = prices_own.usd(&r);
         if let Some((_, model)) = theirs && !own_priced.contains(model) { own_priced.insert(model.to_string()); }
         match theirs.map(|t| t.0).or_else(|| prices().usd(&r)) {
@@ -1140,6 +1163,7 @@ mod tests {
         h.add("s/rollout-b.jsonl", &[a,c]);
         let rows = h.used(&[("codex","s/rollout-a.jsonl"),("codex","s/rollout-b.jsonl")], 1, &[By::Agent], 0);
         assert_eq!(numbers(&rows), [(70, 120, 20, 10, 3)]);
+        assert_eq!((rows[0].covered_reads, rows[0].covered_input, rows[0].covered_replies), (120, 210, 2));
         assert_eq!(rows[0].coverage, Coverage { input: 2, cache_read: 2, cache_write: 2, output: 3 });
         assert_eq!(serde_json::to_value(&rows[0]).unwrap()["cache_read"], 120);
     }
