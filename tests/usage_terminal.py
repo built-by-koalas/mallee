@@ -176,7 +176,8 @@ def page(t: Terminal) -> list[str]:
 
 def says_row(t: Terminal, *parts: str) -> bool:
     """One row of the page has all of these, in this order, with only blanks, bars and signs between them."""
-    return any(re.search(r"(?<![\w$.])" + r"[\s█░▸▾·]+".join(re.escape(p) for p in parts) + r"(?![\w%])", row) for row in page(t))
+    # (the page's sum row is "All")
+    return any(re.search(r"(?<![\w$.])" + r"[\s█░▸▾·]+".join(re.escape("All" if p == "all" else p) for p in parts) + r"(?![\w%])", row) for row in page(t))
 
 
 def shows(t: Terminal, *parts: str, wait: float = 16) -> None:
@@ -204,7 +205,7 @@ def opens(home: Path, shop: Path, columns: int = 200, rows: int = 50) -> Termina
 
 def counted(t: Terminal) -> None:
     # (opened while 30 days are still being counted it goes to 7: the arrow goes to the last choice)
-    t.expect("counted at", absent="counting")
+    t.expect("updated ", absent="ounting")
     t.keys("Right", "Right")
     table(t, IN_30)
 
@@ -213,8 +214,8 @@ def answers(t: Terminal, as_of: str = "as of") -> None:
     """All that the three answered stands there. What isn't known is never 0%."""
     end, soon = clock(WEEK), clock(SOON)
     def row(*parts: str) -> bool: return any(re.search(".*".join(parts), r) for r in page(t))
-    for parts in (("agy", r"week \(gemini\)", r"\b23%", rf"{as_of} \d\d:\d\d · {end}"), (r"5 hours \(gemini\)", "reached", rf"goes on {soon}"), (r"week \(claude, gpt\)", "not known"),
-                  ("grok", "week", r"\b40%", rf"{as_of} \d\d:\d\d · {end}"), ("opencode", r"week \(OpenCode Go\)", r"\b18%", rf"{as_of} \d\d:\d\d · {end}")):
+    for parts in (("agy", r"week \(gemini\)", r"\b23%", rf"resets {end}, {as_of} \d\d:\d\d"), (r"5 hours \(gemini\)", "reached", rf"goes on {soon}"), (r"week \(claude, gpt\)", "not known"),
+                  ("grok", "week", r"\b40%", rf"resets {end}, {as_of} \d\d:\d\d"), ("opencode", r"week \(OpenCode Go\)", r"\b18%", rf"resets {end}, {as_of} \d\d:\d\d")):
         until(f"no row says {parts}", lambda: row(*parts), t)
     assert not any(re.search(r"(?<!\d)0%", r) for r in page(t)), whole(t)
     assert "not asked yet" not in whole(t) and "ask all" not in "\n".join(page(t)[:-3]), whole(t)
@@ -261,7 +262,7 @@ def opened(root: Path) -> None:
     time.sleep(2)
     table(t, IN_30)
     t.keys("Escape")
-    until("the page didn't go", lambda: "counted at" not in whole(t), t)
+    until("the page didn't go", lambda: "updated " not in whole(t), t)
     t.keys("C-z", ":")
     t.expect(SEARCH)
     t.keys("-l", "usage")
@@ -354,11 +355,11 @@ def press(root: Path) -> None:
     assert "asking…" in whole(t), whole(t)
     (home / "hold").unlink()
     answers(t)
-    t.expect("counted at", absent="asking…")
+    t.expect("updated ", absent="asking…")
     table(t, IN_30)
     assert asked(home) == ONE_ASKING, asked(home)
     t.keys("Escape")
-    until("the page didn't go", lambda: "counted at" not in whole(t), t)
+    until("the page didn't go", lambda: "updated " not in whole(t), t)
     t.keys("C-z", "%")
     counted(t)
     answers(t)
@@ -427,7 +428,7 @@ def command(root: Path) -> None:
     assert asked(home) == [], f"asked without --ask: {asked(home)}"
     text = mallee(home, "usage", "--ask")
     assert asked(home) == ONE_ASKING, asked(home)
-    for words in (r"agy +week \(gemini\) 23%, as of \d\d:\d\d · " + clock(WEEK) + r" · 5 hours \(gemini\) reached, goes on " + clock(SOON), r"week \(claude, gpt\) not known", r"grok +week 40%, as of", r"opencode +week \(OpenCode Go\) 18%, as of"):
+    for words in (r"agy +week \(gemini\) 23%, resets " + clock(WEEK) + r", as of \d\d:\d\d · 5 hours \(gemini\) reached, goes on " + clock(SOON), r"week \(claude, gpt\) not known", r"grok +week 40%, as of", r"opencode +week \(OpenCode Go\) 18%, as of"):
         assert re.search(words, text), (words, text)
     t = opens(home, shop)
     answers(t)
@@ -441,7 +442,7 @@ def over(root: Path, *keys: str) -> None:
     for columns, rows in ((200, 50), (80, 24)):
         size(t, columns, rows)
         before = page(t)
-        assert any("counted at" in row for row in before), whole(t)
+        assert any("updated " in row for row in before), whole(t)
         t.keys(*keys)
         until(f"no panel by {keys}", lambda: SEARCH[:30] in whole(t), t, 5)
         # what is typed there is the panel's: `a` asks nobody, `q` closes no page
@@ -498,7 +499,7 @@ def reached(t: Terminal) -> None:
         shows(t, whose()[0], *IN_30[whose()[0]], wait=2)
         order += whose()
         there = [who for who, numbers in IN_30.items() if who != "all" and says_row(t, who, *numbers)]
-        total = next((found for row in page(t) if (found := re.search(r"  all( · .*?)?\s{2,}" + r"\s+".join(map(re.escape, IN_30["all"])), row))), None)
+        total = next((found for row in page(t) if (found := re.search(r"  All( · .*?)?\s{2,}" + r"\s+".join(map(re.escape, IN_30["all"])), row))), None)
         assert total, f"the sum isn't there:\n{whole(t)}"
         told = {way: int(n) for n, way in re.findall(r"(\d+) (?:more )?(above|below)", total[1] or "")}
         mark = min(len(order) - 1, 11 - len(order))
