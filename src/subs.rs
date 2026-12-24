@@ -482,24 +482,66 @@ mod tests {
 
     #[test]
     fn the_moment_before_a_key_counts_runs_from_the_frame_written_out() {
+        use std::time::{Duration, Instant};
         crate::plan_comments::alone("subs::tests::the_moment_before_a_key_counts_runs_from_the_frame_written_out", || {
-            let (mut app, _tx) = crate::plan_comments::app();
-            app.session.state.asks = Some(crate::plan_comments::runs("cargo test"));
-            (app.cols, app.reading) = (80, 74);
-            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 60)).unwrap();
-            // a frame that takes a while to reach the screen
-            let mut slow = |app: &mut App| {
-                app.layout_thread();
-                let began = std::time::Instant::now();
-                t.draw(|f| { view::draw(app, f); std::thread::sleep(std::time::Duration::from_millis(200)); }).unwrap();
-                app.on_screen(began);
-            };
-            slow(&mut app);
-            let up = app.question.up.get().unwrap();
-            assert!(up.elapsed() < std::time::Duration::from_millis(100), "{:?}", up.elapsed());
-            // drawn again where it stands: it has stood since it was first seen
-            slow(&mut app);
-            assert_eq!(app.question.up.get(), Some(up));
+            // each clock a frame starts: what puts it on the screen, and the clock
+            type Row = (&'static str, fn() -> App, fn(&App) -> Option<Instant>);
+            fn asked() -> App {
+                let (mut app, _tx) = crate::plan_comments::app();
+                app.session.state.asks = Some(crate::plan_comments::runs("cargo test"));
+                app
+            }
+            let mut rows: Vec<(&str, App, fn(&App) -> Option<Instant>)> = Vec::new();
+            let drawn: [Row; 7] = [
+                ("question", asked, |app| app.question.up.get()),
+                ("its Send", || { let mut app = asked(); app.question.pick = Some(0); app }, |app| app.question.send.get().map(|s| s.1)),
+                ("a sub's card", || {
+                    let (mut app, _tx) = crate::plan_comments::app();
+                    let (mut pane, tab) = running("docs", "asks", "");
+                    pane.parent = app.session.pane();
+                    app.sidebar.panes.push(pane);
+                    let question = sub::Question { asks: crate::plan_comments::runs("cargo test"), request: None, custom: false };
+                    app.session.tabs.push(sub::Tab { question: Some(question), ..tab.unwrap() });
+                    app
+                }, |app| app.card_rows.borrow().values().filter_map(|row| row.1).max()),
+                ("the dashboard", || {
+                    let (mut app, tx) = crate::dash_moves::dashboard();
+                    crate::dash_moves::asking(&mut app, &tx, &["side"]);
+                    app
+                }, |app| app.dash_shown.borrow().as_ref().map(|shown| shown.2)),
+                ("stop all", || {
+                    let (mut app, _tx) = crate::plan_comments::app();
+                    app.halting = Some(crate::stop_all::closing());
+                    app
+                }, |app| app.halting.as_ref()?.asked.get()),
+                // (a question just gone, as each is noted when it goes)
+                ("a question gone", || { let mut app = asked(); app.gone = Some(Instant::now()); app }, |app| app.gone),
+                ("one answered elsewhere", || { let mut app = asked(); app.closed = Some(Instant::now()); app }, |app| app.closed),
+            ];
+            rows.extend(drawn.into_iter().map(|(name, open, clock)| (name, open(), clock)));
+            for (name, kind, page) in crate::pages::asking() {
+                let mut app = crate::plan_comments::app().0;
+                app.page = Some((kind, page()));
+                rows.push((name, app, |app| app.page.as_ref()?.1.clock()));
+            }
+            let mut early = Vec::new();
+            for (name, mut app, clock) in rows {
+                (app.cols, app.reading) = (140, 74);
+                let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
+                // a frame that takes a while to reach the screen
+                let mut slow = |app: &mut App| {
+                    if !app.dash { app.layout_thread(); }
+                    t.draw(|f| { view::draw(app, f); std::thread::sleep(Duration::from_millis(200)); }).unwrap();
+                    app.on_screen();
+                };
+                slow(&mut app);
+                let since = clock(&app).unwrap_or_else(|| panic!("{name}: not drawn"));
+                if since.elapsed() >= Duration::from_millis(100) { early.push((name, since.elapsed())); }
+                // drawn again where it stands: it has stood since it was first seen
+                slow(&mut app);
+                assert_eq!(clock(&app), Some(since), "{name}");
+            }
+            assert!(early.is_empty(), "{early:?}");
         });
     }
 
