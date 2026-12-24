@@ -84,8 +84,43 @@ function Counts(props: { added: number; removed: number; told?: string }): JSX.E
   );
 }
 
+/** What is being written about: the file, or lines of it, under the last of which the field stands. */
+interface About { at: string; lines?: { all: ReadonlySet<string>; last: string } }
+
+/** A line's name in its file: a removed one has the number it had, any other the number it has. */
+const lineKey = (row: DiffRow): string => `${row.kind === "del" ? "d" : "n"}${diffRowNumber(row)}`;
+
+function Say({ at, onAdd, onClose }: { at: string; onAdd: (words: string) => void; onClose: () => void }): JSX.Element {
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => field.current?.focus(), []);
+  return (
+    <form class="ch-say" onSubmit={(e) => {
+      e.preventDefault();
+      const words = field.current?.value.trim();
+      if (words) onAdd(`${at} ${words}`);
+    }} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); } }}>
+      <label>
+        <span>{at}</span>
+        <input ref={field} autocomplete="off" />
+      </label>
+      <button type="submit" class="plain">Add to your message</button>
+      <Tip words="Close">
+        <button type="button" class="sign ch-sign" onClick={onClose}><Icon of="close" /></button>
+      </Tip>
+    </form>
+  );
+}
+
 /** One part's lines, in one column or as it was beside as it is, the words that changed marked in both. */
-function PartLines({ rows, lang, two }: { rows: FileEntry["rows"]; lang: string; two: boolean }): JSX.Element {
+function PartLines({ rows, lang, two, about, said, form }: {
+  rows: FileEntry["rows"];
+  lang: string;
+  two: boolean;
+  /** lines being written about, and ones something was said of */
+  about: About["lines"] | undefined;
+  said: ReadonlySet<string>;
+  form: JSX.Element | undefined;
+}): JSX.Element {
   const beside = useMemo(() => across(rows), [rows]);
   const marks = useMemo(() => {
     const of = new Map<DiffRow, readonly Range[]>();
@@ -101,12 +136,17 @@ function PartLines({ rows, lang, two }: { rows: FileEntry["rows"]; lang: string;
     if (row === undefined) return <div key={key} class="mc-row ch-nothing" />;
     if (row.kind === "skip") return <DiffGap key={key} text={row.text} />;
     const n = side === undefined ? diffRowNumber(row) : row[side];
-    return <DiffLine key={key} sign={diffRowSign(row)} text={row.text} lang={lang} marks={marks.get(row)} {...(n !== undefined && { n })} />;
+    const at = lineKey(row);
+    const mark = about?.all.has(at) ? "ch-about" : said.has(at) ? "ch-said" : undefined;
+    return <DiffLine key={key} at={at} mark={mark} sign={diffRowSign(row)} text={row.text} lang={lang} marks={marks.get(row)} {...(n !== undefined && { n })} />;
   };
-  if (!two) return <>{rows.map((row, i) => line(row, i))}</>;
+  /** the field, where one of these is the line it stands under */
+  const under = (...here: (DiffRow | undefined)[]): JSX.Element | false =>
+    about !== undefined && here.some((row) => row !== undefined && row.kind !== "skip" && lineKey(row) === about.last) && <div key="say" class="ch-under">{form}</div>;
+  if (!two) return <>{rows.flatMap((row, i) => [line(row, i), under(row)])}</>;
   return (
     <div class="ch-two">
-      {beside.flatMap(({ left, right }, i) => (left?.kind === "skip" ? [<div key={i} class="ch-across">{line(left, "skip")}</div>] : [line(left, `l${i}`, "old"), line(right, `r${i}`, "new")]))}
+      {beside.flatMap(({ left, right }, i) => (left?.kind === "skip" ? [<div key={i} class="ch-across">{line(left, "skip")}</div>] : [line(left, `l${i}`, "old"), line(right, `r${i}`, "new"), under(left, right)]))}
     </div>
   );
 }
@@ -144,15 +184,29 @@ const FileCard = memo(function FileCard(props: {
   const card = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   /** what is being said about: the file, or a line or lines of it */
-  const [about, setAbout] = useState<string>();
-  const [said, setSaid] = useState(false);
-  /** the number the pointer went down on */
-  const from = useRef<number | undefined>(undefined);
-  const lineAt = (at: EventTarget | null): number | undefined => {
-    const n = Number(at instanceof Element ? at.closest(".mc-row")?.querySelector(".mc-num")?.textContent || undefined : undefined);
-    return Number.isInteger(n) ? n : undefined;
+  const [about, setAbout] = useState<About>();
+  const [told, setTold] = useState(false);
+  // ponytail: kept while the card stands; words taken out of the message again leave their sign
+  const [said, setSaid] = useState<ReadonlySet<string>>(new Set());
+  /** the line the pointer went down on, by its number */
+  const from = useRef<HTMLElement | undefined>(undefined);
+  const rowAt = (at: EventTarget | null): HTMLElement | undefined => (at instanceof Element ? at.closest<HTMLElement>(".mc-row[data-at]") ?? undefined : undefined);
+  const say = (next: About): void => { setAbout(next); setTold(false); };
+  const pointed = (a: HTMLElement, b: HTMLElement): void => {
+    const all = [...card.current!.querySelectorAll<HTMLElement>(".mc-row[data-at]")];
+    const span = all.slice(...[all.indexOf(a), all.indexOf(b)].sort((i, j) => i - j).map((i, end) => i + end));
+    const numbers = [a, b].map((row) => Number(row.dataset["at"]!.slice(1))).sort((i, j) => i - j);
+    const at = numbers[0] === numbers[1] ? `${numbers[0]}` : `${numbers[0]}-${numbers[1]}`;
+    say({ at: `${entry.path}:${at}`, lines: { all: new Set(span.map((row) => row.dataset["at"]!)), last: span.at(-1)!.dataset["at"]! } });
   };
-  const say = (at: string): void => { setAbout(at); setSaid(false); };
+  const form = about !== undefined && props.onSay ? (
+    <Say key={about.at} at={about.at} onClose={() => setAbout(undefined)} onAdd={(words) => {
+      props.onSay?.(words);
+      setSaid((was) => new Set([...was, ...(about.lines?.all ?? [])]));
+      setAbout(undefined);
+      setTold(true);
+    }} />
+  ) : undefined;
   const lang = extOf(entry.path);
   const added = parts.reduce((n, p) => n + p.added, 0);
   const removed = parts.reduce((n, p) => n + p.removed, 0);
@@ -183,7 +237,7 @@ const FileCard = memo(function FileCard(props: {
         </Tip>
         {props.onSay && (
           <Tip words="Add to your message">
-            <button type="button" class="sign ch-sign" onClick={() => say(entry.path)}>
+            <button type="button" class="sign ch-sign ch-says-file" onClick={() => say({ at: entry.path })}>
               <Icon of="chat" />
             </button>
           </Tip>
@@ -194,17 +248,17 @@ const FileCard = memo(function FileCard(props: {
           </button>
         </Tip>
       </header>
+      {about !== undefined && about.lines === undefined && form}
       {looked === "since" && <p class="ch-card-why">Changed since you looked at it.</p>}
       {!folded && (
         <>
           {!lines && <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : parts.some((p) => p.cut) ? "Its lines aren’t shown here." : "No lines of it changed."}</p>}
           <div
-            onPointerDown={(e) => { from.current = props.onSay && e.target instanceof Element && e.target.closest(".mc-num") ? lineAt(e.target) : undefined; }}
+            onPointerDown={(e) => { from.current = props.onSay && e.target instanceof Element && e.target.closest(".mc-num") ? rowAt(e.target) : undefined; }}
             onPointerUp={(e) => {
-              const [a, b] = [from.current, lineAt(e.target)];
+              const [a, b] = [from.current, rowAt(e.target)];
               from.current = undefined;
-              if (a === undefined || b === undefined) return;
-              say(`${entry.path}:${a === b ? a : `${Math.min(a, b)}-${Math.max(a, b)}`}`);
+              if (a && b) pointed(a, b);
             }}
             class={props.onSay ? "ch-scroll ch-says" : "ch-scroll"}
             hidden={!lines}
@@ -225,7 +279,7 @@ const FileCard = memo(function FileCard(props: {
                         {part.why !== "" && ` \u2014 ${part.why}`}
                       </p>
                     )}
-                    <PartLines rows={part.rows} lang={lang} two={props.two} />
+                    <PartLines rows={part.rows} lang={lang} two={props.two} about={about?.lines} said={said} form={form} />
                     {part.cut && part.rows.length > 0 && <p class="ch-card-cut">Not all of its lines are shown.</p>}
                   </div>
                 );
@@ -234,26 +288,7 @@ const FileCard = memo(function FileCard(props: {
           </div>
         </>
       )}
-      {about !== undefined && props.onSay && (
-        <form class="ch-say" onSubmit={(e) => {
-          e.preventDefault();
-          const words = new FormData(e.currentTarget).get("words");
-          if (typeof words !== "string" || words.trim() === "") return;
-          props.onSay?.(`${about} ${words.trim()}`);
-          setAbout(undefined);
-          setSaid(true);
-        }} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setAbout(undefined); } }}>
-          <label>
-            <span>{about}</span>
-            <input key={about} name="words" autocomplete="off" ref={(el) => el?.focus({ preventScroll: true })} />
-          </label>
-          <button type="submit" class="plain">Add to your message</button>
-          <Tip words="Close">
-            <button type="button" class="sign ch-sign" onClick={() => setAbout(undefined)}><Icon of="close" /></button>
-          </Tip>
-        </form>
-      )}
-      <p class="hidden" role="status">{said ? "Added to your message." : ""}</p>
+      <p class="hidden" role="status">{told ? "Added to your message." : ""}</p>
     </div>
   );
 });
@@ -447,6 +482,14 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
       const scroller = activeScroller();
       if (!scroller || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.key === "Shift" || document.querySelector("dialog[open]")
         || (e.target instanceof Element && e.target.closest("textarea, select, input, [contenteditable]"))) return;
+      // c on a file's head: something about the file, for the message
+      const head = e.key === "c" && e.target instanceof Element ? e.target.closest(".ch-card-head") : null;
+      const note = head?.querySelector<HTMLButtonElement>(".ch-says-file");
+      if (note) {
+        e.preventDefault();
+        note.click();
+        return;
+      }
       const step = stepOf(key.current, e.key);
       key.current = e.key;
       if (!step) return;

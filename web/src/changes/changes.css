@@ -131,7 +131,13 @@
 /* A line is pointed at by its number. */
 .ch-says .mc-num:not(:empty) { position: relative; cursor: pointer; }
 .ch-says .mc-row:hover .mc-num:not(:empty)::before { content: "+"; position: absolute; left: 0; color: var(--tint-t); font-weight: 700; }
-.ch-say { position: sticky; bottom: 0; display: flex; align-items: end; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line2); background: var(--pop); }
+.ch-say { display: flex; align-items: end; gap: 8px; padding: 8px 12px; border-block: 1px solid var(--line2); background: var(--pop); font-family: var(--sans); line-height: 16px; white-space: normal; }
+/* Under its line: as wide as the card is, however far the lines are scrolled. */
+.ch-under { position: sticky; left: 0; width: 100cqw; }
+.ch-two > .ch-under { grid-column: 1 / -1; border-left: 0; }
+.ch-card .ch-about { background-image: linear-gradient(color-mix(in srgb, var(--tint-t) 18%, transparent), color-mix(in srgb, var(--tint-t) 18%, transparent)); box-shadow: inset 3px 0 0 var(--tint-t); }
+.ch-said .mc-num { position: relative; }
+.ch-said .mc-num::before { content: "✎"; position: absolute; left: 0; color: var(--tint-t); }
 .ch-say label { flex: 1; display: grid; gap: 4px; min-width: 0; font-size: 12px; color: var(--t2); }
 .ch-say label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-say input { min-width: 0; min-height: 28px; padding: 4px 8px; font: inherit; font-size: 13px; color: var(--t1); background: var(--pop); border: 1px solid var(--line2); border-radius: 6px; }
@@ -155,7 +161,7 @@
 .ch-wrap .ch-two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ch-two > :nth-child(even) { border-left: 1px solid var(--line); }
 .ch-two > .ch-across { grid-column: 1 / -1; border-left: 0; }
-.ch-part .ch-card-why { font-family: var(--sans); white-space: normal; border-bottom: 0; }
+.ch-part .ch-card-why, .ch-part .ch-card-cut { margin: 0; padding: 4px 12px; border: 0; font-family: var(--sans); font-size: 12.5px; line-height: 18px; white-space: normal; }
 /* One inner edge in every card, and the code begins at one place. */
 .ch-card .mc-num { min-width: 40px; margin-right: 12px; }
 
@@ -211,6 +217,8 @@
 }
 
 .ch-scroll {
+  /* (the field under a line is measured by it) */
+  container-type: inline-size;
   padding: 8px 0;
   overflow-x: auto;
   min-width: 0;
