@@ -1632,7 +1632,8 @@ def too_early(root):
         if answers(g)[-1] != "Chosen 2": g.agent("send-keys", "-t", "%0", "2")
         until(lambda: answers(g)[-2:] == ["Chosen 1", "Chosen 2"], lambda: f"both answers: {answers(g)}")
         until(lambda: not card(""), "no card")
-        box = next((r.split("❯", 1)[1].split("Send")[0].strip() for r in rows() if "❯" in r), "")
+        # (the words end where the row's room begins: the hint at its right is not theirs, however its key is written)
+        box = next((r.split("❯", 1)[1].strip().split("   ")[0] for r in rows() if "❯" in r), "")
         seen.append(f"'{words}' typed, card: {stood}: the box has '{box}'" + (", and it is said" if told else ""))
         if stood == "first, sending": assert box == words or told and words[0] == "2" and box == words[1:].strip(), seen[-1]
         g.t.keys("C-u")
