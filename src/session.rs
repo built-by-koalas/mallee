@@ -777,11 +777,11 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         let working = mux::tagged(&t.pane, "state") == "busy";
         if news { reply = mallee_driver::wire::at(std::path::Path::new(&dir)).last_said(std::path::Path::new(&dir)); }
         let pending = sub::wire_pending(&dir);
-        let (at, asking) = (std::path::Path::new(&dir), pending.as_ref().and_then(|q| q.command.as_deref()));
+        let (at, asking) = (std::path::Path::new(&dir), pending.as_ref().and_then(|q| q.call.as_deref()));
         let mut notes = crate::wired::notes(at);
         // that it asked is written down once: stopped there, its stream says no more than that it began
-        if let Some(command) = asking {
-            let note = (crate::wired::turn_of(at), command.to_string(), None);
+        if let Some(call) = asking {
+            let note = (crate::wired::turn_of(at), call.to_string(), None);
             if !notes.contains(&note) { crate::wired::note_command(at, &note); notes.push(note); }
         }
         let said = heard.turns(mux::tagged(&t.pane, "task"), if working { "" } else { &reply }, asking, &notes);

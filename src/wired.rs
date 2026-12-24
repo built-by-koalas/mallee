@@ -234,7 +234,11 @@ impl Heard {
                 }
             }
             Event::Step { id, title, detail, status } => {
-                if std::mem::take(&mut self.ended) && !self.steps.iter().any(|s| s.0 == id) { self.steps.clear(); }
+                // a call that begins after a turn's end is the next turn's, also under an id used before; a late word
+                // of one that ran is not
+                if self.ended && (matches!(status, Status::Pending | Status::Running) || !self.steps.iter().any(|s| s.0 == id)) {
+                    (self.ended, _) = (false, self.steps.clear());
+                }
                 // the command its input names, where it does (codex says it as it is)
                 let command = serde_json::from_str::<serde_json::Value>(&detail).ok().and_then(|v| v["command"].as_str().map(String::from))
                     .or_else(|| (title == "Ran").then_some(detail));
@@ -263,17 +267,17 @@ impl Heard {
 
 impl Heard {
     /// What a thread with no transcript shows: what it was told, the steps of its turn, and what it said at rest.
-    /// `asking` is the command it asks a yes for now (the card says that one), `notes` what was asked and answered.
+    /// `asking` is the call it asks a yes for now (the card says that one), `notes` what was asked and answered.
     pub(crate) fn turns(&self, task: String, reply: &str, asking: Option<&str>, notes: &[Note]) -> Vec<crate::types::Turn> {
         let turn = |kind: &str, text: String| crate::types::Turn { kind: kind.into(), text, ..Default::default() };
         let mut all: Vec<_> = Some(task).filter(|t| !t.is_empty()).map(|t| turn("asked", t)).into_iter().collect();
         // the turn whose steps these are
         let turns = self.turn - usize::from(self.ended);
-        for (_, title, status, command) in &self.steps {
-            let noted = || notes.iter().filter(|n| n.0 == turns && same(&n.1, command));
+        for (id, title, status, command) in &self.steps {
+            let noted = || notes.iter().filter(|n| n.0 == turns && n.1 == *id);
             let (said, status) = (noted().filter_map(|n| n.2).next_back(), *status);
             let done = status == Status::Done;
-            if command.is_empty() && title.is_empty() || !done && asking.is_some_and(|a| same(a, command)) { continue; }
+            if command.is_empty() && title.is_empty() || !done && asking == Some(id.as_str()) { continue; }
             // never done, and refused, or its turn over before anything let it begin: it is not said to have run
             let (words, how) = if command.is_empty() {
                 ("", match status { Status::Done => "ok", Status::Failed => "error", _ if self.ended => "interrupted", _ => "running" })
@@ -304,15 +308,9 @@ impl Heard {
     }
 }
 
-/// Of a command that asked for a yes: its turn, the command, and what was said (None: asked, nothing said).
+/// Of a tool call that asked for a yes: its turn, its id, and what was said (None: asked, nothing said).
 /// Its stream says neither that the person said no, nor afterwards that it ever asked.
 pub(crate) type Note = (usize, String, Option<bool>);
-
-/// Whether a noted command is a step's: a stream cuts a long one off.
-fn same(noted: &str, step: &str) -> bool {
-    const CUT: usize = 3900;
-    noted == step || step.chars().count() >= CUT && noted.chars().take(CUT).eq(step.chars().take(CUT))
-}
 
 pub(crate) fn note_command(dir: &std::path::Path, note: &Note) {
     use std::io::Write;
@@ -511,11 +509,11 @@ mod tests {
             h.turns("count".into(), "", asking, notes).iter().skip(1).map(|t| format!("{} / {}", t.text, t.status)).collect::<Vec<_>>()
         };
         let echo = || step("Run echo stand-1", r#"{"command":"echo stand-1"}"#, Status::Pending);
-        let said = |yes| [(0, "echo stand-1".to_string(), Some(yes))];
+        let said = |yes| [(0, "c".to_string(), Some(yes))];
         let mut h = Heard::default();
         h.take(echo());
         // the card says it while it asks
-        assert!(told(&h, Some("echo stand-1"), &[]).is_empty());
+        assert!(told(&h, Some("c"), &[]).is_empty());
         assert_eq!(told(&h, None, &said(true)), ["Running echo stand-1 / running"]);
         // an update that says no more of it keeps what was said
         h.take(step("", "", Status::Done));
@@ -528,19 +526,19 @@ mod tests {
         let mut h = Heard::default();
         h.take(step("Ran", "make shop", Status::Running));
         h.take(Event::Ended { failed: None });
-        assert_eq!(told(&h, None, &[(0, "make shop".into(), None)]), ["Not run: make shop / interrupted"]);
+        assert_eq!(told(&h, None, &[(0, "c".into(), None)]), ["Not run: make shop / interrupted"]);
         // the next turn's steps stand alone
         h.take(Event::Step { id: "d".into(), title: "Read x".into(), detail: String::new(), status: Status::Done });
         assert_eq!(told(&h, None, &[]), ["Read x / ok"]);
-        // a no is of its turn: the same command run later, unasked, ran
-        h.take(Event::Ended { failed: None });
-        h.take(echo());
-        assert_eq!(told(&h, None, &[(0, "echo stand-1".into(), Some(false))]), ["Running echo stand-1 / running"]);
-        // one its stream cuts off is still the one asked
-        let long = "x".repeat(5000);
+        // a no is of its call: the same command run after it, in the same turn or a later one, ran
+        let again = |id: &str, status| Event::Step { id: id.into(), title: "Run".into(), detail: r#"{"command":"echo stand-1"}"#.into(), status };
         let mut h = Heard::default();
-        h.take(step("Ran", &long[..4000], Status::Failed));
-        assert!(told(&h, None, &[(0, long.clone(), Some(false))])[0].starts_with("You refused x"));
+        h.take(again("c", Status::Pending));
+        h.take(again("e", Status::Done));
+        assert_eq!(told(&h, None, &said(false)), ["You refused echo stand-1 / rejected", "Ran echo stand-1 / ok"]);
+        h.take(Event::Ended { failed: None });
+        h.take(again("c", Status::Running));
+        assert_eq!(told(&h, None, &said(false)), ["Running echo stand-1 / running"]);
     }
 
     #[test]

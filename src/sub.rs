@@ -2174,14 +2174,14 @@ fn answer_stream(dir: &std::path::Path, request: &str, a: &Asks, reply: asks::Re
         asks::Reply::Note(..) => return Err("This question does not take notes".into()),
     };
     use mallee_driver::wire::Unanswered;
-    // the command it asks a yes for, and whether this is one
+    // the call it asks a yes for, and whether this is one
     let asked = wire_pending(&dir.to_string_lossy()).filter(|q| q.id == request)
-        .and_then(|q| Some((crate::wired::turn_of(dir), [q.once, q.always].into_iter().flatten().any(|i| q.asks.options.get(i) == Some(&words)), q.command?)));
+        .and_then(|q| Some((crate::wired::turn_of(dir), [q.once, q.always].into_iter().flatten().any(|i| q.asks.options.get(i) == Some(&words)), q.call?)));
     let told = mallee_driver::wire::at(dir).answer(dir, request, a, &words).map_err(|e| match e {
         Unanswered::Gone | Unanswered::Changed => CHANGED.to_string(),
         refused => refused.to_string(),
     })?;
-    if let Some((turn, yes, command)) = asked { crate::wired::note_command(dir, &(turn, command, Some(yes))); }
+    if let Some((turn, yes, call)) = asked { crate::wired::note_command(dir, &(turn, call, Some(yes))); }
     Ok(told)
 }
 
