@@ -88,30 +88,13 @@ fn baton(from: Option<&str>, to: &str, p: Option<f32>) -> Vec<Span<'static>> {
 pub(super) const SPINNING: &str = "\u{E000}";
 /// A span saying how long something runs, from the unix second after it: drawn in as the seconds go.
 pub(super) const SINCE: char = '\u{E001}';
-/// One row of the waiting `mini` koala (its row digit follows): drawn in live so the thread isn't laid out at 10 fps.
-const MINI: char = '\u{E002}';
 
 /// A line of the thread as it is drawn now: its spinners turned, its running times counted.
 fn live<'a>(line: &'a Line<'static>) -> std::borrow::Cow<'a, Line<'static>> {
     use std::borrow::Cow;
-    if !line.spans.iter().any(|s| s.content.contains(SPINNING) || s.content.starts_with(SINCE) || s.content.starts_with(MINI)) { return Cow::Borrowed(line); }
+    if !line.spans.iter().any(|s| s.content.contains(SPINNING) || s.content.starts_with(SINCE)) { return Cow::Borrowed(line); }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let mut l = line.clone();
-    if let Some(pos) = l.spans.iter().position(|s| s.content.starts_with(MINI)) {
-        if let Some(row) = l.spans[pos].content.strip_prefix(MINI).and_then(|r| r.parse::<usize>().ok())
-            && let Some(size) = LOGO.by_name("mini")
-        {
-            let elapsed = if reduced_motion() {
-                Duration::ZERO
-            } else {
-                let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-                Duration::from_millis(ms)
-            };
-            let spans = LOGO.row_spans(size, Motion::Think, elapsed, row, reduced_motion());
-            l.spans.splice(pos..=pos, spans);
-            return Cow::Owned(l);
-        }
-    }
     for s in &mut l.spans {
         if let Some(at) = s.content.strip_prefix(SINCE) {
             s.content = format!("  {}", took((now - at.parse::<i64>().unwrap_or(now)).max(0))).into();
@@ -2413,15 +2396,8 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let streaming = app.session.working() && !writing.is_empty();
     if app.session.state.asks.is_none() && !streaming && ((app.session.working() && (head.is_none() || app.session.pending.is_some())) || (app.session.hand_started.is_some() && head.is_none())) {
         out.push(Line::default());
-        // not a mark alone: koala shows its mini thinking mark, other agents keep the spinner
         out.push(header(app, if app.session.starting.is_some() { &app.session.agent } else { app.session.runs() }, true, ""));
-        if app.is_koala() && let Some(size) = LOGO.by_name("mini") {
-            for r in 0..size.height {
-                out.push(Line::from(Span::raw(format!("{MINI}{r}"))));
-            }
-        } else {
-            out.push(Line::styled(SPINNING, Style::new().fg(BLUE)));
-        }
+        out.push(Line::styled(SPINNING, Style::new().fg(BLUE)));
     }
     if canvas { for s in subs.iter().filter(|s| s.at == last_at && open(s)) { out.extend([Line::default(), below(s)]); } }
     if canvas && app.session.state.asks.is_some() {
@@ -6612,31 +6588,14 @@ impl Logo {
     fn draw(&self, size: &LogoSize, frame: &mut Frame, x: u16, y: u16, motion: Motion, elapsed: Duration) {
         self.draw_frame(size, frame, x, y, self.frame_index(size, motion, elapsed));
     }
-
-    fn row_spans(&self, size: &LogoSize, motion: Motion, elapsed: Duration, row: usize, still: bool) -> Vec<Span<'static>> {
-        let at = if still { 0 } else { self.frame_index(size, motion, elapsed) };
-        let w = usize::from(size.width);
-        let Some(line) = size.frames[at].chunks_exact(w).nth(row) else { return Vec::new(); };
-        line.iter()
-            .map(|&id| {
-                if id == 0 {
-                    Span::raw(" ")
-                } else {
-                    let cell = self.palette[id as usize];
-                    Span::styled(cell.ch.to_string(), cell.style())
-                }
-            })
-            .collect()
-    }
 }
 
 #[test]
-fn koala_logo_frames_lists_ground_colour_reduced_motion_and_layout_fit() {
+fn koala_logo_frames_lists_ground_colour_and_layout_fit() {
     use ratatui::{Terminal, backend::TestBackend};
     // Read sizes from the file; where middle doesn't fit, small comes, never a cut koala.
     let small = LOGO.by_name("small").unwrap();
     let middle = LOGO.by_name("middle").unwrap();
-    let mini = LOGO.by_name("mini").unwrap();
     assert!(LOGO.fitting(small.width - 1, middle.height).is_none());
     assert!(LOGO.fitting(middle.width, small.height - 1).is_none());
     assert_eq!(LOGO.fitting(small.width, small.height).unwrap().name, "small");
@@ -6685,12 +6644,6 @@ fn koala_logo_frames_lists_ground_colour_reduced_motion_and_layout_fit() {
         }
     }
     assert!(checked_ground, "expected at least one cell with both ink and ground");
-
-    // Reduced motion draws frame 0 for mini rows.
-    let still_row = LOGO.row_spans(mini, Motion::Think, Duration::from_millis(700), 1, true);
-    let zero_row = LOGO.row_spans(mini, Motion::Think, Duration::ZERO, 1, false);
-    assert_eq!(still_row.len(), usize::from(mini.width));
-    assert_eq!(still_row, zero_row);
 }
 
 /// The artwork and spacing give way before a launch action does.
