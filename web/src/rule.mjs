@@ -19,7 +19,7 @@ const drawn = () => {
   for (const e of document.body.querySelectorAll("*")) {
     if (e.closest("svg, .hidden, .glyph, .mc-state") || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const c = getComputedStyle(e), box = e.getBoundingClientRect();
-    const words = [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim() !== "") || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName);
+    const words = [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim() !== "") || (/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) && !/^(checkbox|radio)$/.test(e.type));
     if (words && box.width > 1) {
       found.size[c.fontSize] ??= name(e);
       found.weight[c.fontWeight] ??= name(e);
@@ -61,6 +61,39 @@ try {
     }
     await page.close();
   }));
+  // what opens over a page is made of the same few things
+  await Promise.all([
+    ["Find", "/?sample=shop", (page) => page.locator(".side button", { hasText: "Find" }).click(), ".fd-row"],
+    ["Keys", "/?sample=shop", (page) => page.keyboard.press("F1"), ".ks"],
+    ["a thread's menu", "/?sample=shop", async (page) => { await page.locator(".side .line", { hasText: "Round" }).first().hover(); await page.locator('[data-menu="till"]').click(); }, ".mn-row"],
+    ["Switch", "/t/shed?sample=shop", (page) => page.locator(".box [data-switch]").click(), ".sw-pick"],
+    ["modes", "/t/till?sample=modes", (page) => page.locator(".box .mode").click(), ".modes-row"],
+  ].map(async ([name, path, open, shown]) => {
+    const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
+    page.setDefaultTimeout(8000);
+    await page.goto(`${AT}${path}`);
+    await page.locator(".side .line").first().waitFor();
+    await page.waitForTimeout(500);
+    await open(page);
+    await page.locator(shown).first().waitFor();
+    const { found } = await page.evaluate(drawn);
+    for (const [what, values] of Object.entries(found)) for (const [value, who] of Object.entries(values)) all[what][value] ??= `${who}  ${name}`;
+    await page.close();
+  }));
+  // a question is one card, on the start page and in the Inbox
+  const cards = await Promise.all(["/?sample=shop", "/inbox?sample=shop"].map(async (path) => {
+    const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
+    await page.goto(`${AT}${path}`);
+    await page.locator(".in-item section.q h2").waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const card = await page.evaluate(() => {
+      const item = document.querySelector("section.q").closest(".in-item"), row = item.querySelector(".in-link").getBoundingClientRect();
+      return ["h2", ".q-option", ".q-label", ".q-send button"].map((q) => { const e = item.querySelector(`.q ${q}`), r = e.getBoundingClientRect(); return `${q} ${getComputedStyle(e).fontSize} at ${r.left - row.left}, ${r.top - row.bottom}`; }).join("; ");
+    });
+    await page.close();
+    return card;
+  }));
+  if (cards[0] !== cards[1]) wrong.push(`the question's card differs: start page ${cards[0]}; Inbox ${cards[1]}`);
 } finally { await browser.close(); }
 for (const [what, values] of Object.entries(all)) {
   const n = Object.keys(values).length;

@@ -91,7 +91,8 @@ const rules = {
             return (what ?? e).getBoundingClientRect();
           });
           return {
-            left: [".at-home h2", ".at-home .box", ".at-home .in-link > :first-child"].flatMap((s) => at(s).map((r) => [s, r.left])),
+            // (the heading of an open question stands on its row's title, not on the edge)
+            left: [".at-home > h2", ".at-home .in-section > h2", ".at-home .box", ".at-home .in-link > :first-child"].flatMap((s) => at(s).map((r) => [s, r.left])),
             right: [".at-home .box", ".at-home .in-link", ".at-home .in-link > :last-child"].flatMap((s) => at(s).map((r) => [s, r.right])),
           };
         });
@@ -2320,3 +2321,5 @@ await Promise.all(Array.from({ length: 5 }, async () => {
   }
 }));
 await browser.close();
+// (a rule that failed can have left a browser of its own open, which would hold this for ever)
+process.exit(process.exitCode ?? 0);

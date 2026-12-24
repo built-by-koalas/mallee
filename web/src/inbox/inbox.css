@@ -16,14 +16,16 @@ a.in-link:hover::before { content: ""; position: absolute; inset: 0 -12px; z-ind
 a.in-link .in-headline { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .in-time { flex: none; color: var(--t3); font-size: var(--small); line-height: var(--small-l); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-/* A question that is answered here stands on its row's title: the logo 14, the sign 13, two gaps of 8. */
-.in-op .in-link:focus:not(:focus-visible) { outline: 0; }
+/* A question that is answered here, or on the start page, is one card: on its row's title (the logo 14, the sign 13, two
+   gaps of 8), 8 under the row, 16 over the next. (So many classes, to hold over the talk's own.) */
+:root .in-section .in-list .in-item .q { margin: 0; padding: 8px 0 16px 43px; border: 0; }
+:root .in-section .in-item .in-open .q { padding: 0; }
 .in-open { padding: 8px 0 16px 43px; }
-:root .in-open .q { margin: 0; padding: 0; border: 0; }
 .in-item .q h2 { color: var(--t1); }
 /* (the numbers on that edge: the press area reaches out by its padding 12 and its border 1) */
-:root .in-open .q-option { margin-inline: -13px; }
+:root .in-section .in-item .q-option { margin-inline: -13px; }
 :root .in-open .q-over { margin-top: 0; }
+.in-op .in-link:focus:not(:focus-visible) { outline: 0; }
 .in-there { flex: none; margin-left: auto; font-size: var(--ui); font-weight: 400; }
 .in-open > .in-there { display: inline-block; margin-top: 8px; }
 .in-done { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 0; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }

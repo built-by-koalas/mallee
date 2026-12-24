@@ -338,17 +338,13 @@ th { font-weight: 600; }
   .ch-fold { display: inline-flex; margin-left: auto; }
   .beside-files .ch-split { grid-template-columns: minmax(0, 1fr); }
   .beside-files .ch-split:not([data-files]) > .ch-files { display: none; }
-  .beside-files .ch-split > .ch-files { grid-column: 1; z-index: 3; align-self: start; max-height: 60vh; margin: 8px 20px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
+  .beside-files .ch-split > .ch-files { grid-column: 1; z-index: 3; align-self: start; max-height: 60vh; margin: 8px 20px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); }
 }
 /* (in a narrow talk column it stays one line) */
 .top .waits { flex: none; white-space: nowrap; }
 .gl-scroll .in-item .q-by { display: none; }
 /* (a sign and a count, apart from what stands before it) */
 .top .waits { margin-left: 8px; color: var(--wait); }
-/* (on the title's edge: the icon 14, the sign 13, two gaps of 8) */
-.gl-scroll .in-item section.q { border-top: 0; margin-top: 0; padding: 4px 0 16px 43px; }
-/* (the numbers on the title's edge: the press area reaches out by the padding 12 and the border 1) */
-.gl-scroll .in-item .q-option { margin-inline: -13px; }
 
 .added { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
 .added li { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0 0 0 10px; border: 1px solid var(--line); border-radius: var(--r2); }

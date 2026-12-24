@@ -15,6 +15,7 @@
 
 :root {
   color-scheme: dark light;
+  accent-color: var(--tint-t);
   --bg: light-dark(#ffffff, #111315);
   --side: light-dark(#f6f6f7, #15181a);
   /* raised: a card in the page, and what floats over it */
@@ -53,6 +54,8 @@
   --title: 22px;
   --r1: 6px;
   --r2: 10px;
+  /* the one shadow, under what floats over the page */
+  --float: 0 8px 24px rgb(0 0 0 / 24%);
   /* the talk's width: about 90 letters */
   --talk: 744px;
 }
