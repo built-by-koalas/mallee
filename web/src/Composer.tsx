@@ -15,6 +15,8 @@ import { useStands } from "./switch/stands.ts";
 import { Two } from "./switch/Two.tsx";
 import { whyWaits, type Open } from "./world.ts";
 
+const ANSWER_FIRST = "Answer the question first, then add the picture.";
+
 /** Where words are written: as high as they are. Enter is what `enter` makes of it, and Shift+Enter a new line. */
 export function Field(props: { text: string; label: string; hint: string; rows?: number; still?: boolean; focus?: boolean; onType: (text: string) => void; onEnter: (alt: boolean) => void }) {
   const field = useRef<HTMLTextAreaElement>(null);
@@ -139,12 +141,13 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   const adds = state?.adds;
   const take = (files: File[]): void => {
     if (files.length === 0 || !up) return;
-    if (state?.asks) return desk.refuse(thread, "Answer the question first, then add the picture.");
+    if (state?.asks) return desk.refuse(thread, ANSWER_FIRST);
     if (!mayWrite(open)) return;
     if (adds === true) void desk.add(thread, files);
     else desk.refuse(thread, adds ?? "Files can't be added to this thread.");
   };
   useDrop(take);
+  useEffect(() => { if (!state?.asks) desk.unsay(thread, ANSWER_FIRST); }, [thread, state?.asks]);
   const stands = useStands(open, ask, desk);
   const { two } = stands;
   const above = switcher?.above ?? stands.above;
