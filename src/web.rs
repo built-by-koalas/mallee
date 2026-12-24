@@ -716,6 +716,10 @@ impl Server {
                 }
             }
             ("POST", "/api/file") => self.file(&stream, &mut r),
+            ("GET", path) if path.starts_with("/api/file/") => match self.words.added.shown(&path["/api/file/".len()..]).filter(|_| self.takes_now().is_some_and(|takes| !takes.is_empty())) {
+                Some((kind, bytes)) => http::send(&stream, 200, kind, &format!("{HEADERS}Cache-Control: no-store\r\n"), &bytes),
+                None => say(404, refused("There is no such picture.", "gone")),
+            },
             _ => say(404, json!({"error": "There is no such thing."})),
         }
     }
@@ -1984,6 +1988,16 @@ mod tests {
         for path in [format!("/api/file/{id}"), "/api/file".into(), format!("/web-files/{id}.csv"), format!("/{id}.csv")] {
             assert!(!sends(&server, format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:7447\r\nX-Mallee-Key: the key\r\n\r\n")).2.contains("kettle"), "{path}");
         }
+        // of what lies there a picture alone is given back, by its first bytes, with the key, where files are on
+        std::fs::write(dir.path().join("web-files/0123456789ab.gif"), "GIF89a, a kettle").unwrap();
+        std::fs::write(dir.path().join("web-files/ab0123456789.png"), "kettle, no picture").unwrap();
+        let get = |server: &Server, id: &str, key: &str| sends(server, format!("GET /api/file/{id} HTTP/1.1\r\nHost: 127.0.0.1:7447\r\n{key}\r\n"));
+        const KEY: &str = "X-Mallee-Key: the key\r\n";
+        let (status, _, bytes) = get(&server, "0123456789ab", KEY);
+        assert_eq!((status, bytes.as_str()), (200, "GIF89a, a kettle"));
+        assert_eq!(get(&server, "0123456789ab", "").0, 401);
+        assert_eq!(get(&off, "0123456789ab", KEY).0, 404);
+        for id in ["ab0123456789", "0123456789ac", "../web-files/0123456789ab", "0123456789ab.gif"] { assert_eq!(get(&server, id, KEY).0, 404, "{id}"); }
         // a command of an agent's own goes without
         for (text, code) in [("/compact", "command"), (" /model opus", "command"), ("/copy-check", "stream")] {
             let told = server.act(&Ask { stream: "one".into(), method: "say".into(), params: json!({"thread": "claude:c1", "target": {"machine": ""}, "text": text, "files": [id]}), key: None }, "press-one");

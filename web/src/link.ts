@@ -16,6 +16,8 @@ export interface Link {
   ask<M extends Method>(method: M, params: Calls[M]["params"], key?: string): Promise<Told<M>>;
   /** Puts a picture or a file into a thread's box: see `Added` in wire.ts. Nothing is sent. */
   add(thread: ThreadId | "new", file: File): Promise<Uploaded>;
+  /** A picture added before, by its id, or none. */
+  picture?(id: string): Promise<Blob | undefined>;
   /** The person wants this window now. `key`: another tab was given one. */
   retry(key?: string): void;
 }
@@ -145,6 +147,10 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     void run();
 
     return {
+      async picture(id) {
+        const got = await fetch(`/api/file/${id}`, { headers: { "x-mallee-key": key }, cache: "no-store" }).catch(() => undefined);
+        return got?.ok ? got.blob() : undefined;
+      },
       async add(thread, file) {
         if (stream === undefined) return { error: "Not connected. The file wasn’t added.", code: "stream" };
         const headers = { "content-type": "application/octet-stream", "x-mallee-key": key, "x-mallee-stream": stream, "x-mallee-thread": encodeURIComponent(thread), "x-mallee-name": encodeURIComponent(file.name) };
