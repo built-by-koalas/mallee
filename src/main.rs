@@ -54,11 +54,11 @@ use types::{ConversationHead, Turn};
 use readers::Conversation;
 use slash::Item;
 
-const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's conversations) · tab: the agents and their models\n\
-⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, conversations and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
+const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's threads) · tab: the agents and their models\n\
+⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, threads and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
 enter sends, and steers it while it works · alt enter waits for its turn to end · alt ↑ takes the queue back · ⇧↩ or ⌃J a new line\n\
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
-⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
+⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L threads · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
 esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
 ⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P agent and model · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
@@ -8081,11 +8081,11 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee review <verb> [args…]  ·  code review (mallee review help)\n\n\
                      mallee keeps its own worktrees, projects, and other machines' mallee, reached over ssh.\n\
                      mallee dash is the platform: every agent in every worktree on every machine,\n\
-                     the agent here the main one; ⌃L goes between it and the conversation.\n\n\
+                     the agent here the main one; ⌃L goes between it and the thread.\n\n\
                      Mallee opens on the agent that runs the others, with this repository's work under it;\n\
                      --here, an agent's name, --thread or --new open on this folder instead: mallee joins the agent\n\
                      left running in this worktree, else opens on its home:\n\
-                     say something to start the agent, ↑ for the repository's conversations, tab\n\
+                     say something to start the agent, ↑ for the repository's threads, tab\n\
                      for another agent. `mallee <agent>` joins that agent's window when there is one.\n\n\
                      mallee sub: an agent's subagents, of any harness (mallee sub for its commands).\n\
                      mallee go: this terminal on a worktree's session on another machine.\n\

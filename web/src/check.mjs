@@ -340,8 +340,7 @@ const rules = {
     await p.close();
     const gone = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     await gone.goto(`${AT}/t/nope?sample=gone`);
-    await gone.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
-    await gone.getByText("Its thread can’t be found on this computer any more.").waitFor();
+    await gone.getByRole("heading", { name: "This thread can’t be found on this computer any more" }).waitFor();
     await gone.getByRole("button", { name: "Try again" }).waitFor();
     await gone.close();
   },
@@ -1018,7 +1017,7 @@ const rules = {
     assert.equal(await ground(), dark, "the computer's own again, so it goes along with it");
   },
   async "where a thread is gone, or this page's key, the words written there come back"() {
-    for (const [kind, title, way] of [["goes", "This thread isn’t there any more", "New thread"], ["ends", "Go on in the new page", "Copy"]]) {
+    for (const [kind, title, way] of [["goes", "This thread can’t be found on this computer any more", "New thread"], ["ends", "Go on in the new page", "Copy"]]) {
       const p = await open(`/t/window?sample=${kind}`);
       await box(p).fill("And put it at the top right.");
       await p.getByRole("heading", { name: title }).waitFor();
@@ -1047,7 +1046,7 @@ const rules = {
     await p.waitForTimeout(200);
     assert.equal(await p.getByText(/^Connection lost at/).count(), 0);
     const q = await open("/t/window?sample=goes");
-    await q.getByRole("heading", { name: "This thread isn’t there any more" }).waitFor();
+    await q.getByRole("heading", { name: "This thread can’t be found on this computer any more" }).waitFor();
     assert.equal(await q.locator(".lost").count(), 0);
   },
   async "every project shows its threads, and the earlier ones come some at a time"() {
