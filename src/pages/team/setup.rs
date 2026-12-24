@@ -1,6 +1,7 @@
 //! Start a team, join one, and let somebody in: a few lines asked one after another, then the `mallee relay`
 //! commands behind them. The recovery kit is shown here once and typed back, as on the command line.
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -207,8 +208,7 @@ fn at(team: &str, args: &[&str], input: &str, relay: Run) -> Result<String, Stri
 }
 
 /// `roster init`, whose kit is shown here and typed back.
-fn enroll(print: &str, at: Vec<String>, ask: impl FnOnce(Secret) -> Option<Secret>) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+fn enroll(exe: &Path, print: &str, at: Vec<String>, ask: impl FnOnce(Secret) -> Option<Secret>) -> Result<(), String> {
     let mut child = Command::new(exe)
         .args(["relay", "roster", "init", print, "--kit-pipe"])
         .args(at)
@@ -267,7 +267,8 @@ fn run(kind: Kind, values: &[Secret], ask: impl FnOnce(Secret) -> Option<Secret>
             at(team, &["login", name, "--password-stdin"], password, relay)?;
             let roster = at(team, &["roster", "list"], "", relay)?;
             if roster.contains("\"revision\":0") {
-                enroll(at(team, &["roster", "fingerprint"], "", relay)?.trim(), remote(team, relay), ask)?;
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                enroll(&exe, at(team, &["roster", "fingerprint"], "", relay)?.trim(), remote(team, relay), ask)?;
             }
             if kind == Kind::Join {
                 return Ok(format!("Tell whoever started the team your name: {name}\nWhen they have invited you, press c."));
@@ -317,6 +318,17 @@ mod tests {
         // a team's name that is already another machine's is said, and nothing is signed in to
         let other = |args: &[&str], _: &str| Ok(if args == ["remote", "list"] { "shop\told-box\to\n".to_owned() } else { String::new() });
         assert!(run(Kind::Join, &values, |_| None, &other).unwrap_err().contains("old-box"));
+    }
+
+    /// As `roster init` does: the kit, then a word more once it has the kit back.
+    #[test]
+    fn a_saved_kit_is_said_to_be_saved_though_more_is_printed_after_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let stand_in = dir.path().join("mallee");
+        std::fs::write(&stand_in, "#!/bin/sh\necho mallee1.kit\nread typed\n[ \"$typed\" = mallee1.kit ] || exit 3\necho 'compare this fingerprint'\n").unwrap();
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(enroll(&stand_in, "print", Vec::new(), Some), Ok(()));
     }
 
     #[test]
