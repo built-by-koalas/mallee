@@ -323,3 +323,5 @@ th { font-weight: 600; }
 .added .count { flex: none; color: var(--t3); font-size: 12px; }
 .attach { cursor: pointer; color: var(--t3); font-size: 18px; }
 .attach:focus-within { outline: 2px solid var(--tint); }
+/* (a narrow head: the thread's title keeps its room) */
+@media (max-width: 720px) { .top .work-word { text-transform: capitalize; display: inline-block; } .top .waits { margin-left: 6px; } }

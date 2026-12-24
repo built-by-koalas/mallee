@@ -192,9 +192,9 @@ function Page({ world, now, does, thread, up, works }: { world: World; now: numb
         {state?.review && (total && total.added + total.removed > 0
           ? <Go class="nums" to={{ at: "changes", thread }} label={`Changes, ${total.added} lines added, ${total.removed} removed`}><span class="wide">Changes </span><ins>+{total.added}</ins> <del>−{total.removed}</del></Go>
           : <Go class="nums" to={{ at: "changes", thread }}>Changes</Go>)}
-        {others[0] && <Go class="link waits" to={{ at: "thread", thread: others[0].thread }}><span class="glyph asks" aria-hidden="true">◆</span> {others.length} waiting</Go>}
+        {others[0] && <Go class="link waits" to={{ at: "thread", thread: others[0].thread }} label={`${others.length} waiting`}><span class="glyph asks" aria-hidden="true">◆</span> {others.length}<span class="wide"> waiting</span></Go>}
         <Mode thread={thread} />
-        {works && <button type="button" class="plain works" aria-expanded={works.open} onClick={works.turn}>{works.open ? "Close the work" : "Show the work"}</button>}
+        {works && <button type="button" class="plain works" aria-expanded={works.open} aria-label={works.open ? "Close the work" : "Show the work"} onClick={works.turn}><span class="wide">{works.open ? "Close the " : "Show the "}</span><span class="work-word">work</span></button>}
         {row && <Dots row={row} />}
       </Top>
       {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
