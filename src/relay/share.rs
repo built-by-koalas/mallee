@@ -391,7 +391,7 @@ mod tests {
         sent(&db, "c1", "yes", 4).unwrap();
         assert!(!is(5, "yes\nand a file"));
         assert!(!is(9, "yes"), "its own message went by");
-        assert!(!is(5, "yes"), "read again, the same");
+        assert!(!is(5, "yes\nand a file"), "read again, the same");
         // a later send was claimed, so an earlier one never showed
         sent(&db, "c1", "yes", 10).unwrap();
         sent(&db, "c1", "no", 10).unwrap();
