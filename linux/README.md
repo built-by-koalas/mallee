@@ -4,14 +4,14 @@ For regular use, [install a release](../README.md#release-downloads). The [relea
 
 ## Build and package locally
 
-Use a Debian or Ubuntu machine of the target architecture with stable Rust 1.95 or newer, the target below and `musl-tools binutils dpkg-dev rpm rpm2cpio cpio`. From the repository root, with the required tools already present, run
+Use a Debian or Ubuntu machine of the target architecture with stable Rust 1.95 or newer, the target below and `musl-tools binutils dpkg-dev rpm rpm2cpio cpio`. Set `VERSION` to the numeric Cargo version without `v`. From the repository root, run
 
 ```sh
 target="$(uname -m)-unknown-linux-musl"
 export RUSTFLAGS="--remap-path-prefix=$PWD=/mallee --remap-path-prefix=$HOME=/builder"
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 CC=musl-gcc cargo build --locked --release --bin mallee --target "$target"
-./linux/package.sh 0.1.0 "target/$target/release/mallee" "target/packages/$target"
+./linux/package.sh "${VERSION:?set VERSION}" "target/$target/release/mallee" "target/packages/$target"
 python3 tests/release_assets.py "target/packages/$target" --platform "linux-$(uname -m)"
 ```
 

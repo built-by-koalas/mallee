@@ -1,6 +1,6 @@
-name: Package a release
+name: Package Linux binaries
 
-# Started by hand only, to build a release's packages. The tests run on our own machines.
+# Started by hand only, to build Linux packages. The tests run on our own machines.
 on:
   workflow_dispatch:
     inputs:
@@ -36,8 +36,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-15, platform: macos-aarch64 }
-          - { runner: macos-15-intel, platform: macos-x86_64 }
           - { runner: ubuntu-24.04, platform: linux-x86_64 }
           - { runner: ubuntu-24.04-arm, platform: linux-aarch64 }
     runs-on: ${{ matrix.runner }}
@@ -55,21 +53,12 @@ jobs:
           export RUSTFLAGS="--remap-path-prefix=$PWD=/mallee --remap-path-prefix=$HOME=/builder"
           name="mallee-$PLATFORM"
           mkdir dist
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends musl-tools binutils dpkg-dev rpm rpm2cpio cpio
-            target="$(uname -m)-unknown-linux-musl"
-            rustup target add "$target"
-            CC=musl-gcc cargo build --locked --release --bin mallee --target "$target"
-            ./linux/package.sh "$VERSION" "target/$target/release/mallee" dist
-          else
-            arch=$(uname -m | sed 's/^arm64$/aarch64/')
-            test "$PLATFORM" = "macos-$arch"
-            cargo build --locked --release --bin mallee
-            cp target/release/mallee "dist/$name"
-            if [[ "$arch" == aarch64 ]]; then codesign --verify --strict "dist/$name"; fi
-            (cd dist && shasum -a 256 "$name" > "$name.sha256")
-          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools binutils dpkg-dev rpm rpm2cpio cpio
+          target="$(uname -m)-unknown-linux-musl"
+          rustup target add "$target"
+          CC=musl-gcc cargo build --locked --release --bin mallee --target "$target"
+          ./linux/package.sh "$VERSION" "target/$target/release/mallee" dist
           "dist/$name" --version | grep -Fx "mallee $VERSION"
           python3 tests/update.py "dist/$name"
           python3 tests/release_assets.py dist --platform "$PLATFORM"
@@ -78,33 +67,3 @@ jobs:
           name: mallee-${{ inputs.version }}-${{ matrix.platform }}-${{ github.sha }}
           path: dist/
           if-no-files-found: error
-
-  release:
-    # every platform's assets, checked together, as a draft release v<version> for you to publish
-    needs: package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ inputs.version }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: mallee-${{ inputs.version }}-*-${{ github.sha }}
-          path: dist
-          merge-multiple: true
-      - name: Check every asset and draft the release
-        run: |
-          python3 tests/release_assets.py dist
-          # a trial of a version that is already out: the packages stay with the run
-          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::notice::v$VERSION has a release already, nothing drafted"
-            exit 0
-          fi
-          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Mallee $VERSION" --notes-file "docs/releases/v$VERSION.md" --draft

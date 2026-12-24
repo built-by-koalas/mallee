@@ -1,25 +1,46 @@
 # Preparing a GitHub release
 
-Mallee ships from [built-by-koalas/mallee](https://github.com/built-by-koalas/mallee). One workflow builds the packages and can draft a release. Only a maintainer publishes it, which also creates the tag.
+Mallee ships from [built-by-koalas/mallee](https://github.com/built-by-koalas/mallee). Build macOS locally. Linux packages can come from local builds or GitHub Actions. Only a maintainer publishes it, which also creates the tag.
 
 ## 1. Choose the source
 
-Review the diff and author identity before sharing the source. Match the root Cargo version, lockfile and release notes in `docs/releases/vVERSION.md`. The first candidate uses `0.1.0`. Check that the intended tag is unused. Keep the exact commit SHA for the rest of the process.
+Review the diff and author identity before sharing the source. Match the root Cargo version, lockfile and release notes in `docs/releases/vVERSION.md`. Check that the intended tag is unused. Keep the exact commit SHA for the rest of the process.
 
 The tests run on our own machines, not on GitHub. The workflow only builds packages, and only when a maintainer starts it.
 
 ## 2. Build review artifacts
 
-After the reviewed commit reaches main, open **Actions → Package a release → Run workflow**. Select **main** and enter the exact numeric version without `v`. Confirm the run SHA matches the commit you reviewed. A version mismatch, missing notes or a different branch stops packaging.
+Use a clean checkout of the reviewed main commit for every platform. Set `VERSION` to the numeric Cargo version without `v` and `SHA` to the full commit ID.
 
-The [workflow](.github/workflows/package.yml) uses [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), [checkout](https://github.com/actions/checkout/releases/tag/v7.0.1) and [upload-artifact](https://github.com/actions/upload-artifact/releases/tag/v7.0.2). Cargo uses the crates.io dependencies pinned in `Cargo.lock`. Linux builds use the target standard library from Rust via rustup and Ubuntu's `musl-tools binutils dpkg-dev rpm rpm2cpio cpio`. macOS builds use the runners' native toolchains. No signing secrets are required.
+For Linux, follow [the local build instructions](linux/README.md) for both architectures or run **Actions → Package Linux binaries → Run workflow** on **main** with that version. Check the workflow SHA before downloading both archives. The [workflow](.github/workflows/package.yml) only uploads Linux artifacts and has read-only repository access.
+
+For macOS, build both targets on an Apple Silicon Mac with both Rust targets installed. Running the Intel checks on Apple Silicon requires Rosetta and Python with x86-64 support. The updater test uses the architecture of its Python interpreter.
+
+```sh
+set -eu
+export RUSTFLAGS="--remap-path-prefix=$PWD=/mallee --remap-path-prefix=$HOME=/builder"
+export CARGO_PROFILE_RELEASE_STRIP=symbols
+for cpu in arm64 x86_64; do
+  arch=$(echo "$cpu" | sed 's/^arm64$/aarch64/')
+  target="$arch-apple-darwin"
+  name="mallee-macos-$arch"
+  out="target/packages/$target"
+  mkdir -p "$out"
+  cargo build --locked --release --bin mallee --target "$target"
+  cp "target/$target/release/mallee" "$out/$name"
+  if [ "$cpu" = arm64 ]; then codesign --verify --strict "$out/$name"; fi
+  (cd "$out" && shasum -a 256 "$name" > "$name.sha256")
+  arch -"$cpu" /usr/bin/python3 tests/update.py "$out/$name"
+  python3 tests/release_assets.py "$out" --platform "macos-$arch"
+done
+```
 
 ## 3. Check the downloads
 
-Extract the contents of all four job archives into one empty directory. Keep the archive wrappers outside it. Use the verifier from the reviewed checkout.
+Collect the four platforms’ files in an empty `dist/` directory. Keep the archive wrappers outside it. Use the verifier from the reviewed checkout.
 
 ```sh
-python3 tests/release_assets.py /path/to/extracted-assets
+python3 tests/release_assets.py dist
 ```
 
 Expect **eight files plus eight matching `.sha256` files**.
@@ -38,6 +59,12 @@ Expect **eight files plus eight matching `.sha256` files**.
 
 ## 4. Publish only after approval
 
-The workflow has drafted **Mallee VERSION** with the notes from `docs/releases/` and all 16 individual files, targeting the exact SHA it built. If you packaged elsewhere, draft it by hand the same way: tag `vVERSION`, the tested SHA, the notes and the files with their original names. Check the draft and publish as the latest stable release only when approved. Keep published versions immutable.
+Create a draft from the verified files at the exact commit you tested.
+
+```sh
+gh release create "v$VERSION" dist/* --target "$SHA" --draft --title "Mallee $VERSION" --notes-file "docs/releases/v$VERSION.md"
+```
+
+Check the draft and publish as the latest stable release only when approved. Keep published versions immutable.
 
 From a fresh download, verify the checksums and compare the GitHub asset digests with the reviewed files. Run `mallee update --check` and confirm it reports the intended tag. The updater reads the latest stable release and requires GitHub's SHA-256 digest for the chosen asset. If a published build is wrong, prepare a higher patch version and repeat the checks.
