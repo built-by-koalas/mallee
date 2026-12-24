@@ -1171,7 +1171,7 @@ const rules = {
   },
   async "a new thread takes no picture yet: it says to send it with the next message"() {
     const p = await open("/new?sample=listed");
-    const later = p.getByText("Send the picture with your next message", { exact: true });
+    const later = p.getByText("Send a picture or file with your next message", { exact: true });
     await later.waitFor();
     assert.equal(await p.locator('input[type="file"]').count(), 0);
     await box(p).evaluate((on) => {
@@ -1179,7 +1179,7 @@ const rules = {
       data.items.add(new File(["png"], "shot.png", { type: "image/png" }));
       on.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
     });
-    await p.getByText("Nothing was added. Send the picture with your next message.").waitFor();
+    await p.getByText("Nothing was added. Send the file with your next message.").waitFor();
     assert.equal(await p.getByRole("list", { name: "Added to the message" }).count(), 0);
     await p.getByLabel("Agent", { exact: true }).selectOption("codex");
     await later.waitFor({ state: "detached" });
