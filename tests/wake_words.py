@@ -1,0 +1,117 @@
+"""A thread woken from the list shows its words at once, so it can be written in before its agent is ready.
+What is written then reaches the agent once and whole. claude's, codex's and agy's stand-ins (switch_terminal's):
+python3 tests/wake_words.py <mallee> [agent …]"""
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from switch_terminal import SWITCHED, changed
+from tui_terminal import Terminal, end_servers, prepare
+
+# the one taken up is 4 s before it has its box, and says when it has
+SLOW = changed(SWITCHED, ('tty.setraw(0)\n', 'if old and (home / "slow").exists(): time.sleep(4); (home / "up").touch()\ntty.setraw(0)\n'))
+FIRST = "quick count the shelf"
+# longer than a row of either box, and not all ASCII
+LONG = "quick then " + " ".join(f"{n}: pears, «plums» and blåbær ✓" for n in range(1, 8))
+SECOND = "quick and the figs"
+
+
+def told(home: Path) -> list[str]:
+    """Every line any of its panes was sent, oldest pane first."""
+    return [line for file in sorted(home.glob("chat-*.input"), key=lambda f: f.stat().st_mtime) for line in file.read_text().splitlines()]
+
+
+def box(t: Terminal) -> str:
+    """mallee's message box, its rows joined."""
+    rows = [r.split("│", 1)[-1] for r in t.tmux("capture-pane", "-pt", t.target).splitlines()]
+    at = max(i for i, r in enumerate(rows) if "❯" in r)
+    return "\n".join(rows[at:])
+
+
+def until(true, says, wait: float = 20) -> None:
+    end = time.monotonic() + wait
+    while not true():
+        assert time.monotonic() < end, says()
+        time.sleep(.1)
+
+
+def play(root: Path, agent: str, case: str) -> None:
+    home, repo, config, program = prepare(root, agent)
+    program.write_text(SLOW)
+    program.chmod(0o755)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (config / "projects").write_text(str(repo) + "\n")
+    t = Terminal(home, "first", cwd=repo, args=(agent,))
+    t.expect(f"What should {agent} work on?")
+    time.sleep(1)
+    t.keys("-l", FIRST)
+    t.expect(FIRST)
+    t.keys("Enter")
+    t.expect("Done with it.")
+    time.sleep(2)
+    end_servers(root)   # its agent with it: the thread rests
+    (home / "slow").touch()
+
+    t = Terminal(home, "again", cwd=repo, args=(agent,))
+    t.expect("PROJECTS")
+    time.sleep(1)
+    t.click("    New thread")
+    t.expect(f"What should {agent} work on?")
+    t.click(FIRST[:14])
+    t.expect("Done with it.")   # its words, the agent still starting
+    assert not (home / "up").exists(), "the agent was up before the words showed"
+    def writes(words: str) -> None:
+        t.keys("-l", words)
+        until(lambda: words[-18:] in box(t), lambda: f"{words!r} never stood in the box:\n{t.expect('')}")
+
+    def arrives(*want: str) -> None:
+        until(lambda: told(home) == [FIRST, *want], lambda: f"told {told(home)!r}, not {[FIRST, *want]!r}\n{t.expect('')}")
+
+    writes(LONG)
+    if case != "typed":
+        t.keys("Enter")
+        time.sleep(.5)
+    if case == "two":   # one is held for the start; the next stays in the box till that one has gone
+        writes(SECOND)
+        t.keys("Enter")
+    assert not (home / "up").exists(), "too slow to write before the agent was up"
+    assert told(home) == [FIRST], told(home)
+    until((home / "up").exists, lambda: "the agent never came up")
+    if case == "typed":
+        time.sleep(3)
+        assert told(home) == [FIRST], f"sent without Enter: {told(home)}"
+        assert LONG[-18:] in box(t), f"the words left the box:\n{t.expect('')}"
+        t.keys("Enter")
+    arrives(LONG)
+    want = [FIRST, LONG]
+    if case == "two":
+        time.sleep(4)
+        assert told(home) == want, f"the second went by itself: {told(home)!r}"
+        assert SECOND in box(t), f"the second left the box:\n{t.expect('')}"
+        t.keys("Enter")
+        arrives(LONG, SECOND)
+        want.append(SECOND)
+    time.sleep(5)
+    assert told(home) == want, f"told again, or more: {told(home)!r}"
+
+
+def main() -> None:
+    agents = sys.argv[2:] or ["claude", "codex", "agy"]
+    failed = []
+    for agent in agents:
+        for case in ("sent", "typed", "two"):
+            with tempfile.TemporaryDirectory(prefix="ww-", dir="/tmp", ignore_cleanup_errors=True) as tmp:
+                try:
+                    play(Path(tmp), agent, case)
+                    print(f"ok {agent} {case}", flush=True)
+                except (AssertionError, subprocess.SubprocessError) as error:
+                    failed.append(f"{agent} {case}")
+                    print(f"RED {agent} {case}: {error}", flush=True)
+                finally:
+                    end_servers(Path(tmp))
+    assert not failed, f"red: {failed}"
+
+
+if __name__ == "__main__": main()
