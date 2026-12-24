@@ -706,6 +706,8 @@ Object.assign(rules, {
     await field.fill("Each row");
     await field.press("Enter");
     await p.waitForTimeout(STILL);
+    // (the button eases into its place after the last comment, and the card counts from when it saw it there)
+    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 2 comments" }).dblclick();
     await p.locator(".q-sent", { hasText: "Each row · Say why it broke" }).waitFor();
     const heard = JSON.parse(await p.evaluate(() => JSON.stringify(window.answers)));
