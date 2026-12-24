@@ -1,0 +1,8 @@
+.wk { display: flex; flex-direction: column; min-width: 0; height: 100%; background: var(--pop); border-left: 1px solid var(--line); }
+.wk-head { display: flex; align-items: center; gap: 4px; padding: 8px 12px; }
+.wk-tabs { display: flex; gap: 4px; margin-right: auto; }
+.wk-head button { font: inherit; color: var(--t2); background: none; border: 1px solid transparent; border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+.wk-head button[aria-selected="true"], .wk-head button[aria-pressed="true"] { background: var(--sel); color: var(--t1); font-weight: 600; }
+.wk-head .wk-hold { border-color: var(--line2); }
+.wk-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 16px; }
+.wk-none { color: var(--t3); }
