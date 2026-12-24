@@ -627,7 +627,20 @@ fn takes_over(old: &str, new: &str, id: &str) {
     mux::tag(new, "replaced", &format!("{old} {} {id}", mux::pid(old).unwrap_or_default()));
 }
 
-/// MALLEE_ACP_TRY, as this mallee has it, for the agent's start: grok over its protocol asks for it.
+/// The mode to take a thread on a screen up in, over its protocol: what its screen says now; where it says none, the one
+/// it was started in only if that is to ask. Never a looser one than it is in.
+fn mode_to_keep(said: Option<&str>, started: &str) -> Result<String, String> {
+    match said {
+        Some("plan") => Ok("plan".into()),
+        Some("accept edits") => Ok("edits".into()),
+        Some("manual") => Ok("ask".into()),
+        Some("auto") => Ok("auto".into()),
+        None if matches!(started, "" | "ask") => Ok(started.into()),
+        _ => Err("the mode it is in can't be told for sure, so it stays in its terminal".into()),
+    }
+}
+
+/// MALLEE_ACP_TRY, as this mallee has it, for the agent's start: wire::off asks for it.
 fn acp_try() -> Vec<(String, String)> {
     std::env::var("MALLEE_ACP_TRY").ok().map(|v| ("MALLEE_ACP_TRY".to_string(), v)).into_iter().collect()
 }
@@ -671,10 +684,11 @@ pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     closable(p, None).map_err(|e| e.to_string())?;
     let id = p.conversation().to_string();
     if id.is_empty() { return Err(format!("{} has no conversation yet to take up", called(p))); }
+    let mode = mode_to_keep(mux::mode_there(&p.id, &p.agent).as_deref(), &mux::tagged(&p.id, "mode"))?;
     let labels = moved(&p.id);
     let of = |k: &str| labels.iter().find(|l| l.0 == k).map_or_else(String::new, |l| l.1.clone());
     let argv = crate::agents::argv(&p.agent, &of("model"), &of("effort"), &[]);
-    let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, mode: of("mode"), resume: Some(id.clone()), env: acp_try(), ..Default::default() };
+    let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, mode, resume: Some(id.clone()), env: acp_try(), ..Default::default() };
     let old_pid = mux::pid(&p.id).unwrap_or_default();
     mux::close(&p.id);
     let pane = mux::open_wired(root, &p.parent, &p.name, start, who)
@@ -1629,8 +1643,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     }
     // over its protocol, with no terminal, where tui.toml names it (`protocol`)
     let wired = !headless && machine.is_empty() && mode != "plan" && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent)
-        // (grok over ACP is off until its mode is shown to hold: its screen, unless a person asks for the try)
-        && (agent != "grok" || !acp_try().is_empty());
+        // (every protocol but claude's stream is behind wire::off until its real try: its screen till then)
+        && (agent == "claude" || !acp_try().is_empty());
     let headless = headless || wired;
     crate::trace("sub args");
     model = held_model(root, &lead_of(&me()), agent, &model)?;
@@ -2987,6 +3001,13 @@ fn carried_on(thread: &str, task: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_thread_goes_back_to_its_protocol_in_no_looser_mode() {
+        let keep = super::mode_to_keep;
+        assert_eq!([keep(Some("plan"), "auto").unwrap(), keep(None, "ask").unwrap(), keep(None, "").unwrap()], ["plan", "ask", ""]);
+        assert!(keep(None, "auto").is_err() && keep(Some("bypass permissions"), "").is_err());
+    }
+
     use super::*;
 
     #[test]
