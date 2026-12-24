@@ -190,6 +190,6 @@ pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
         None => ", its lead isn't running, so it is nobody's helper now".into(),
     };
     let unsent = if c.pending.is_empty() { String::new() } else { format!(" It had a task it was not told yet, and it was not sent: {}", super::back::plain(&c.pending)) };
-    let is = if waits { format!("{}: answer it in its terminal", crate::session::UNKNOWN.trim_start_matches("it ")) } else { "resumed".into() };
-    Ok(format!("{called} {is}{under}. Nothing was sent to it.{unsent}"))
+    let (is, how) = if waits { (crate::session::UNKNOWN.trim_start_matches("it "), ": answer it in its terminal") } else { ("resumed", "") };
+    Ok(format!("{called} {is}{under}{how}. Nothing was sent to it.{unsent}"))
 }

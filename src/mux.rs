@@ -1635,7 +1635,7 @@ mod tests {
             crate::sub::close::close(&here, &of(conv)).unwrap();
             std::fs::write(bin.join("claude"), format!("#!/bin/sh\necho 'A new version is out.'\nexec cat > '{}/typed'\n", dir.display())).unwrap();
             let said = crate::sub::close::resume(Some("painter"), Some(lead_conv), false).unwrap();
-            assert!(said.starts_with("painter waits at its first screen: ") && listed().iter().any(|p| p.conv == conv), "{said}");
+            assert!(said.starts_with("painter waits at its first screen, under ") && said.contains(" again: answer it in its terminal.") && listed().iter().any(|p| p.conv == conv), "{said}");
             let _ = tmux::run(&["kill-server"]);
         });
     }
