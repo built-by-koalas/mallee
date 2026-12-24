@@ -452,12 +452,12 @@ mod tests {
     #[test]
     fn a_send_is_spent_on_the_first_turn_even_when_held() {
         enum Step {
-            Send(&'static str),
+            Send(&'static str, i64),
             Shrink(i64),
             Turn(i64, i64, &'static str, bool),
         }
         use Step::*;
-        const SEND: Step = Send("yes");
+        const SEND: Step = Send("yes", 1000);
         const OLD: Step = Turn(5, 900, "old", false);
         const OWN: Step = Turn(5, 1002, "yes", true);
         const HELD: Step = Turn(5, 1002, "yes", false);
@@ -467,7 +467,7 @@ mod tests {
         let cases: &[(&str, &[Step])] = &[
             ("reuse after shrink", &[OLD, Shrink(4), SEND, HELD, REPEAT]),
             ("reuse alone", &[OLD, SEND, HELD, REPEAT]),
-            ("all open sends", &[OLD, SEND, Send("no"), HELD, REPEAT, Turn(8, 1004, "no", false)]),
+            ("all open sends", &[OLD, SEND, Send("no", 1000), HELD, REPEAT, Turn(8, 1004, "no", false)]),
             ("shrink after send", &[SEND, Shrink(3), REPEAT]),
             ("shrink before send", &[Shrink(3), SEND, OWN, REPEAT]),
             ("shrink after match", &[SEND, OWN, Shrink(4), HELD, REPEAT]),
@@ -483,27 +483,35 @@ mod tests {
             ("backdated replacement", &[SEND, LATE, HELD]),
             ("reread closes pending", &[SEND, OWN, SEND, OWN, REPEAT]),
             ("two sends", &[SEND, SEND, OWN, Turn(7, 1003, "yes", true), Turn(9, 1004, "yes", false)]),
+            ("older send expired", &[Send("yes", 900), SEND, OWN, REPEAT]),
+            ("earlier window closed", &[Send("yes", 941), SEND, OWN, REPEAT]),
+            ("miss after expiry", &[Send("no", 900), SEND, MISS, REPEAT]),
             ("fresh send after reuse", &[OLD, SEND, HELD, REPEAT, SEND, Turn(9, 1004, "yes", true)]),
         ];
+        let mut wrong = Vec::new();
         for &(name, steps) in cases {
             let db = Connection::open_in_memory().unwrap();
             sent(&db, "other", "yes", 4, 1000).unwrap();
             let mut last = 4;
             for step in steps {
                 match *step {
-                    Send(words) => sent(&db, "c1", words, last, 1000).unwrap(),
+                    Send(words, at) => sent(&db, "c1", words, last, at).unwrap(),
                     Shrink(keep) => {
                         close_sends(&db, "c1", Some(keep)).unwrap();
                         last = keep;
                     }
                     Turn(n, at, words, expected) => {
-                        assert_eq!(claim(&db, "c1", n, Some(at), Some(words)).unwrap(), expected, "{name}, turn {n}");
+                        let owner = claim(&db, "c1", n, Some(at), Some(words)).unwrap();
+                        if owner != expected {
+                            wrong.push((name, n, owner));
+                        }
                         last = n;
                     }
                 }
             }
             assert!(claim(&db, "other", 5, Some(1002), Some("yes")).unwrap(), "{name}, another conversation");
         }
+        assert!(wrong.is_empty(), "unexpected (case, turn, owner) decisions: {wrong:?}");
     }
 
     /// web-reader: a send no message claimed doesn't wait for an agent to say its words.
