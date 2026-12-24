@@ -323,6 +323,26 @@ def two_starts(root):
     print("PASS  two tasks at once don't both go to one idle codex")
 
 
+def named_mode(root: Path) -> None:
+    home, sub = codex_there(root, "plain")
+    sub("start", "codex", "--name", "first", "--mode", "auto", "Count the shelves")
+    assert "replied" in sub("wait", "first", "--timeout", "20").stdout
+    said = sub("start", "codex", "--mode", "ask", "Paint the sign")
+    assert "Paint the sign" not in sub("screen", "first").stdout, said
+    assert said.returncode == 0 and "fresh" in said.stdout and "ask" in said.stdout, said
+    assert "Paint the sign" in sub("screen", "paint-the-sign").stdout, said
+    refused = sub("start", "codex", "--mode", "edits", "Sweep the floor")
+    assert refused.returncode != 0 and "no edits mode" in refused.stderr, refused
+    assert "Sweep the floor" not in (home / "told").read_text()
+    pi = home / "bin/pi"
+    pi.write_text('#!/bin/sh\ntouch "$HOME/pi-started"\n')
+    pi.chmod(0o700)
+    refused = sub("start", "pi", "--mode", "ask", "Sweep the floor")
+    assert refused.returncode != 0 and "pi never asks" in refused.stderr, refused
+    assert not (home / "pi-started").exists()
+    print("PASS  a named mode starts fresh when an idle helper cannot confirm it, and a mode the agent lacks is refused")
+
+
 def interrupted_at_rest(root):
     """A codex at rest isn't said to have stopped, and no key goes to it."""
     home, sub = codex_there(root, "plain")
@@ -818,5 +838,5 @@ def run_exercise():
 
 if __name__ == "__main__":
     ends_cleanly()
-    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, asked_before_enter, at_its_limit, two_starts, interrupted_at_rest, pictures, late_prompt, gone_folder)), run_exercise]):
+    if not run_all([*(partial(isolated, flow) for flow in (named_subs, named_tabs, failed_sub, asked_at_once, asked_before_enter, at_its_limit, two_starts, named_mode, interrupted_at_rest, pictures, late_prompt, gone_folder)), run_exercise]):
         sys.exit(1)
