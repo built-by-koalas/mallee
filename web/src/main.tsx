@@ -338,7 +338,10 @@ async function made(): Promise<Made | undefined> {
 
 dresses();
 const root = document.getElementById("page");
-if (root) {
+// (not remembered for the tab: the frames on it are samples of their own)
+if (root && import.meta.env.DEV && new URLSearchParams(location.search).get("sample") === "parts") {
+  void import("./parts.tsx").then((its) => its.parts(root));
+} else if (root) {
   const start = (link: Connect, switches?: Made["switches"]): void => {
     root.replaceChildren();
     new Page(root, link, switches);

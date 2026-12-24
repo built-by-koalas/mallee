@@ -1,5 +1,6 @@
+import { createContext } from "preact";
 import type { JSX } from "preact";
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useState, useContext } from "preact/hooks";
 import type { Turn } from "../wire.ts";
 import { tokens, type Token } from "./code.ts";
 import { patchRows, totals, splitLines } from "./patch.ts";
@@ -124,7 +125,11 @@ export function DiffGap(props: { text?: string }): JSX.Element {
   );
 }
 
+/** Where the changes stand beside the thread: a file's name leads to it there. */
+export const FileLeads = createContext<((path: string) => void) | undefined>(undefined);
+
 export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefined {
+  const leads = useContext(FileLeads);
   const [open, setOpen] = useState(false);
   const { ref: scrollRef, scrollable } = useScrollable();
   const rows = patchRows(props.turn);
@@ -139,7 +144,8 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
     <div class="mc-card" role="group" aria-label={`Changes in ${props.file}`}>
       <header class="mc-head">
         <FileIcon />
-        <span class="mc-title" title={props.file}>{props.file}</span>
+        {leads ? <button type="button" class="mc-title mc-leads" title={`Show ${props.file} in the changes`} onClick={() => leads(props.file)}>{props.file}</button>
+          : <span class="mc-title" title={props.file}>{props.file}</span>}
         {!hasPatch && <span class="mc-muted">additions only</span>}
         <span class="mc-counts">
           <span class="mc-addt">+{added}</span>{" "}

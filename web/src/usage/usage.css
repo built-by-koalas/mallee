@@ -7,7 +7,7 @@
 .us-seg button:disabled { color: var(--t3); opacity: 0.6; cursor: default; }
 .us-hdr { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 30px 0 6px; }
 [aria-labelledby="us-limits"] .us-hdr { margin-top: 0; }
-.us-hdr h2 { font-size: 15px; font-weight: 600; margin: 0; color: var(--t1); }
+.us-hdr h2 { font-size: 17px; line-height: 24px; font-weight: 600; margin: 0; color: var(--t1); }
 .us-age { color: var(--t3); margin-left: auto; font-size: 13px; }
 .us-lnk { margin-left: auto; padding: 4px 8px; border-radius: 6px; border: 0; background: transparent; font: inherit; font-size: 13px; font-weight: 500; color: var(--tint-t); cursor: pointer; }
 .us-lnk:hover:not(:disabled) { background: var(--hov); }

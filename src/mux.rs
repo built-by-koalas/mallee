@@ -1461,6 +1461,13 @@ mod tests {
             untag(&helper, "pending");
             crate::sub::close::close(&here, &p).unwrap();
             assert!(!there(&helper));
+            // a stop after the press: refused, and said so in the words the start page shows
+            let pressed = crate::halt::Who::now();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            crate::halt::begin(crate::halt::EVERYWHERE).unwrap();
+            let refused = crate::sub::close::start(&crate::sub::close::closed()[0], pressed).unwrap_err();
+            assert!(refused.starts_with("painter not resumed: "), "{refused}");
+            crate::halt::lift(crate::halt::EVERYWHERE).unwrap();
             assert!(crate::sub::close::resume(None, None, false).unwrap().starts_with("painter "));
             // an agent has its own helpers alone
             assert_eq!(crate::sub::close::resume(None, Some(conv), false).unwrap(), "no closed helpers");

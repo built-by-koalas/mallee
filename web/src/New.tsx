@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Field } from "./Composer.tsx";
 import { NEW, type Desk, type Start } from "./desk.ts";
@@ -13,7 +14,8 @@ const IDEAS = ["Explain to me what is in this folder", "Find something that does
 
 const whereOf = (s: Start): Where => ({ project: s.project ?? "", agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
-export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void }) {
+export function New(props: { project: string | undefined; rows: readonly Row[]; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
+  const home = props.under !== undefined;
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
   // From another thread: where that one works, and with its agent and model.
@@ -64,14 +66,15 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
 
   return (
     <>
-      <Top title="New thread" who={name} back={{ at: "list", ...(name !== undefined && { project: name }) }} />
-      <div class="scroll">
-        <div class="column first">
-          <Koala thinks={starting} />
+      {!home && <Top title="New thread" who={name} back={{ at: "list", ...(name !== undefined && { project: name }) }} />}
+      <div class={home ? undefined : "scroll"}>
+        <div class={home ? "column first at-home" : "column first"}>
+          {!home && <Koala thinks={starting} />}
+          {props.over}
           <h2>{name ? `What should we do in ${name}?` : "What should we do?"}</h2>
-          <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>
+          {!home && <p class="lead">Say it as you would to a colleague. You’ll see each step, and you can stop it at any time.</p>}
           <div class="box">
-            <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus onType={(text) => desk.type(NEW, text)} onEnter={start} />
+            <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
             <div class="under">
               <span class="hint">{!up ? "Not connected. Your words are kept." : box.text.trim() !== "" && !starting && "Enter starts, Shift+Enter makes a new line"}</span>
               <button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button>
@@ -92,32 +95,35 @@ export function New(props: { project: string | undefined; rows: readonly Row[]; 
               <>
                 <Pick label="Project" value={at.project?.id ?? ""} of={[...(at.project ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name])]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
                 <Pick label="Agent" value={at.agent?.name ?? ""} of={at.agents.map((a) => [a.name, a.signed_in === false ? `${a.name} (not signed in)` : a.name])} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
-                {at.agent && at.agent.models.length > 0 && <Pick label="Model" value={at.model} of={[["", at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
-                {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" value={at.effort} of={[["", "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
+                {at.agent && at.agent.models.length > 0 && <Pick label="Model" own={home} value={at.model} of={[["", home ? (at.agent.model || "model") : at.agent.model ? `${at.agent.model} (its own)` : "Its own model"], ...at.agent.models.map((m): [string, string, string | undefined] => [m.id, m.label || m.id, whyNotNamed(rules, m.id, new Date())])]} still={starting} onPick={(model) => pick({ model })} />}
+                {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" own={home} value={at.effort} of={[["", home ? "effort" : "Its own effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
                 <Pick label="Where it works" value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />
               </>
             )}
           </div>
           <div role="status">{both !== undefined && <p class="note bad">{both}</p>}</div>
-          {at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
+          {(!home || at?.where === "") && at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over. Several threads can work at once." : `Changes show up in ${at.where || name} right away.`}</p>}
           {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
-          {at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
-          {box.text === "" && !starting && (
+          {!home && at && at.agents.length > 0 && at.missing.length > 0 && <p class="note">{new Intl.ListFormat("en").format(at.missing)} {at.missing.length === 1 ? "works too, once it is" : "work too, once they are"} on this computer.</p>}
+          {!home && box.text === "" && !starting && (
             <div class="ideas">
               <p>Not sure how to begin?</p>
               {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea, false)}>{idea}</button>)}
             </div>
           )}
+          {props.under}
         </div>
       </div>
     </>
   );
 }
 
-function Pick(props: { label: string; value: string; of: [value: string, name: string, not?: string | undefined][]; still: boolean; onPick: (value: string) => void }) {
+function Pick(props: { label: string; value: string; of: [value: string, name: string, not?: string | undefined][]; still: boolean; onPick: (value: string) => void; /** the first is what it does by itself, said in the menu alone */ own?: boolean }) {
+  const option = ([value, name, not]: [string, string, (string | undefined)?]) => <option key={value} value={value} disabled={not !== undefined}>{not === undefined ? name : `${name} (${not})`}</option>;
+  const [first, ...rest] = props.of;
   return (
     <select aria-label={props.label} title={props.label} value={props.value} disabled={props.still} onChange={(e) => props.onPick(e.currentTarget.value)}>
-      {props.of.map(([value, name, not]) => <option key={value} value={value} disabled={not !== undefined}>{not === undefined ? name : `${name} (${not})`}</option>)}
+      {props.own && first ? <><optgroup label="Default">{option(first)}</optgroup><optgroup label="Or choose">{rest.map(option)}</optgroup></> : props.of.map(option)}
     </select>
   );
 }

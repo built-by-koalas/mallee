@@ -7,7 +7,7 @@ import { Keeps } from "./keeps.ts";
 import { AGENTS } from "./switch/made-up.ts";
 import { finds } from "./find/made-up.ts";
 
-export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets"] as const;
+export const KINDS = ["shop", "deaf", "unsure", "lostStart", "writes", "echoReplyIdleFirst", "echoReplyTurnFirst", "echoReplyMore", "folders", "empty", "many", "long", "asksLate", "slow", "lost", "goes", "ends", "changes", "changesFail", "changesBack", "takesBack", "changesMany", "parity", "changesFindings", "changesFindingsRefresh", "off", "key", "taken", "gone", "quiet", "cards", "switching", "cutOff", "listed", "usage", "usageCounting", "usageNear", "usageReached", "usageAsked", "usageSilent", "usageRefused", "usageLong", "usagePlan", "modes", "planRests", "elsewhere", "stops", "retargets", "calm", "back"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const now = (): number => Math.floor(Date.now() / 1000);
@@ -32,11 +32,11 @@ function shop(): Row[] {
   return [
     row("k", "Mind the shop", { koala: true, current: true, live: true, project: "", active: now() - 5 * min }),
     row("k1", "", { parent: "k", name: "stock-count", agent: "codex", state: "working", since: now() - 3 * min, live: true }),
-    row("k2", "", { parent: "k", name: "price-check", state: "unread", active: now() - 20 * min }),
+    row("k2", "", { parent: "k", name: "price-check", state: "unread", active: now() - 20 * min, doing: "Two prices differ from the list: bread and jam." }),
     row("till", "Round the till’s totals once, at the end", { worktree: "till", state: "working", since: now() - 4 * min, live: true, doing: "Running the till’s tests" }),
     row("till1", "", { parent: "till", name: "till-review", agent: "codex", model: "gpt-6", state: "working", since: now() - 2 * min, live: true, worktree: "till" }),
     row("seeds", "Seed packets by season", { state: "asks", asks: "Which bed comes first?", active: now() - 9 * min, live: true, agent: "codex", worktree: "seeds" }),
-    row("watering", "Water the beds before noon, not after it, whatever the forecast says", { state: "unread", active: now() - 40 * min, agent: "agy" }),
+    row("watering", "Water the beds before noon, not after it, whatever the forecast says", { state: "unread", active: now() - 40 * min, agent: "agy", doing: "I moved the watering to 11:30 and noted it on the plan." }),
     row("labels", "Reprint the labels", { state: "failed", active: now() - 2 * hour, agent: "grok" }),
     // (yesterday, whatever hour it is now)
     row("window", "Dress the window", { active: new Date().setHours(0, 0, 0, 0) / 1000 - hour, agent: "opencode" }),
@@ -257,6 +257,12 @@ function long(): Turn[] {
   });
 }
 
+const OFFER = {
+  stamp: "c1,c2",
+  rows: [{ name: "koala", agent: "claude", task: "", folder: "/home/sam/.config/mallee/agent" }, { name: "painter", agent: "pi", task: "Paint the shelf", folder: "/home/sam/code/shop" }],
+  notes: ["They come back in their conversations and ask before they change anything. Nothing is sent to them.", "pi asks for nothing: it changes things without asking."],
+};
+
 export function sample(kind: Kind): Connect {
   return (hears) => {
     const host = new Host(kind, hears);
@@ -326,6 +332,7 @@ class Host {
     this.kind = kind;
     this.hears = hears;
     this.rows = kind === "empty" ? [] : shop();
+    if (kind === "calm") this.rows = this.rows.map((r) => ({ ...r, state: "idle" }));
     if (kind === "listed") this.rows.push(row("hinges", "Oil the hinges", { machine: "fedora", active: now() - 30 * min, live: true }));
     if (kind === "planRests") this.rows = this.rows.map((r) => ({ ...r, state: "idle", live: true }));
     if (kind === "cards") {
@@ -425,6 +432,8 @@ class Host {
     this.hears.line({ event: "home", host: "macbook", threads: this.rows, ...(machines !== undefined && { machines }), ...(this.halts.length > 0 && { stopped: this.halts }) });
   }
 
+  /** The offer after a restart was answered. */
+  private backGone = false;
   /** The stops of all agents that stand. */
   private halts: Halt[] = [];
 
@@ -702,6 +711,11 @@ class Host {
   async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
     const thread = "thread" in params ? params.thread : undefined;
+    if (method === "back_look") return { result: this.kind === "back" && !this.backGone ? { offer: OFFER } : {} } as Told<M>;
+    if (method === "back_answer") {
+      this.backGone = true;
+      return { result: { said: [] } } as Told<M>;
+    }
     if (method === "stop_look" || method === "stop_work" || method === "stop_close" || method === "lift") return this.stops(method, params as { place?: string }) as Told<M>;
     if (method === "older" || method === "search" || method === "rename" || method === "mark" || method === "thread_ends" || method === "thread_end" || method === "thread_delete") return (await this.finds(method, params as never)) as Told<M>;
     if (method === "read") {

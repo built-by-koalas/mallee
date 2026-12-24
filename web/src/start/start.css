@@ -220,7 +220,7 @@
 }
 
 .ws-b.pri {
-  background: var(--pri);
+  background: var(--tint-t);
   color: var(--on-pri);
   font-weight: 600;
 }

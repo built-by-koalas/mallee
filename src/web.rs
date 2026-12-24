@@ -48,7 +48,7 @@ const BODY: usize = 1 << 20;
 /// Whether files are taken for a message: not before the page has a place for them, and each agent was seen with one.
 const ADDS: bool = false;
 /// What no button of the page's uses yet: refused at the door. Each goes from here in the commit that brings its button.
-const OFF: &[&str] = &["back_look", "back_answer"];
+const OFF: &[&str] = &[];
 /// Everything on this computer, as the page names it: a place that is missing or empty must not mean it.
 pub(crate) const EVERYWHERE: &str = "everywhere";
 /// A line at least this often, by which the page knows that it is still connected.
@@ -1998,13 +1998,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let of = |file: &'static str, begins: &str| file.split_once(begins).unwrap().1.split_once("\n}").unwrap().0;
-        let calls = [of(include_str!("../web/src/wire.ts"), "export interface Calls extends FindCalls, StopCalls {"), of(include_str!("../web/src/find/calls.ts"), "export interface FindCalls {"), of(include_str!("../web/src/stop/calls.ts"), "export interface StopCalls {")];
+        let calls = [of(include_str!("../web/src/wire.ts"), "export interface Calls extends FindCalls, StopCalls, BackCalls {"), of(include_str!("../web/src/find/calls.ts"), "export interface FindCalls {"), of(include_str!("../web/src/stop/calls.ts"), "export interface StopCalls {"), of(include_str!("../web/src/back/calls.ts"), "export interface BackCalls {")];
         let names = calls.iter().flat_map(|c| c.lines()).filter_map(|l| l.strip_prefix("  ")?.split_once(':')).map(|l| l.0.trim_matches('"')).filter(|n| n.bytes().all(|b| b.is_ascii_lowercase() || b"_-".contains(&b)));
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift"]);
-        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "usage", "older", "search", "thread_ends", "stop_look"]);
+        assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
+        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));

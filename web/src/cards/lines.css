@@ -1,7 +1,7 @@
 /* A plan line by line: /tmp/mac-design/web-full, "day-plan" and "day-plannote". */
 .q-plan { margin-bottom: 12px; padding: 6px 0; border: 1px solid var(--line2); border-radius: 8px; background: var(--code); }
 .pl { padding: 3px 18px 3px 42px; font-size: 15px; line-height: 23px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.pl-head { font-weight: 600; }
+.pl-head { font-size: 17px; font-weight: 600; }
 .pl-mark { display: inline-block; min-width: 26px; margin-left: -26px; color: var(--t3); font-weight: 400; white-space: pre; }
 .pl-takes { cursor: pointer; }
 .pl-takes:hover { background: var(--hov); }

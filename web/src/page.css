@@ -21,6 +21,7 @@ h1:focus-visible, .lands > :focus-visible { outline: 0; }
 .glyph.asks { color: var(--wait); }
 .glyph.held { color: var(--t3); font-size: 8px; }
 .glyph.working { color: var(--tint-t); }
+.glyph.was { color: transparent; -webkit-text-stroke: 1px var(--tint-t); }
 .glyph.failed, .failed { color: var(--fail); }
 
 /* The koala: strips of 128 px frames, dark above light, 50 ms each. It moves only while it works, and one at a time. */
@@ -92,7 +93,7 @@ summary::-webkit-details-marker { display: none; }
 .link { color: var(--tint-t); }
 .link:hover { text-decoration: underline; }
 .gone { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.gone h2 { color: var(--t1); font-weight: 600; }
+.gone h2 { color: var(--t1); font-size: 17px; line-height: 24px; font-weight: 600; }
 .sheet { width: 100%; max-width: 568px; margin: 0 auto; padding: 18vh 24px 40px; overflow: hidden auto; }
 .sheet .lead + * { margin-top: 16px; }
 .sheet h1, .sheet h2 { margin-bottom: 6px; font-size: 22px; line-height: 28px; font-weight: 600; }
@@ -186,13 +187,13 @@ th { font-weight: 600; }
 /* One look for what is done beside the way forward. */
 .b, .plain { display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 30px; padding: 0 12px; border-radius: 7px; background: var(--sel); font-weight: 500; white-space: nowrap; }
 .b:not(.sq, .pri), .plain { color: var(--t1); }
-.b.pri { background: var(--pri); color: var(--on-pri); font-weight: 600; }
+.b.risk { color: var(--fail); }
+.b.pri { background: var(--tint-t); color: var(--on-pri); font-weight: 600; }
 .b.pri .icon { stroke: currentColor; }
 .b:disabled, .plain:disabled { color: var(--t3); cursor: default; }
 .b.pri:disabled { background: var(--sel); color: var(--t3); }
 .b:not(:disabled):hover, .plain:not(:disabled):hover { filter: brightness(1.08); }
-.plain { margin: 0 4px; border: 1px solid var(--line2); background: none; }
-.plain:not(:disabled):hover { background: var(--hov); }
+.plain { margin: 0 4px; }
 .b.sq { width: 30px; padding: 0; }
 .b.sq .icon { stroke-width: 2.3; }
 .stop i { width: 10px; height: 10px; border-radius: 2.5px; background: currentColor; }
@@ -281,3 +282,18 @@ th { font-weight: 600; }
 .own { margin-top: 8px; }
 .own p { margin: 0; }
 .own blockquote { margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; user-select: text; color: var(--t1); }
+/* The thread and what it changed, side by side (a window from 1200 wide). */
+.beside { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.beside-talk { display: flex; flex-direction: column; flex: none; width: 400px; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
+.beside:not(.alone) .beside-talk .column { padding-inline: 20px; }
+.beside.alone .beside-talk { flex: 1; width: auto; border: 0; }
+.beside:not(.alone) .beside-talk .top .nums { display: none; }
+.beside-files { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.mc-leads { border: 0; padding: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mc-leads:hover { text-decoration: underline; }
+.ch-fold { display: none; }
+@media (max-width: 1499px) {
+  .beside-files .ch-fold { display: inline-flex; margin-left: auto; }
+  .beside-files .ch-split:not([data-files]) { grid-template-columns: minmax(0, 1fr); }
+  .beside-files .ch-split:not([data-files]) .ch-files { display: none; }
+}
