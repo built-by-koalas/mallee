@@ -63,7 +63,8 @@ pub fn claude(screen: &str) -> Live {
     let mark = |l: &str| l.trim_start().starts_with(['⏺', '●']);
     // stopped: the call it stopped at still stands, and runs no more, whatever claude draws under it
     let last = above.iter().rposition(|l| mark(l) || folded(l)).unwrap_or(0);
-    if above[last..].iter().any(|l| l.trim_start().strip_prefix('⎿').is_some_and(|t| t.trim_start().starts_with("Interrupted · "))) { return Live::default(); }
+    // (but for a turn that has begun since, which says so by its spinner)
+    if !working("claude", screen) && above[last..].iter().any(|l| l.trim_start().strip_prefix('⎿').is_some_and(|t| t.trim_start().starts_with("Interrupted · "))) { return Live::default(); }
     // a running call's ⏺ blinks: drawn off, its line is two in with its ⎿ result right under it (text never has one)
     let blinked = |i: usize| {
         let l = above[i];
@@ -352,6 +353,8 @@ mod tests {
         for call in ["⏺ Bash(sleep 100)", "  Running 1 shell command…"] {
             let screen = format!("❯ count the pears\n\n{call}\n  ⎿  Interrupted · What should Claude do instead?\n\n                                        new task? /clear to save 90k tokens\n{RULE}\n❯ \n{RULE}\n  ? for shortcuts\n");
             assert!(!working("claude", &screen) && claude(&screen).doing.is_empty(), "{screen}");
+            let again = screen.replace("new task? /clear to save 90k tokens", "✻ Working… (2s · esc to interrupt)");
+            assert!(working("claude", &again) && !claude(&again).doing.is_empty(), "{again}");
         }
     }
 
