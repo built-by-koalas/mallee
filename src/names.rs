@@ -13,7 +13,10 @@ const WAIT: Duration = Duration::from_secs(5);
 /// Of this many files at most.
 const MOST: usize = 100_000;
 
-struct Listed { folder: String, at: Instant, files: Vec<String>, changed: HashSet<String> }
+struct Listed { folder: String, at: Instant, files: Vec<String>, open: Vec<(String, String)>, changed: HashSet<String> }
+
+#[cfg(test)]
+static LIST_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Default)]
 struct Now {
@@ -52,6 +55,34 @@ impl Names {
         Ok(json!({"names": names}))
     }
 
+    /// File paths matching `words` (lower-cased), in terminal Ctrl-K order (at most 20, exact match first), without kept-shut files.
+    pub fn search(self: &Arc<Self>, folder: &str, words: &[String], exact: &str) -> Result<Vec<String>, Refusal> {
+        if words.is_empty() || holds_home(Path::new(folder)) { return Ok(Vec::new()); }
+        let listed = self.cached(folder)?;
+        Ok(match_files(&listed.open, words, exact))
+    }
+
+    fn cached(self: &Arc<Self>, folder: &str) -> Result<Arc<Listed>, Refusal> {
+        let late = Instant::now() + WAIT;
+        let mut now = self.now.lock().unwrap();
+        loop {
+            if let Some(last) = now.last.as_ref().filter(|l| l.folder == folder && l.at.elapsed() < FRESH) { return Ok(last.clone()); }
+            if !now.listing {
+                now.listing = true;
+                let (names, folder) = (self.clone(), folder.to_owned());
+                std::thread::spawn(move || {
+                    let listed = list(folder);
+                    let mut now = names.now.lock().unwrap();
+                    (now.last, now.listing) = (Some(Arc::new(listed)), false);
+                    names.news.notify_all();
+                });
+            }
+            let left = late.saturating_duration_since(Instant::now());
+            if left.is_zero() { return Err(Refusal::NotSwitched("failed", "The files could not be listed in time.".into())); }
+            now = self.news.wait_timeout(now, left).unwrap().0;
+        }
+    }
+
     fn listed(self: &Arc<Self>, folder: &str, mine: u64) -> Result<Arc<Listed>, Refusal> {
         let late = Instant::now() + WAIT;
         let mut now = self.now.lock().unwrap();
@@ -75,17 +106,32 @@ impl Names {
     }
 }
 
+fn match_files(open: &[(String, String)], words: &[String], exact: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(20);
+    for (path, low) in open {
+        if words.iter().all(|w| low.contains(w)) {
+            if path == exact { out.insert(0, path.clone()); }
+            else { out.push(path.clone()); }
+            if out.len() == 20 { break; }
+        }
+    }
+    out
+}
+
 fn list(folder: String) -> Listed {
+    #[cfg(test)]
+    LIST_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let root = Path::new(&folder);
     let mut files = alone::checkout_files(root).unwrap_or_else(|_| alone::files_under(root));
     files.retain(|f| !f.chars().any(misleads));
     files.truncate(MOST);
+    let open = files.iter().filter(|f| !crate::shut::shut(f)).map(|f| (f.clone(), f.to_lowercase())).collect();
     let changed = alone::checkout_changed(root);
-    Listed { at: Instant::now(), files, changed, folder }
+    Listed { at: Instant::now(), files, open, changed, folder }
 }
 
 /// Whether the person's home folder is this one, or in it. Not known: as if it were.
-fn holds_home(folder: &Path) -> bool {
+pub(crate) fn holds_home(folder: &Path) -> bool {
     let (Some(home), Ok(folder)) = (std::env::var_os("HOME"), folder.canonicalize()) else { return true };
     Path::new(&home).canonicalize().is_ok_and(|home| home.starts_with(folder))
 }
@@ -148,5 +194,37 @@ mod tests {
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
         assert!(holds_home(&home) && holds_home(Path::new("/")) && holds_home(Path::new("/no/such")));
         assert!(!holds_home(tempfile::tempdir().unwrap().path()));
+    }
+
+    #[test]
+    fn search_with_50000_files_reads_nothing_per_key_and_keeps_shut_files_out() {
+        let open: Vec<(String, String)> = (0..50_000)
+            .map(|i| format!("src/mod_{:02}/file_{i:05}.rs", i % 50))
+            .chain(["src/exact.rs".into()])
+            .map(|p| (p.clone(), p.to_lowercase()))
+            .collect();
+        let folder = "/tmp/fake-50k-shop";
+        let names = Arc::new(Names::default());
+        names.now.lock().unwrap().last = Some(Arc::new(Listed {
+            folder: folder.into(),
+            at: Instant::now(),
+            files: open.iter().map(|(p, _)| p.clone()).collect(),
+            open,
+            changed: HashSet::new(),
+        }));
+        let before = LIST_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let began = Instant::now();
+        for (q, want_first) in [
+            (vec!["file_49999".into()], "src/mod_49/file_49999.rs"),
+            (vec!["exact".into()], "src/exact.rs"),
+            (vec!["mod_07".into(), "file_00".into()], "src/mod_07/file_00007.rs"),
+        ] {
+            let hits = names.search(folder, &q, "").unwrap();
+            assert!(!hits.is_empty() && hits[0] == want_first, "{q:?}: {hits:?}");
+        }
+        assert!(names.search(folder, &["no_such_xyz_123".into()], "").unwrap().is_empty());
+        assert_eq!(LIST_CALLS.load(std::sync::atomic::Ordering::Relaxed), before, "must not re-list per key");
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert!(!crate::shut::shut("src/exact.rs") && crate::shut::shut(".env"));
     }
 }

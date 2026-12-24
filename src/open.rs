@@ -326,7 +326,7 @@ pub(crate) struct Phone {
     pub work: crate::start::Work,
     /// held by a search that is on its way
     pub searching: std::sync::Arc<()>,
-    names: Arc<crate::names::Names>,
+    pub names: Arc<crate::names::Names>,
     /// the threads begun from here: in the list soon, if they aren't yet
     begun: Vec<String>,
     /// it was told that a switch left the open thread two agents
@@ -461,6 +461,17 @@ fn head(t: &Thread) -> types::ConversationHead {
 }
 
 impl Home {
+    /// The local checkout folder of `p["thread"]` when it is the open thread and may be inspected by this browser.
+    pub(crate) fn open_folder(&self, s: &Session, p: &Value) -> Option<String> {
+        if !self.web { return None; }
+        let thread = p["thread"].as_str()?;
+        let o = s.opened.as_ref().filter(|o| o.is(thread))?;
+        if o.elsewhere().is_some() || o.t.row.koala || o.folder().is_empty() || crate::names::holds_home(Path::new(o.folder())) {
+            return None;
+        }
+        Some(o.folder().to_owned())
+    }
+
     pub(crate) fn request(&mut self, s: &mut Session, method: &str, p: &Value, id: &Value) -> Option<Result<Value, Refusal>> {
         let thread = p["thread"].as_str();
         Some(match method {
@@ -509,7 +520,7 @@ impl Home {
             "mode" if thread.is_some() => return self.change_mode(s, p, id).err().map(Err),
             "plan" | "plan-comment" | "plan-start" | "review" | "fix" | "agents" => return self.to_open(s, method, p, id),
             // (the browser alone draws one)
-            "picture" if self.web => return self.to_open(s, method, p, id),
+            "picture" | "file" if self.web => return self.to_open(s, method, p, id),
             "commands" | "names" | "here" if self.web => return self.to_open(s, method, p, id),
             _ => session_request(s, method, p),
         })
@@ -714,13 +725,13 @@ impl Home {
         if let Some(far) = &self.phone.far {
             if far.thread != thread && far.asked != thread { return Some(Err(Refusal::Gone)); }
             let machine = far.machine.clone();
-            if matches!(method, "commands" | "names" | "here") { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
+            if matches!(method, "commands" | "names" | "here" | "file") { return Some(Err(Refusal::Unsupported(format!("Its agent works on {machine}.")))); }
             if !far.ready { return Some(Err(Refusal::Busy(format!("{machine} is not connected. Nothing was sent.")))); }
             return self.pass(&machine, method, p.clone(), id).err().map(Err);
         }
         let Some(o) = s.opened.as_ref().filter(|o| o.is(thread)) else { return Some(Err(Refusal::Gone)) };
         if method == "plan" { return Some(plan(s)); }
-        if matches!(method, "review" | "fix" | "picture") && let Some(machine) = o.elsewhere() {
+        if matches!(method, "review" | "fix" | "picture" | "file") && let Some(machine) = o.elsewhere() {
             return Some(Err(Refusal::Unsupported(format!("Its changes are on {machine}. Open the thread there."))));
         }
         if matches!(method, "commands" | "names" | "here") {
@@ -763,6 +774,14 @@ impl Home {
             let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
             let (path, before) = (p["path"].as_str().unwrap_or("").to_owned(), p["before"] == true);
             self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::picture(&folder, &path, before)))); });
+            return None;
+        }
+        if method == "file" {
+            if !self.web { return Some(Err(Refusal::Unsupported("Use Mallee in a terminal for it.".into()))); }
+            if o.t.row.koala || o.folder().is_empty() { return Some(Err(Refusal::Unsupported("This thread has no checkout.".into()))); }
+            let (folder, tx, id) = (o.folder().to_owned(), s.tx.clone(), id.clone());
+            let path = p["path"].as_str().unwrap_or("").to_owned();
+            self.phone.work.go(move || { let _ = tx.send(Msg::Home(News::Reviewed(id, crate::phone_review::file(&folder, &path)))); });
             return None;
         }
         if o.starting.is_some() { return Some(Err(Refusal::Busy("Its agent is starting. Nothing was sent.".into()))); }

@@ -414,7 +414,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 #[serde(rename_all = "snake_case")]
 enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageAsk, Answer, Switch, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
-    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture }
+    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
@@ -432,7 +432,7 @@ impl Call {
     /// (no `_` here: a new call must say it. In doubt it acts)
     fn does(self) -> Does {
         match self {
-            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::Usage
+            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage
             | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook => Does::Reads,
             Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
@@ -456,10 +456,15 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         "open" if p["glance"] == true => json!({"thread": p["thread"], "glance": true}),
         "open" | "read" | "review" | "plan" | "thread_ends" => json!({"thread": p["thread"]}),
         "picture" => json!({"thread": p["thread"], "path": p["path"], "before": p["before"] == true}),
+        "file" => json!({"thread": p["thread"], "path": p["path"]}),
         "thread_end" | "thread_delete" => json!({"thread": p["thread"], "stamp": p["stamp"]}),
         "home" | "places" => json!({}),
         "older" => json!({"of": p["of"], "next": p["next"]}),
-        "search" => json!({"words": p["words"], "next": p["next"]}),
+        "search" => {
+            let mut search = json!({"words": p["words"], "next": p["next"]});
+            if let Some(t) = p.get("thread").filter(|v| !v.is_null()) { search["thread"] = t.clone(); }
+            search
+        }
         "rename" => json!({"thread": p["thread"], "name": p["name"]}),
         "mark" => {
             let mut mark = json!({"thread": p["thread"]});
@@ -2156,6 +2161,8 @@ mod tests {
         assert_eq!(passed("thread_delete", &json!({"thread": "claude:c1", "stamp": "a1", "file": "/x"})).unwrap(), json!({"thread": "claude:c1", "stamp": "a1"}));
         assert_eq!(passed("rename", &json!({"thread": "claude:c1", "name": "Till", "pane": "%1"})).unwrap(), json!({"thread": "claude:c1", "name": "Till"}));
         assert_eq!(passed("search", &json!({"words": "kettle", "folders": ["/x"]})).unwrap(), json!({"words": "kettle", "next": null}));
+        assert_eq!(passed("search", &json!({"words": "kettle", "thread": "claude:c1", "folders": ["/x"]})).unwrap(), json!({"words": "kettle", "next": null, "thread": "claude:c1"}));
+        assert_eq!(passed("file", &json!({"thread": "claude:c1", "path": "src/lib.rs", "extra": 1})).unwrap(), json!({"thread": "claude:c1", "path": "src/lib.rs"}));
         assert_eq!(passed("older", &json!({"of": "hidden", "next": "5 claude:c1"})).unwrap(), json!({"of": "hidden", "next": "5 claude:c1"}));
         assert_eq!(passed("plan_start", &json!({"version": "v1", "text": "x"})).unwrap(), json!({"thread": null, "target": null, "version": "v1"}));
         let comment = json!({"line": "2. Water", "words": "Twice", "n": 2});
@@ -2175,7 +2182,7 @@ mod tests {
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
         assert_eq!(acts, ["say", "queue", "interrupt", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
-        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "picture", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
+        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));

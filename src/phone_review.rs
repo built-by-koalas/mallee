@@ -234,6 +234,39 @@ pub(crate) fn picture(folder: &str, path: &str, before: bool) -> Result<Value, S
     })
 }
 
+/// An open file of this checkout for the Changes/Review reader: never one kept shut, ignored, or outside the checkout.
+pub(crate) fn file(folder: &str, path: &str) -> Result<Value, String> {
+    use std::path::Component;
+    const NOT: &str = "This file can't be shown here.";
+    if shut(path) || path.is_empty() || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(NOT.into());
+    }
+    let root = alone::checkout_status(folder, folder).map(|t| PathBuf::from(t.path)).unwrap_or_else(|| PathBuf::from(folder));
+    if crate::names::holds_home(&root) || !within(&root, path) { return Err(NOT.into()); }
+    if !root.join(path).symlink_metadata().is_ok_and(|m| m.is_file()) { return Err(NOT.into()); }
+    if !alone::checkout_files(&root).unwrap_or_else(|_| alone::files_under(&root)).iter().any(|p| p == path) {
+        return Err(NOT.into());
+    }
+    if pictured(path) {
+        return match on_disk(&root, path)? {
+            None => Err(NOT.into()),
+            Some(Err(size)) => Ok(json!({"file": path, "rows": [], "cut": false, "picture": {"size": size, "why": format!("Too big to show: at most {} MB.", PICTURE >> 20)}})),
+            Some(Ok(bytes)) => Ok(json!({"file": path, "rows": [], "cut": false, "picture": shown(&bytes)})),
+        };
+    }
+    let raw = alone::checkout_file(&root, path)?;
+    let mut rows = Vec::new();
+    let mut cut = false;
+    for r in &raw {
+        if rows.len() >= ALL_ROWS { cut = true; break; }
+        let mut text: String = r.text.chars().take(WIDE).collect();
+        if text.len() < r.text.len() { text.push('…'); }
+        let kind = if r.new.is_some() { "same" } else { "skip" };
+        rows.push(json!({"kind": kind, "new": r.new, "text": text}));
+    }
+    Ok(json!({"file": path, "rows": rows, "cut": cut}))
+}
+
 /// Where this file of the change is read, what it is compared with, and where its new side is when that isn't the disk.
 /// An error for any path that isn't one of the change's.
 fn changed(folder: &str, path: &str) -> Result<(PathBuf, String, Option<String>), String> {

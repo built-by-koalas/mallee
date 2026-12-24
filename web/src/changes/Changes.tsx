@@ -8,13 +8,14 @@ import { Tip } from "../ui/Tip.tsx";
 import type { Link } from "../link.ts";
 import { DiffGap, DiffLine, extOf, FileIcon, useScrollable } from "../pieces/Cards.tsx";
 import { Empty, Rows } from "../pieces/Empty.tsx";
-import { Pictures } from "./Pictures.tsx";
+import { Pictures, One, sideOf, type Side as PictureSide } from "./Pictures.tsx";
 import { Top } from "../Top.tsx";
-import type { Changes as ChangesData, DiffRow, ThreadId } from "../wire.ts";
+import type { Calls, Changes as ChangesData, DiffRow, ThreadId } from "../wire.ts";
 import {
   diffRowNumber,
   diffRowSign,
   fileEntries,
+  fileParts,
   across,
   between,
   byFile,
@@ -23,6 +24,7 @@ import {
   fileList,
   hashOf,
   nextAt,
+  sameFile,
   stepOf,
   TREE_FROM,
   treeRows,
@@ -51,6 +53,8 @@ export interface ChangesProps {
   pane?: true;
   /** It becomes another one whenever its agent changed files: read them again then, and keep the reader's place. */
   mark: string;
+  /** A file opened from Find or a link: scrolled to in Changes if changed, else shown read-only here. */
+  file?: string | undefined;
 }
 
 const FILES_PAGE = 40;
@@ -168,13 +172,15 @@ const FileCard = memo(function FileCard(props: {
   folded: boolean;
   two: boolean;
   onFold: (path: string, folded: boolean) => void;
-  onLook: (path: string, hash: string | undefined) => void;
+  onLook?: ((path: string, hash: string | undefined) => void) | undefined;
   /** words for the message being written; none: nothing can be written to this thread */
   onSay?: ((words: string) => void) | undefined;
   ask: Link["ask"];
   /** a changed picture's card alone has these two: no other is drawn again for them */
   thread?: ThreadId | undefined;
   mark?: string | undefined;
+  picture?: PictureSide | undefined;
+  readOnly?: true;
 }): JSX.Element {
   const { parts, looked, folded } = props;
   const entry = parts[0]!;
@@ -239,17 +245,20 @@ const FileCard = memo(function FileCard(props: {
             <Icon of="copy" />
           </button>
         </Tip>
-        <Counts added={added} removed={removed} told={toldOf(parts)} />
-        <Tip words="Looked at">
-          <button type="button" class="sign ch-sign ch-look" aria-pressed={looked === "yes"} onClick={() => { props.onLook(entry.path, looked === "yes" ? undefined : hashOf(parts)); stay(); }}>
-            <Icon of={looked === "yes" ? "tick" : "ring"} />
-          </button>
-        </Tip>
+        <Counts added={added} removed={removed} told={props.readOnly ? "" : toldOf(parts)} />
+        {props.onLook && (
+          <Tip words="Looked at">
+            <button type="button" class="sign ch-sign ch-look" aria-pressed={looked === "yes"} onClick={() => { props.onLook!(entry.path, looked === "yes" ? undefined : hashOf(parts)); stay(); }}>
+              <Icon of={looked === "yes" ? "tick" : "ring"} />
+            </button>
+          </Tip>
+        )}
       </header>
       {about !== undefined && about.lines === undefined && form}
       {looked === "since" && <p class="ch-card-why">Changed since you looked at it.</p>}
-      {!folded && props.thread !== undefined && !entry.gone && <Pictures thread={props.thread} mark={props.mark ?? ""} ask={props.ask} path={entry.path} from={entry.from} blob={entry.blob} was={entry.was} deleted={entry.change === "deleted"} />}
-      {!folded && (props.thread === undefined || entry.gone) && (
+      {!folded && props.picture !== undefined && <One of={props.picture} words="File" path={entry.path} />}
+      {!folded && props.picture === undefined && props.thread !== undefined && !entry.gone && <Pictures thread={props.thread} mark={props.mark ?? ""} ask={props.ask} path={entry.path} from={entry.from} blob={entry.blob} was={entry.was} deleted={entry.change === "deleted"} />}
+      {!folded && props.picture === undefined && (props.thread === undefined || entry.gone) && (
         <>
           {!lines && <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : parts.some((p) => p.cut) ? "Its lines aren’t shown here." : "No lines of it changed."}</p>}
           <div
@@ -293,8 +302,10 @@ const FileCard = memo(function FileCard(props: {
 });
 
 /** What a thread changed, read only. Refreshes one request at a time when `mark` changes, keeping the reader's place. */
-export const Changes = memo(function Changes({ thread, title, ask, up, mark, pane, onSay }: ChangesProps): JSX.Element {
+export const Changes = memo(function Changes({ thread, title, ask, up, mark, pane, file, onSay }: ChangesProps): JSX.Element {
   const [view, setView] = useState<{ thread: ThreadId; changes?: ChangesData; entries?: readonly FileEntry[]; error?: string }>({ thread });
+  const [openedFile, setOpenedFile] = useState<{ thread: ThreadId; path: string; result?: Calls["file"]["result"]; picture?: PictureSide; error?: string }>();
+  const [fileRetry, setFileRetry] = useState(0);
   const [limit, setLimit] = useState(FILES_PAGE);
   /** the list of files, where it is folded away */
   const [folded, setListed] = useState(false);
@@ -516,6 +527,41 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
     card.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
   };
 
+  const matchedIdx = file !== undefined ? cards.findIndex((parts) => sameFile(file, parts[0]!.path)) : -1;
+  const matchedCardId = matchedIdx >= 0 ? cards[matchedIdx]![0]!.id : undefined;
+  const matchedPath = matchedIdx >= 0 ? cards[matchedIdx]![0]!.path : undefined;
+  const jumpedFor = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (file === undefined) { jumpedFor.current = undefined; return; }
+    if (matchedCardId === undefined || matchedPath === undefined) return;
+    if (matchedIdx >= limit) setLimit(matchedIdx + 1);
+    const key = `${thread}:${file}`;
+    if (jumpedFor.current === key) return;
+    jumpedFor.current = key;
+    setFolds((was) => (was.get(matchedPath) === false ? was : new Map(was).set(matchedPath, false)));
+    requestAnimationFrame(() => jumpTo(matchedCardId));
+  }, [thread, file, matchedIdx, matchedCardId, matchedPath, limit]);
+
+  const reviewReady = changes !== undefined || current.error !== undefined;
+  useEffect(() => {
+    if (file === undefined || !reviewReady || matchedIdx >= 0) {
+      setOpenedFile(undefined);
+      return;
+    }
+    if (!up) return;
+    let on = true;
+    setOpenedFile({ thread, path: file });
+    void ask("file", { thread, path: file }).then(async (told) => {
+      if (!on) return;
+      if ("error" in told) return setOpenedFile({ thread, path: file, error: told.error });
+      const pic = told.result.picture ? await sideOf(told.result.picture) : undefined;
+      if (!on) return;
+      setOpenedFile({ thread, path: file, result: told.result, ...(pic !== undefined && { picture: pic }) });
+      requestAnimationFrame(() => jumpTo("ch-file-open"));
+    });
+    return () => { on = false; };
+  }, [ask, thread, file, reviewReady, matchedIdx >= 0, up, fileRetry]);
+
   const fileRow = (file: FileListItem, depth?: number): JSX.Element => (
     <li key={file.path} style={depth === undefined ? undefined : { paddingLeft: `${depth * 16}px` }}>
       <button
@@ -549,7 +595,7 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
     </Top>
   );
 
-  if (changes === undefined) {
+  if (changes === undefined && !(file !== undefined && current.error !== undefined)) {
     if (current.error !== undefined) {
       return (
         <>
@@ -576,10 +622,54 @@ export const Changes = memo(function Changes({ thread, title, ask, up, mark, pan
     );
   }
 
-  const note = findingsNote(openFindings(changes));
+  const note = changes ? findingsNote(openFindings(changes)) : "";
   const findingsLine = note !== "" ? <p class="ch-findings">{note}</p> : undefined;
 
-  if (entries.length === 0 && changes.files === 0) {
+  if (file !== undefined && reviewReady && matchedIdx < 0) {
+    const shown = openedFile?.thread === thread && openedFile.path === file ? openedFile : undefined;
+    const parts = fileParts(file);
+    const back = entries.length > 0 ? <Go class="plain" to={{ at: "changes", thread }}>Back to changes</Go> : <Go class="plain" to={{ at: "thread", thread }}>Back to the thread</Go>;
+    return (
+      <>
+        {head}
+        <div class="scroll" ref={scrollRef} tabIndex={0} role="region" aria-label={file}>
+          <div class={wraps ? "ch-wide ch-wrap" : "ch-wide"}>
+            <div class={pane ? "ch-bar ch-stays" : "ch-bar"}>
+              <span>{back}</span>
+              <Tip words="Wrap long lines">
+                <button type="button" class="sign ch-sign" aria-pressed={wraps} onClick={() => set("mallee.wrap", !wraps, setWraps)}><Icon of="wrap" /></button>
+              </Tip>
+            </div>
+            {shown?.error !== undefined ? (
+              <Empty title="This file can’t be shown here">
+                <p>{shown.error}</p>
+                <p class="ch-empty-act">
+                  <button type="button" class="plain" onClick={() => setFileRetry((n) => n + 1)}>Try again</button>{" "}
+                  {back}
+                </p>
+              </Empty>
+            ) : shown?.result === undefined ? (
+              <Rows count={6} label={`Loading ${file}`} />
+            ) : (
+              <FileCard
+                parts={[{ id: "ch-file-open", path: shown.result.file, base: parts.base, dir: parts.dir, added: 0, removed: 0, title: "", why: "", rows: shown.result.rows, cut: shown.result.cut }]}
+                looked="no"
+                folded={folds.get(shown.result.file) ?? false}
+                two={false}
+                onFold={onFold}
+                onSay={onSay && said}
+                ask={ask}
+                picture={shown.picture}
+                readOnly
+              />
+            )}
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  if (changes === undefined || (entries.length === 0 && changes.files === 0)) {
     return (
       <>
         {head}

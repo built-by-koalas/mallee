@@ -51,6 +51,7 @@ export interface Sought {
   /** what it was looked for: an answer never stands under other words */
   words: string;
   threads: Listed[];
+  files: string[];
   said: Said[];
   looked: number;
   of: number;
@@ -59,13 +60,13 @@ export interface Sought {
 }
 
 /** Looks through all threads, part after part, and tells each. Nothing is asked any more once `wanted` says no. */
-export async function look(ask: FindAsk, words: string, wanted: () => boolean, tell: (sought: Sought) => void, wait = 500): Promise<void> {
-  let sought: Sought = { words, threads: [], said: [], looked: 0, of: 0, at: "looks" };
+export async function look(ask: FindAsk, words: string, wanted: () => boolean, tell: (sought: Sought) => void, wait = 500, thread?: ThreadId): Promise<void> {
+  let sought: Sought = { words, threads: [], files: [], said: [], looked: 0, of: 0, at: "looks" };
   let next: string | undefined;
   let busy = 0;
   tell(sought);
   do {
-    const told = await ask("search", { words, ...(next !== undefined && { next }) });
+    const told = await ask("search", { words, ...(next !== undefined && { next }), ...(thread !== undefined && { thread }) });
     if (!wanted()) return;
     // Two others look at this moment: a little later it is this one's turn.
     if ("error" in told && told.code === "busy" && ++busy < 20) {
@@ -82,7 +83,7 @@ export async function look(ask: FindAsk, words: string, wanted: () => boolean, t
     // (a part that ends where it began would be asked for for ever)
     const more = result.next !== undefined && result.next !== next;
     next = result.next;
-    sought = { words, threads: adds(sought.threads, result.threads), said, looked: result.looked, of: result.of, at: !more ? "done" : said.length >= ENOUGH ? "enough" : "looks" };
+    sought = { words, threads: adds(sought.threads, result.threads), files: result.files ?? sought.files, said, looked: result.looked, of: result.of, at: !more ? "done" : said.length >= ENOUGH ? "enough" : "looks" };
     tell(sought);
   } while (sought.at === "looks");
 }
