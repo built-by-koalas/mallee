@@ -5735,7 +5735,7 @@ fn dashboard(app: &App, frame: &mut Frame) {
     });
     let marks = in_hand.is_some_and(|r| app.marks_first(r));
     // (one from another machine comes without its choices where only a terminal answers it: InboxPreview::read)
-    let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key)?.asks.as_ref().filter(|a| (r.machine != "local" || !crate::asks::unread(&r.agent, a)) && !mallee::plan::claudes(&r.agent, a)))
+    let inline = in_hand.filter(|r| !card && r.state == "asks" && !app.sending_choice.contains(&r.key)).and_then(|r| app.details.get(&r.key).and_then(|d| d.asks.as_ref().filter(|a| (r.machine != "local" || mallee::wired::is(&d.pane) || !crate::asks::unread(&r.agent, a)) && !mallee::plan::claudes(&r.agent, a))))
         .filter(|a| a.tabs.is_empty() && a.ticked.is_empty() && (1..=9).contains(&a.options.len()))
         .map(|a| {
             let q = crate::Question { pick: preview.map(|n| n as usize - 1), ..Default::default() };

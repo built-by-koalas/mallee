@@ -289,6 +289,20 @@ pub(super) fn drawn(app: &mut App, asks: Asks) {
 /// The question in front has stood there so long.
 fn stood(app: &App, ms: u64) { app.question.up.set(Some(Instant::now() - Duration::from_millis(ms))); }
 
+/// agy's screen rules call an approval with no box drawn over it cut off. A thread with no terminal has no box.
+#[test]
+fn a_question_of_a_thread_with_no_terminal_is_answered_here() {
+    alone("a_question_of_a_thread_with_no_terminal_is_answered_here", || {
+        let (mut app, _tx) = app();
+        let ask = Asks { prompt: Some("1".into()), text: "Allow it? Ran echo stand-1".into(), options: ["Allow once", "Allow always", "Reject once"].map(String::from).into(), numbered: true, ..Default::default() };
+        app.session.agent = "agy".into();
+        app.session.state.asks = Some(ask);
+        assert!(app.there().is_some(), "on a screen it would be");
+        app.session.target.lock().unwrap().pane = "w-abc123".into();
+        assert_eq!(app.there(), None);
+    });
+}
+
 /// A move takes a start of its agent. It hangs here: the screen is drawn all the same, says so, and takes no second one.
 #[test]
 fn the_screen_draws_while_a_move_hangs() {
