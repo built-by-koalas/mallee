@@ -248,7 +248,7 @@ const FileCard = memo(function FileCard(props: {
       </header>
       {about !== undefined && about.lines === undefined && form}
       {looked === "since" && <p class="ch-card-why">Changed since you looked at it.</p>}
-      {!folded && props.thread !== undefined && !entry.gone && <Pictures thread={props.thread} mark={props.mark ?? ""} ask={props.ask} path={entry.path} from={entry.from} blob={entry.blob} deleted={entry.change === "deleted"} />}
+      {!folded && props.thread !== undefined && !entry.gone && <Pictures thread={props.thread} mark={props.mark ?? ""} ask={props.ask} path={entry.path} from={entry.from} blob={entry.blob} was={entry.was} deleted={entry.change === "deleted"} />}
       {!folded && (props.thread === undefined || entry.gone) && (
         <>
           {!lines && <p class="ch-card-empty">{entry.gone ? "It is as it was before the changes." : parts.some((p) => p.cut) ? "Its lines aren’t shown here." : "No lines of it changed."}</p>}

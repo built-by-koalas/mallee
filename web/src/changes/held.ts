@@ -2,10 +2,10 @@ import type { Calls } from "../wire.ts";
 
 type Told = Calls["picture"]["result"];
 
-/** What a side's answer is held by: the same while its bytes are. `blob`: git's id of the new side. A deleted file has
- *  none and changes no more; where the server says neither, `mark` stands for it. */
-export function keyOf(of: { thread: string; path: string; before: boolean; blob: string | undefined; deleted: boolean; mark: string }): string {
-  return [of.thread, of.before, of.path, of.blob ?? (of.deleted ? "" : of.mark)].join("\0");
+/** What a side's answer is held by: the same while its bytes are. `was` and `blob`: git's ids of the old side and of
+ *  the new one. A deleted file has no new one and changes no more; where the server says neither, `mark` stands for it. */
+export function keyOf(of: { thread: string; path: string; before: boolean; blob: string | undefined; was?: string | undefined; deleted: boolean; mark: string }): string {
+  return [of.thread, of.before, of.path, (of.before ? of.was : of.blob) ?? (of.deleted ? "" : of.mark)].join("\0");
 }
 
 /** Answers kept so that a picture that comes into view again isn't asked for again: the latest used, up to `most` bytes. */

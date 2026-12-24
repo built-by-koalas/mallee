@@ -19,6 +19,8 @@ export interface FileEntry {
   from?: string;
   /** a picture's: another whenever its bytes are */
   blob?: string;
+  /** its old side's, in the change's base */
+  was?: string;
   /** open findings on this part; missing: none */
   open?: number;
   /** it was here as the page was opened, and has no changes any more */
@@ -69,6 +71,7 @@ export function fileEntries(changes: Changes): FileEntry[] {
       rows: stop.rows,
       cut: stop.cut,
       ...(stop.blob !== undefined && { blob: stop.blob }),
+      ...(stop.was !== undefined && { was: stop.was }),
       ...(stop.change !== undefined && { change: stop.change }),
       ...(stop.from !== undefined && { from: stop.from }),
       ...(stop.findings?.some((f) => f.state === "open") && { open: stop.findings.filter((f) => f.state === "open").length }),

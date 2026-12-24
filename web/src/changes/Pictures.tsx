@@ -63,7 +63,7 @@ function One({ of, words, path }: { of: Side; words: string; path: string }): JS
 /** A changed picture, as it was beside as it is. Drawn only while it is near the view; asked for again only when its
  *  bytes are others, and what is shown stays until the new one is there. `from`: a renamed one's old name, where its old
  *  side is. */
-export function Pictures({ thread, path, from, blob, deleted, ask, mark }: { thread: ThreadId; path: string; from: string | undefined; blob: string | undefined; deleted: boolean; ask: Link["ask"]; mark: string }): JSX.Element {
+export function Pictures({ thread, path, from, blob, was, deleted, ask, mark }: { thread: ThreadId; path: string; from: string | undefined; blob: string | undefined; was: string | undefined; deleted: boolean; ask: Link["ask"]; mark: string }): JSX.Element {
   const box = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [sides, setSides] = useState<Sides>();
@@ -73,7 +73,7 @@ export function Pictures({ thread, path, from, blob, deleted, ask, mark }: { thr
     watch.observe(box.current!);
     return () => watch.disconnect();
   }, []);
-  const keys = [true, false].map((before) => keyOf({ thread, path: before ? (from ?? path) : path, before, blob, deleted, mark }));
+  const keys = [true, false].map((before) => keyOf({ thread, path: before ? (from ?? path) : path, before, blob, was, deleted, mark }));
   useEffect(() => {
     const it = box.current!;
     if (!near) {

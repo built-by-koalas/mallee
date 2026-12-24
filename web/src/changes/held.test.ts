@@ -24,3 +24,10 @@ test("no more is held than the ceiling, and what was used longest ago goes first
   held.put("huge", of(11));
   assert.equal(held.get("huge"), undefined);
 });
+
+test("the old side is held by its own id: after a rebase with the same new bytes it is asked for again", () => {
+  const old = { ...side, before: true, was: "w1" };
+  assert.notEqual(keyOf(old), keyOf({ ...old, was: "w2" }));
+  assert.equal(keyOf(old), keyOf({ ...old, blob: "b2", mark: "2" }));
+  assert.equal(keyOf(side), keyOf({ ...side, was: "w2" }));
+});
