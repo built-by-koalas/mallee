@@ -22,6 +22,7 @@ import type { Desk, Sent } from "./desk.ts";
 import { goesFrom, mayWrite, meantFor } from "./desk.ts";
 import { Answered } from "./cards/Answered.tsx";
 import { Plan } from "./cards/Plan.tsx";
+import { above } from "./cards/plan.ts";
 import { QuestionCard } from "./cards/Question.tsx";
 import { RestPlan } from "./cards/Rest.tsx";
 import type { Link } from "./link.ts";
@@ -43,6 +44,8 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   const { sent, goes } = desk.box(open.thread);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
+  /** The plan that the question's card shows whole. */
+  const [asked, setAsked] = useState<string>();
   // Canvas: a part is folded at its heading's sign.
   const [shut, setShut] = useState<ReadonlySet<string>>(new Set<string>());
   const fold = useCallback((id: string) => setShut((was) => {
@@ -58,6 +61,7 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   }
   const last = all.at(-1);
   const whole = replies(all, state?.busy === true);
+  const twice = above(all, asked);
   const foot = useMemo(() => feet(entries ?? [], state?.busy === true), [entries, state?.busy]);
   const footOf = (b: Block) => foot.get(b.turns.find((t) => foot.has(t.n))?.n ?? -1);
   // (a reply's foot stands in one line with its Copy; only a turn that ends in no reply has a line of its own)
@@ -78,12 +82,12 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
   return (
     <Helpers.Provider value={state?.helpers ?? []}>
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => hidden?.has(b.id) ? null : <Fragment key={b.id}><BlockView block={b} {...(b.kind === "person" && { shut: shut.has(b.id), onFold: fold })} reply={whole.get(b.id)} stats={rules ? heads.get(b.id) : footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
+    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => hidden?.has(b.id) ? null : <Fragment key={b.id}><BlockView block={b} inQuestion={b.id === twice} {...(b.kind === "person" && { shut: shut.has(b.id), onFold: fold })} reply={whole.get(b.id)} stats={rules ? heads.get(b.id) : footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
       {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {writing !== undefined && <Writing text={writing} />}
-      {state && !open.asked && !open.refused && <QuestionCard thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
+      {state && !open.asked && !open.refused && <QuestionCard onPlan={setAsked} thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
       {state?.plan && state.target && !open.asked && !open.refused && !state.asks && !state.busy && !state.starting && !state.stopping && state.pending === undefined && sent.length === 0
         && <RestPlan thread={open.thread} state={state} target={state.target} ask={ask} up={up} />}
       {state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
@@ -417,13 +421,15 @@ interface BlockProps {
   /** of a message of yours: its part is folded, and how to fold it */
   shut?: boolean;
   onFold?: (id: string) => void;
+  /** its plan stands whole in the question below */
+  inQuestion?: boolean;
 }
 
 const BlockView = memo(
-  function BlockView({ block, folder, live, agent, reply, stats, shut, onFold }: BlockProps) {
+  function BlockView({ block, folder, live, agent, reply, stats, shut, onFold, inQuestion }: BlockProps) {
     const t = block.turns[0];
     if (!t) return null;
-    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} stats={stats} />}<Plan turn={t} agent={agent} /></>;
+    if (t.plan) return <>{block.kind === "prose" && <Markdown text={t.text} reply={reply} stats={stats} />}{!inQuestion && <Plan turn={t} agent={agent} />}</>;
     switch (block.kind) {
       case "person":
         return <Person text={t.text} files={t.added} stats={stats} {...(onFold && { shut, fold: () => onFold(block.id) })} />;
@@ -450,7 +456,7 @@ const BlockView = memo(
         return <Work block={block} folder={folder} live={live} agent={agent} />;
     }
   },
-  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply && a.stats === b.stats && a.shut === b.shut,
+  (a, b) => sameBlock(a.block, b.block) && a.folder === b.folder && a.live === b.live && a.agent === b.agent && a.reply === b.reply && a.stats === b.stats && a.shut === b.shut && a.inQuestion === b.inQuestion,
 );
 
 /** The work between two of the agent's words: one line, and what it was when opened. */
