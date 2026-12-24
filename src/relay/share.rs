@@ -203,25 +203,45 @@ pub(super) fn sent(db: &Connection, conversation: &str, words: &str, after: i64)
 }
 
 /// Whether message `turn` of the conversation is one the person sent. It uses up one send, the oldest of these
-/// words made before that message, and that send stands for no other message.
+/// words made before that message, and that send stands for no other message. No send stays open for a later
+/// message to take: those older than the one taken are dropped, and a message that is none of them uses up the
+/// oldest. Where in doubt the words are held.
+/// The caller asks for EVERY message of the person's, in order, from when the send was made, and takes an error
+/// for no.
 pub(super) fn claim(db: &Connection, conversation: &str, turn: i64, words: &str) -> Result<bool, String> {
     db.execute_batch(SENT).map_err(|e| e.to_string())?;
     let e = |e: rusqlite::Error| e.to_string();
-    let had: Option<String> = db
+    let tx = db.unchecked_transaction().map_err(e)?;
+    // (writes first, so two readers at once can't both read before either writes)
+    let took: Option<i64> = tx
+        .query_row(
+            "UPDATE thread_sent SET turn=?2 WHERE turn IS NULL AND id=(SELECT id FROM thread_sent
+                 WHERE conversation=?1 AND words=?3 AND turn IS NULL AND after<?2 ORDER BY id LIMIT 1)
+             AND NOT EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn=?2) RETURNING id",
+            params![conversation, turn, words],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(e)?;
+    match took {
+        Some(id) => tx.execute(
+            "DELETE FROM thread_sent WHERE conversation=?1 AND turn IS NULL AND after<?2 AND id<?3",
+            params![conversation, turn, id],
+        ),
+        None => tx.execute(
+            "UPDATE thread_sent SET turn=?2 WHERE id=(SELECT id FROM thread_sent
+                 WHERE conversation=?1 AND turn IS NULL AND after<?2 ORDER BY id LIMIT 1)
+             AND NOT EXISTS(SELECT 1 FROM thread_sent WHERE conversation=?1 AND turn=?2)",
+            params![conversation, turn],
+        ),
+    }
+    .map_err(e)?;
+    let had: Option<String> = tx
         .query_row("SELECT words FROM thread_sent WHERE conversation=?1 AND turn=?2", params![conversation, turn], |r| r.get(0))
         .optional()
         .map_err(e)?;
-    if let Some(had) = had {
-        return Ok(had == words);
-    }
-    // (one statement, so two readers at once can't both have it)
-    db.execute(
-        "UPDATE thread_sent SET turn=?2 WHERE id=(SELECT id FROM thread_sent
-             WHERE conversation=?1 AND words=?3 AND turn IS NULL AND after<?2 ORDER BY id LIMIT 1)",
-        params![conversation, turn, words],
-    )
-    .map(|n| n == 1)
-    .map_err(e)
+    tx.commit().map_err(e)?;
+    Ok(had.is_some_and(|had| had == words))
 }
 
 /// What goes out while the agent waits. `own`: a question known to be the agent's own, with its choices.
