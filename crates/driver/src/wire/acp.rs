@@ -150,7 +150,7 @@ fn open_requests(dir: &Path, f: &mut std::fs::File) -> Vec<(u64, Value)> {
     for (n, r) in s.asked.iter().filter(|(n, _)| !s.answered.contains(n)) {
         let reply = if r["method"] != PERMISSION {
             json!({"jsonrpc": "2.0", "id": r["id"], "error": {"code": -32601, "message": "mallee does not do this", "data": {"mallee": n}}})
-        } else if s.cancelled || !busy(&s) || request(*n, r, &s.tools).asks.options.is_empty() {
+        } else if s.cancelled || !busy(&s) || request(*n, r, &s.tools, floor(dir)).asks.options.is_empty() {
             outcome(*n, r, json!({"outcome": "cancelled"}))
         } else {
             open.push((*n, r.clone()));
@@ -195,9 +195,39 @@ const SHOWN: usize = 20_000;
 /// What a command's input says of running it: the command, and where and how long.
 const RUNS: &[&str] = &["command", "cwd", "workdir", "description", "timeout", "is_background"];
 
+/// How much a mode asks before it acts; None for one mallee can't place. ("" is the agent's own default: asking.)
+fn asking(mode: &str) -> Option<u8> {
+    match mode {
+        "plan" => Some(3),
+        "" | "ask" | "default" | "build" => Some(2),
+        "edits" | "accept-edits" | "acceptEdits" => Some(1),
+        "auto" | "auto-accept" | "bypassPermissions" | "always-approve" => Some(0),
+        _ => None,
+    }
+}
+
+/// The least a mode may ask that a yes leads to: what the person set (the last `set`, else what it started in), and
+/// no more than plain asking, so that a plan can be approved.
+fn floor(dir: &Path) -> u8 {
+    let set = std::fs::read_to_string(dir.join("mode.set")).or_else(|_| super::started_in(dir)).unwrap_or_default();
+    asking(set.trim()).unwrap_or(2).min(2)
+}
+
+/// Whether a yes by this option of a change of mode goes on asking as much: the mode it leads to is told by the
+/// option's id or by the call's input, and where both name one, both must. (An id such as "allow" names none.)
+fn keeps_asking(option: &str, input: &Value, floor: u8) -> bool {
+    let told = ["mode", "modeId", "mode_id"].iter().find_map(|k| input[*k].as_str())
+        .map(|m| asking(m).filter(|_| !m.is_empty()));
+    let by_option = asking(option).filter(|_| !option.is_empty());
+    match (by_option, told) {
+        (_, Some(None)) | (None, None) => false,
+        (a, b) => a.into_iter().chain(b.flatten()).all(|r| r >= floor),
+    }
+}
+
 /// A permission as a question. The command and paths come from the request itself, not its title. A
 /// yes is offered only where all it would allow is shown.
-fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
+fn request(n: u64, r: &Value, tools: &HashMap<String, Value>, floor: u8) -> Request {
     let call = &r["params"]["toolCall"];
     let mut whole = call["toolCallId"].as_str().and_then(|id| tools.get(id)).cloned().unwrap_or_else(|| json!({}));
     merge(&mut whole, call);
@@ -259,7 +289,17 @@ fn request(n: u64, r: &Value, tools: &HashMap<String, Value>) -> Request {
     let mut opts = options(r);
     // such a one is never allowed for good
     if unknown { opts.retain(|o| o.2 != "allow_always"); }
+    // a change of mode: never for good, and once only to one that asks no less than the person set
+    let mut looser = false;
+    if kind == "switch_mode" {
+        let had = opts.iter().any(|o| o.2.starts_with("allow"));
+        opts.retain(|o| o.2.starts_with("reject") || o.2 == "allow_once" && keeps_asking(&o.1, input, floor));
+        looser = had && !opts.iter().any(|o| o.2.starts_with("allow"));
+    }
     let mut rest = None;
+    if looser && shown {
+        what += "\nWhat it would change to asks you less than the mode you set, or mallee can't place it, so it can only be refused.";
+    }
     if !shown {
         opts.retain(|o| o.2.starts_with("reject"));
         if what.chars().count() > SHOWN { rest = Some(what.clone()); }
@@ -645,7 +685,7 @@ impl Wire for Acp {
         let mut f = lock(dir).ok()?;
         let open = open_requests(dir, &mut f);
         // nothing is asked by one that has ended
-        open.first().filter(|_| alive(dir)).map(|(n, r)| request(*n, r, &seen(dir).tools))
+        open.first().filter(|_| alive(dir)).map(|(n, r)| request(*n, r, &seen(dir).tools, floor(dir)))
     }
 
     fn answer(&self, dir: &Path, id: &str, expected: &Asks, said: &str) -> Result<String, super::Unanswered> {
@@ -653,7 +693,7 @@ impl Wire for Acp {
         let open = open_requests(dir, &mut f);
         let at = open.iter().position(|(n, _)| n.to_string() == id).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
         let (n, r) = &open[at];
-        let now = request(*n, r, &seen(dir).tools);
+        let now = request(*n, r, &seen(dir).tools, floor(dir));
         if at != 0 || now.asks != *expected {
             return Err(super::Unanswered::Changed);
         }
@@ -699,7 +739,9 @@ impl Wire for Acp {
                 return Err(format!("opencode was started without asking policies and cannot be switched to {value}; start it in {value} mode"));
             }
         }
-        set_raw(dir, setting, value)
+        set_raw(dir, setting, value)?;
+        if s.kind == Kind::Mode { keep(dir, "mode.set", value)?; }
+        Ok(())
     }
 
     fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64) {

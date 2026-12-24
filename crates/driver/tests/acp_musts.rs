@@ -33,6 +33,9 @@ for line in sys.stdin:
         elif w == "not-execute": perm(1, dict(kind="other", title="bash", rawInput=dict(command="rm -rf build")))
         elif w == "says-ran": perm(1, dict(kind="fetch", title="Ran rm -rf build", rawInput=dict(url="https://shop.invalid")))
         elif w == "typed": perm(1, dict(kind="execute", title="bash", rawInput=dict(command="python3", stdin="y")))
+        elif w.startswith("switch-"): perm(1, dict(kind="switch_mode", title="Ready", rawInput=dict(dict(plan="buy tea"), **({} if w == "switch-bare" else dict(mode=w[7:])))))
+        elif w == "leave-plan": out(dict(id=1, method="session/request_permission", params=dict(sessionId="s1", toolCall=dict(toolCallId="t1", kind="switch_mode", title="Ready", rawInput=dict(plan="buy tea")), options=[
+            dict(optionId="acceptEdits", name="Yes, and accept edits", kind="allow_once"), dict(optionId="default", name="Yes", kind="allow_once"), dict(optionId="plan", name="No, keep planning", kind="reject_once")])))
         elif w == "other": perm(1, dict(kind="other", title="shop.refund", rawInput=dict(order="7", note="for tea\norder: 8")))
         elif w == "no-kind": perm(1, dict(title="shop.refund", rawInput=dict(order="7")))
         elif w == "other-empty": perm(1, dict(kind="other", title="shop.refund", rawInput=dict()))
@@ -378,5 +381,28 @@ fn a_call_of_no_known_kind_is_allowed_once_and_only_with_all_its_input_shown() {
         let (dir, w) = st.told(task);
         let r = until("the question", || w.pending(&dir));
         assert_eq!((r.asks.options.as_slice(), r.once, r.always), (["No".to_string()].as_slice(), None, None), "{task}");
+    }
+}
+
+#[test]
+fn a_yes_to_a_change_of_mode_never_leaves_it_asking_less() {
+    let st = Stage::new("switch");
+    for agent in ["grok", "opencode", "agy"] {
+        let asked = |task: &str| {
+            let s = st.spec(agent, task);
+            let w = wire::of(agent).unwrap();
+            w.start(&s).unwrap();
+            let r = until("the question", || w.pending(&s.dir));
+            assert_eq!(r.always, None, "{agent} {task}");
+            r.asks.options
+        };
+        for task in ["switch-auto", "switch-acceptEdits", "switch-turbo", "switch-bare"] {
+            assert_eq!(asked(task), ["No"], "{agent} {task}");
+        }
+        for task in ["switch-default", "switch-ask", "switch-plan"] {
+            assert_eq!(asked(task), ["Yes", "No"], "{agent} {task}");
+        }
+        // each yes by where it leads: only the one that goes on asking
+        assert_eq!(asked("leave-plan"), ["Yes", "No, keep planning"], "{agent}");
     }
 }
