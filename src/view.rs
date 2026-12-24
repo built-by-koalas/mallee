@@ -284,7 +284,9 @@ pub(super) fn question_body(q: &crate::Question, a: &crate::types::Asks, own: Op
     let turn = if crate::sub::leave(a) { "↪ " } else { "" };
     // (its agent's words have no hidden sign left in them: the mark is ours)
     let mut parts = if q.no_cursor.get() { a.text.split(SMALL).collect() } else { vec![a.text.as_str()] }.into_iter();
-    let asked = question_lines(&crate::sub::drawn(parts.next().unwrap_or_default().trim_end()), usize::MAX);
+    let text = parts.next().unwrap_or_default();
+    let marked = (!turn.is_empty() && text.lines().any(|l| l.ends_with([' ', '\t']))).then(|| mallee::wired::marked(text));
+    let asked = question_lines(&crate::sub::drawn(marked.as_deref().unwrap_or(text).trim_end()), usize::MAX);
     let small = parts.map(|p| (crate::sub::drawn(p.trim_end()), Some(grey())));
     for (line, said_small) in asked.into_iter().map(|l| (l, None)).chain(small) {
         // a diff's numbered lines in its colours, as the agent shows them
@@ -7242,6 +7244,9 @@ pub(crate) mod tests {
             all[..super::question_text(&all)].iter().map(|(l, _)| l.to_string()).collect::<Vec<_>>()
         };
         let asks = |command: &str, w| rows(&format!("Bash command\n{command}\nDo you want to proceed?"), &["Yes", "No"], w);
+        // A helper's card and the Inbox draw the question directly, without the open thread's fields.
+        assert_eq!(rows("Allow it? Edit\nold:\n  line\nnew:\n  line  ", &["Yes", "No"], 60),
+            ["Allow it? Edit", "old:", "  line", "new:", "  line ‹2 spaces›"]);
         assert_eq!(asks("echo\nrm -rf ~", 60), ["Bash command", "echo", "rm -rf ~", "Do you want to proceed?"]);
         assert_eq!(asks("if true\n    rm -rf ~", 60)[1..3], ["if true", "    rm -rf ~"]);
         assert_eq!(asks("echo\n\nrm -rf ~", 60)[1..4], ["echo", "", "rm -rf ~"]);

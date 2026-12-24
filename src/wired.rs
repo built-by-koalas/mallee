@@ -449,10 +449,10 @@ pub(crate) fn turn_of(dir: &std::path::Path) -> usize {
 /// The request's reason as a card draws it, on one line.
 pub fn one_line_reason(reason: &str) -> String { marked(&reason.replace("\\n", " ⏎ ")) }
 
-/// An agent's words in a question as they are drawn (what is judged and answered is untouched): a run of more than
-/// 8 spaces as a mark with its number, so none of it is pushed out of sight. A line set in stays set in.
+/// Mark long runs of spaces and the blanks a screen would trim off each line. Only for drawing.
 pub fn marked(text: &str) -> String {
-    let line = |l: &str| {
+    let line = |raw: &str| {
+        let l = raw.trim_end_matches([' ', '\t']);
         let lead = l.len() - l.trim_start_matches(' ').len();
         let mut out = if lead > 8 { format!("  ‹{lead} spaces›") } else { l[..lead].to_string() };
         let mut run = 0;
@@ -460,6 +460,12 @@ pub fn marked(text: &str) -> String {
             if c == ' ' { run += 1; continue; }
             if run > 8 { out += &format!(" ‹{run} spaces› "); } else { out.extend(std::iter::repeat_n(' ', run)); }
             (run, _) = (0, out.push(c));
+        }
+        if l.is_empty() && !raw.is_empty() { out.push(' '); }
+        for blanks in raw.as_bytes()[l.len()..].chunk_by(|a, b| a == b) {
+            let what = if blanks[0] == b' ' { "space" } else { "tab" };
+            let plural = if blanks.len() == 1 { "" } else { "s" };
+            out += &format!(" ‹{} {what}{plural}›", blanks.len());
         }
         out
     };
@@ -471,7 +477,7 @@ pub fn marked(text: &str) -> String {
 pub fn split(q: &wire::Request) -> Option<(String, String)> {
     let command = q.command.as_deref()?;
     let rest = q.asks.text.strip_prefix("Allow it? Ran ")?.strip_prefix(command)?;
-    (rest.is_empty() || rest.starts_with('\n')).then(|| (command.to_string(), rest.trim_start_matches('\n').to_string()))
+    (rest.is_empty() || rest.starts_with('\n')).then(|| (marked(command), rest.trim_start_matches('\n').to_string()))
 }
 
 /// What a card draws apart from a question's text, all of it fields of the pending request.
@@ -739,6 +745,15 @@ mod tests {
     fn long_runs_of_spaces_are_drawn_as_marks() {
         let many = " ".repeat(200);
         assert_eq!(marked(&format!("  note:{many}in: /etc\n{many}why: no\n  a    b")), "  note: ‹200 spaces› in: /etc\n  ‹200 spaces›why: no\n  a    b");
+    }
+
+    #[test]
+    fn the_card_marks_trailing_spaces_in_edits_paths_and_commands() {
+        assert_eq!(marked("old:\n  line\nnew:\n  line  \npath: /work/report "), "old:\n  line\nnew:\n  line ‹2 spaces›\npath: /work/report ‹1 space›");
+        assert_eq!(marked("   \n\nend\t "), "  ‹3 spaces›\n\nend ‹1 tab› ‹1 space›");
+        let mut q = wire::Request { command: Some("echo a  \necho b ".into()), ..Default::default() };
+        q.asks.text = "Allow it? Ran echo a  \necho b ".into();
+        assert_eq!(split(&q).unwrap().0, "echo a ‹2 spaces›\necho b ‹1 space›");
     }
 
     #[test]
