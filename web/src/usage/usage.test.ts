@@ -117,7 +117,9 @@ test("sortAgents follows approved order", () => {
 test("totals, labels, prices date and footers match approved strings", () => {
   const now = new Date(2026, 11, 23, 12, 0);
   assert.equal(fmtDayLabel("2026-12-23", now), "Today");
-  assert.equal(fmtDayLabel("2026-12-22", now), "Tue 22 Dec");
+  assert.equal(fmtDayLabel("2026-12-22", now), "Yesterday");
+  assert.equal(fmtDayLabel("2026-12-21", now), "Mon 21 Dec");
+  assert.equal(fmtDayLabel("2026-11-30", new Date(2026, 11, 1, 0, 5)), "Yesterday");
   assert.equal(fmtPricesDate("2026-12-23"), "23 Dec");
   assert.equal(ownCostText([{ from: "opencode", usd: 6.62, replies: 4 }, { from: "pi", usd: 2.1, replies: 2 }]), "opencode $6.62, pi $2.10");
   assert.deepEqual(

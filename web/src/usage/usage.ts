@@ -56,6 +56,7 @@ export function fmtDayLabel(day: string, now: Date): string {
   const date = Number(match[3]);
   if (year === now.getFullYear() && month === now.getMonth() && date === now.getDate()) return "Today";
   const d = new Date(year, month, date);
+  if (d.getTime() === new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()) return "Yesterday";
   return `${DAYS[d.getDay()] ?? ""} ${date} ${MONTHS[month] ?? ""}`.trim();
 }
 
