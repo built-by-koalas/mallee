@@ -3620,6 +3620,17 @@ fn all_new(rows: &[Row]) -> bool {
     rows.iter().all(|r| !matches!(r.kind.as_str(), "context" | "del"))
 }
 
+/// How many cells a row's text takes, its tabs drawn as four blanks.
+fn code_width(text: &str) -> usize {
+    Span::raw(text.replace('\t', "    ")).width()
+}
+
+/// Whether the new side of row `i` shows whole with `chip` cells of the line kept for a finding.
+fn split_fits(rows: &[Row], i: usize, pairs: &[Option<usize>], w: usize, chip: usize) -> bool {
+    let new = if rows[i].kind == "del" { facing(pairs, i).map(|b| &rows[b]) } else { Some(&rows[i]) };
+    6 + new.map_or(0, |row| code_width(&row.text)) + chip <= w.saturating_sub(2) / 2
+}
+
 /// Row `i` side by side: the old side at the left, the new at the right, each numbered as it is on that side,
 /// a change's removed line facing the line added in its place, blank where there is none. The sides split `w`
 /// in two; the new one ends `room` in, to leave the rest for a finding's chip.
@@ -3841,20 +3852,30 @@ pub fn draw(r: &Review, frame: &mut Frame, area: Rect, focused: bool) {
             }
             Item::Row(i) => {
                 let row = &r.rows[*i];
-                // folded to chips: the finding at the line's end, as Xcode's issue bubble (↵ opens it), the
-                // code cut short to leave it room
+                // folded to chips: the finding at the line's end, as Xcode's issue bubble (↵ opens it); where
+                // that would cut the code, the code stays whole and the bubble stands under it
                 let on: Vec<&String> = r.threads_at(*i, &pairs).collect();
                 let bubble = on.first().and_then(|t| r.finding(t)).filter(|_| r.chips).map(|f| {
                     let more = if on.len() > 1 { format!(" +{}", on.len() - 1) } else { String::new() };
                     (format!("◉ {}{}{more}", if f.outdated.is_some() { "outdated · " } else { "" }, cut(&f.first.replace('\n', " "), (dw / if r.split { 6 } else { 3 }).clamp(8, 48))), kind_colour(&f.kind))
                 });
-                let room = dw.saturating_sub(bubble.as_ref().map_or(0, |b| Span::raw(b.0.as_str()).width() + 2));
+                let chip = bubble.as_ref().map_or(0, |b| Span::raw(b.0.as_str()).width() + 2);
+                let beside = if r.split { split_fits(&r.rows, *i, &pairs, dw, chip) } else { 9 + code_width(&row.text) + chip <= dw };
+                let room = if beside { dw.saturating_sub(chip) } else { dw };
                 let (mut line, bg) = if r.split { (split_line(&r.rows, *i, &pairs, dw, room, &lang_of(&r.shown_path)), None) } else { code_line(row, room, &lang_of(&r.shown_path), wash) };
+                let mut under = None;
                 if let Some((b, c)) = bubble {
-                    line.spans.push(Span::raw(" ".repeat(room.saturating_sub(line.width()) + 2)));
-                    line.spans.push(Span::styled(b, Style::new().fg(c)));
+                    if beside {
+                        line.spans.push(Span::raw(" ".repeat(room.saturating_sub(line.width()) + 2)));
+                        line.spans.push(Span::styled(b, Style::new().fg(c)));
+                    } else {
+                        under = Some(Line::from(vec![Span::raw(" ".repeat(9.min(dw.saturating_sub(chip - 2)))), Span::styled(b, Style::new().fg(c))]));
+                    }
                 }
                 push(&mut drawn, Some(k), true, line, bg);
+                if let Some(under) = under {
+                    push(&mut drawn, Some(k), false, under, None);
+                }
             }
             Item::Finding(id) => {
                 let Some(f) = r.finding(id) else { continue };
