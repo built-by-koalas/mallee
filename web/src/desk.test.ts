@@ -2766,4 +2766,13 @@ test("files in New thread's box go with its first words, and are the box's again
   mallee.told["start"] = { result: { thread: "t1" } };
   assert.equal(await desk.starts(params), "t1");
   assert.deepEqual(mallee.asked.findLast((a) => a.method === "start")?.params["files"], ["f1"]);
+  // with no words the turn is theirs by their files
+  mallee.keeps.files = [{ id: "f2", name: "beds.csv", size: 9 }];
+  const bare = new Desk(mallee.ask, () => {}, memory());
+  await bare.load("new");
+  mallee.told["start"] = { result: { thread: "t2" } };
+  assert.equal(await bare.starts({ ...params, text: "" }), "t2");
+  assert.equal(bare.box("t2").sent.length, 1);
+  bare.look({ ...withFiles(open({}, [[1, ""]]), [{ id: "f2", name: "beds.csv" }]), thread: "t2" });
+  assert.deepEqual(bare.box("t2").sent, []);
 });
