@@ -1769,8 +1769,9 @@ impl App {
         match self.ribbon_does().into_iter().find(|(n, ..)| *n == name) {
             Some((.., Some(why))) => why,
             Some(_) if name == CLEAR => format!("the agent forgets what was said here  {}", slash::clear_word(&self.session.agent)),
-            Some((_, key, _)) if name == "Fork to a helper" => format!("Both work in the same folder.  {}", self.keys.shown(key)),
-            Some((_, key, _)) if !key.is_empty() => self.keys.shown(key),
+            Some((_, key, _)) if name == "Fork to a helper" => format!("Both work in the same folder.  {}", self.keys.hint(key, "").trim_end()),
+            // (as every screen spells it: Esc, ⌃R)
+            Some((_, key, _)) if !key.is_empty() => self.keys.hint(key, "").trim_end().into(),
             _ => String::new(),
         }
     }
@@ -10016,6 +10017,7 @@ mod tests {
             let stop = super::Row::Does("Stop");
             for _ in 0..3 { if app.ribbon_row != stop { app.key(KeyCode::Down.into()); } }
             assert_eq!(app.ribbon_row, stop);
+            assert_eq!((app.does_right("Stop").as_str(), app.does_right("Review changes").as_str()), ("Esc", "⌃R"));
             app.ribbon_row = super::Row::Does("Clear this thread");
             app.key(KeyCode::Enter.into());
             assert!(app.overlay == super::Overlay::Ribbon);
