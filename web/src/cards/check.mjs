@@ -113,6 +113,24 @@ const rules = {
     await early(p, item);
     await p.close();
   },
+  async "Send n comments is pale until a press would count, and says no refusal"() {
+    const p = await open("A plan to agree to", { clock: "still" });
+    await p.locator("[data-line]", { hasText: "Round the total" }).click();
+    await p.clock.runFor(100);
+    await p.getByRole("textbox", { name: "Your comment on this line" }).fill("Up");
+    await p.keyboard.press("Enter");
+    await p.clock.runFor(100);
+    const send = p.getByRole("button", { name: "Send 1 comment" });
+    assert.equal(await send.getAttribute("aria-disabled"), "true", "pale at once");
+    await send.dispatchEvent("click");
+    await p.clock.runFor(100);
+    assert.equal(await p.getByText("had just moved").count(), 0, "and no line about it");
+    assert.equal((await pressed(p)).length, 0);
+    for (let i = 0; i < 60 && await send.getAttribute("aria-disabled") !== "false"; i++) await p.clock.runFor(100);
+    await send.dispatchEvent("click");
+    await p.clock.runFor(1000);
+    assert.equal((await pressed(p)).length, 1, "once it isn't pale, one press sends");
+  },
   async "half an answer in the start page's card is there in the thread, and nothing was sent"() {
     for (const write of [false, true]) {
       const { page: p, item, turn } = await home();
@@ -858,9 +876,10 @@ Object.assign(rules, {
     assert.equal(await p.getByRole("button", { name: "Start the plan" }).count(), 0);
     // the button has just come: a press meant for something else is none
     await p.evaluate(() => [...document.querySelectorAll(".q-send button")].at(-1).click());
-    await p.getByText("Nothing was sent: this had just moved or changed.").waitFor();
+    // (it is pale until then, and no line comes about it)
+    assert.equal(await p.getByRole("button", { name: "Send 1 comment" }).getAttribute("aria-disabled"), "true");
+    assert.equal(await p.getByText("had just moved").count(), 0);
     assert.deepEqual(await pressed(p), []);
-    await p.waitForTimeout(STILL);
     await p.getByRole("button", { name: "Send 1 comment" }).click();
     await p.getByText("Done: On the plan").waitFor();
     await p.getByRole("button", { name: "Start the plan" }).waitFor();

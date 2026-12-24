@@ -52,7 +52,7 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
   const flies = goesNow(its);
   const unsure = flies ? undefined : its;
   // Its Start is the Yes to a plan: the same rule as where it is asked about.
-  const { body, send, seen, early, counts } = useSeen(`${plan?.version} ${says} ${unsure !== undefined}`, up, plan !== undefined);
+  const { body, send, seen, early, still, counts } = useSeen(`${plan?.version} ${says} ${unsure !== undefined}`, up, plan !== undefined);
   // The button that was pressed to look goes: the keyboard goes on at the plan's beginning, or where the plan was.
   useLayoutEffect(() => {
     if (!looks.current || unsure !== undefined) return;
@@ -117,7 +117,7 @@ export function RestPlan({ thread, state, target, ask, up }: { thread: ThreadId;
       <div class="q-send">
         {unsure !== undefined
           ? <button type="button" class="q-comments" disabled={!up} onClick={() => void looksAgain()}>Look again</button>
-          : <button type="button" key={says ? "comments" : "start"} ref={send} class="q-comments" aria-disabled={!up || flies} aria-describedby={`${NAME}-hint`} onKeyDown={(e) => { held.current = e.repeat; }} onClick={(e) => void press(e)}>
+          : <button type="button" key={says ? "comments" : "start"} ref={send} class="q-comments" aria-disabled={!up || flies || (says && !still)} aria-describedby={`${NAME}-hint`} onKeyDown={(e) => { held.current = e.repeat; }} onClick={(e) => void press(e)}>
             {flies ? "Sending…" : !says ? "Start the plan" : goes.length === 1 ? "Send 1 comment" : `Send ${goes.length} comments`}
           </button>}
         <span id={`${NAME}-hint`} role={early ? "alert" : undefined}>{flies || unsure !== undefined ? "" : !up ? "Not connected. Nothing is sent by itself."
