@@ -96,6 +96,8 @@ pub enum Msg {
     Told(u64, String, Result<(), String>),
     /// turns of the conversation followed under this epoch
     Turns(u64, Vec<Turn>),
+    /// what a thread with no terminal told its stream, while no transcript of it is read
+    Unwritten(u64, Vec<Turn>),
     /// the name the agent gave the conversation followed under this epoch
     Named(u64, String),
     /// when the last turn of the conversation followed under this epoch was refused at its agent's limit, as its file says;
@@ -768,8 +770,19 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
     let dir = crate::wired::dir(&t.pane).to_string_lossy().into_owned();
     let (mut heard, mut last, mut sent) = (crate::wired::Heard::default(), String::new(), Instant::now());
     let (mut asked, mut closed) = (false, String::new());
+    let (mut told, mut reply) = (Vec::new(), String::new());
     while target.lock().unwrap().epoch == t.epoch {
-        heard.hear(&t.pane);
+        let news = heard.hear(&t.pane);
+        // what it was given and said last, for one whose transcript isn't read: never an empty talk
+        let working = mux::tagged(&t.pane, "state") == "busy";
+        if news { reply = mallee_driver::wire::at(std::path::Path::new(&dir)).last_said(std::path::Path::new(&dir)); }
+        let turn = |n, kind: &str, text: String| Turn { n, kind: kind.into(), text, ..Default::default() };
+        let mut said: Vec<Turn> = Some(mux::tagged(&t.pane, "task")).filter(|task| !task.is_empty()).map(|task| turn(0, "asked", task)).into_iter().collect();
+        if !working && !reply.is_empty() { said.push(turn(1, "said", reply.clone())); }
+        if said != told {
+            tx.send(Msg::Unwritten(t.epoch, said.clone())).map_err(drop)?;
+            told = said;
+        }
         let (asks, whole) = sub::wire_pending(&dir).map_or((None, None), |q| (Some(types::Asks { prompt: Some(q.id), ..q.asks }), q.whole));
         // a request that went with its agent or its turn says why: nobody answered it
         if asks.is_some() { closed.clear(); }
@@ -780,7 +793,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         let state = WindowState {
             closed: if closed.is_empty() { failed.map(|why| format!("It failed: {why}")).unwrap_or_default() } else { closed.clone() },
             whole,
-            working: mux::tagged(&t.pane, "state") == "busy",
+            working,
             limit: None,
             interrupted: false,
             background: 0,
@@ -1297,6 +1310,7 @@ impl Session {
     pub fn clear_turns(&mut self) {
         self.plan_read.take();
         self.live.clear();
+        self.unwritten = false;
         self.frozen.clear();
         self.unread = None;
         self.reading_earlier = false;
@@ -1908,6 +1922,8 @@ pub struct Session {
     pub(crate) before_revision: u64,
     /// the open conversation's turns, by n: a turn that grew comes again
     pub live: BTreeMap<u64, Box<Turn>>,
+    /// `live` is what a stream was told, not yet what a transcript says (`Msg::Unwritten`)
+    unwritten: bool,
     /// the tool calls long behind what is laid out, a long thread's bulk, compressed a chunk at a time,
     /// oldest first, until read up to (`fit`): every call up to the last one's n is in one (but those of
     /// a part read since from before)
@@ -2902,6 +2918,7 @@ impl Session {
             plan_asked: false,
             plan_read: Default::default(),
             frozen: Vec::new(),
+            unwritten: false,
             unread: None,
             reading_earlier: false,
             seek: None,
@@ -2968,7 +2985,12 @@ impl Session {
         };
         if !same { self.dirty = true; }
         match msg {
+            Msg::Unwritten(e, turns) if e == epoch && (self.unwritten || self.live.is_empty()) => {
+                (self.live, self.unwritten, self.dirty) = (turns.into_iter().map(|t| (t.n, Box::new(t))).collect(), true, true);
+            }
             Msg::Turns(e, turns) if e == epoch => {
+                // the transcript is read: it alone says what was said
+                if !turns.is_empty() && std::mem::take(&mut self.unwritten) { self.live.clear(); }
                 if turns.iter().any(|t| t.kind == "asked") { self.plan_asked = false; }
                 if self.frozen.last().is_some_and(|f| turns.iter().any(|t| t.n <= f.last)) {
                     self.thaw();
@@ -3211,7 +3233,7 @@ impl Session {
                 self.sub_news.retain(|n| n.0 != pane);
                 self.sub_news.push((pane, key, words));
             }
-            Msg::Turns(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::SwitchedBy(..) | Msg::Switch(..) | Msg::Replaced(..) | Msg::Ended(..) => {}
+            Msg::Turns(..) | Msg::Unwritten(..) | Msg::Earlier(..) | Msg::Found(..) | Msg::Before(..) | Msg::Model(..) | Msg::Switched(..) | Msg::SwitchedBy(..) | Msg::Switch(..) | Msg::Replaced(..) | Msg::Ended(..) => {}
             Msg::State(e, state) if e == epoch => self.see(state),
             // said even when the question has gone since: nothing else tells that a plan's Start did not go
             Msg::Answered(e, _, Err(why)) if e == epoch => self.note = why,
@@ -5032,6 +5054,25 @@ mod tests {
         let told = mallee_mux::tmux::paste_images(&format!("Look at {typed} before noon {added}"), |p| super::added_file(&files, p), |p, _| { pasted.borrow_mut().push(p.to_owned()); Ok(()) }, || Ok(()));
         assert_eq!(told, Ok((format!("Look at {typed} before noon"), 1)));
         assert_eq!(*pasted.borrow(), [added]);
+    }
+
+    #[test]
+    fn what_was_said_is_shown_before_there_is_a_transcript() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = super::Session::new("/x".into(), "grok".into(), Default::default(), tx, rx);
+        let turn = |n, kind: &str, text: &str| super::Turn { n, kind: kind.into(), text: text.into(), ..Default::default() };
+        let e = s.target().epoch;
+        let shown = |s: &super::Session| s.live.values().map(|t| t.text.clone()).collect::<Vec<_>>();
+        s.take(super::Msg::Unwritten(e, vec![turn(0, "asked", "count the apples")]));
+        assert_eq!(shown(&s), ["count the apples"]);
+        s.take(super::Msg::Unwritten(e, vec![turn(0, "asked", "count the apples"), turn(1, "said", "Three.")]));
+        assert_eq!(shown(&s), ["count the apples", "Three."]);
+        // its transcript has the say from then on
+        s.take(super::Msg::Turns(e, vec![turn(7, "asked", "count the apples")]));
+        assert_eq!(shown(&s), ["count the apples"]);
+        assert_eq!(s.live.keys().copied().collect::<Vec<_>>(), [7]);
+        s.take(super::Msg::Unwritten(e, vec![turn(0, "asked", "count the apples")]));
+        assert_eq!(s.live.keys().copied().collect::<Vec<_>>(), [7]);
     }
 
     #[test]
