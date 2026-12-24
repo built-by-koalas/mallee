@@ -325,6 +325,20 @@ mod tests {
         assert!(run(Kind::Join, &values, |_| None, &other).unwrap_err().contains("old-box"));
     }
 
+    #[test]
+    fn the_last_six_of_the_kit_show_it_was_kept() {
+        let mut form = Setup::new(Kind::Join);
+        let (to, sent) = mpsc::channel();
+        form.typed = Some(to);
+        form.stage = Stage::Kit { kit: Secret::new("mallee1.abc.QrStUvWx".into()), typed: Secret::default(), wrong: false };
+        form.paste("xxxxxx");
+        form.key(KeyCode::Enter);
+        assert!(sent.try_recv().is_err() && form.lines(60).iter().any(|l| l.to_string().starts_with("Those are not")));
+        form.paste("StUvWx");
+        form.key(KeyCode::Enter);
+        assert_eq!(sent.try_recv().unwrap().as_str(), "mallee1.abc.QrStUvWx");
+    }
+
     /// As `roster init` does: the kit, then a word more once it has the kit back.
     #[test]
     fn a_saved_kit_is_said_to_be_saved_though_more_is_printed_after_it() {

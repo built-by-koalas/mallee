@@ -810,6 +810,13 @@ mod tests {
     }
 
     #[test]
+    fn words_are_not_cut_and_nothing_typed_is_lost() {
+        assert_eq!(wrap("check the receipt printer too", 17), ["check the receipt", "printer too"]);
+        assert_eq!(wrap("check the receipt printer", 15), ["check the ", "receipt printer"]);
+        assert_eq!(wrap("  indented\nabcdefghij", 4), ["  in", "dent", "ed", "abcd", "efgh", "ij"]);
+    }
+
+    #[test]
     fn somebody_shut_out_can_write_nothing() {
         let asked = Default::default();
         let shut = stand_in(&asked, false, "relay access denied or no change. Check the grants");
