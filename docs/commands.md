@@ -175,6 +175,8 @@ For koala’s own write-in option, send `answer` with `question` and `text` inst
 | `mallee sub answer <name> --ask <id> <n \| words>` | Answer its question; the id is printed with it. A yes to a plan is refused, and so is any answer to an agent of a factory run: those are yours, in the Inbox |
 | `mallee sub reply <name>` | Answer a specific question with JSON on stdin |
 | `mallee sub read <name>` · `mallee sub screen <name>` | Read its full latest reply or see its terminal |
+| `mallee sub terminal <name>` | Open an idle protocol helper in its own terminal |
+| `mallee sub back <name>` | Return to the protocol when the session and permission mode can be preserved |
 | `mallee sub interrupt <name>` · `mallee sub stop <name>` | Cancel the current turn or end the sub |
 | `mallee sub close <name> [--with-helpers]` | With `--with-helpers`, a person can also give the full thread ID of a top-level lead. End a sub but keep its worktree and thread. It must be at rest, and have no helpers of its own unless you add `--with-helpers`, which closes those too. All of them must be at rest, or nothing is closed. A sub on another machine, or a headless one, can’t be closed yet |
 | `mallee sub resume [<name>] [--with-helpers]` | Take a closed sub up again on its thread; without a name, list them. With `--with-helpers`, those closed under it come back too. Nothing is sent to it. An agent sees and resumes only its own |
@@ -215,6 +217,14 @@ The weekly total starts Monday at midnight in local time. It counts distinct loc
 For scripts, `mallee sub list --json` includes both `name` and `id`. Every command still accepts the pane ID, such as `mallee sub wait s124`. The ID lasts for that pane. A harness switch or model restart keeps the name and open board tasks. Refresh the list for the new pane ID. For history use the thread's session ID or a unique prefix. Thread titles can repeat.
 
 Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `--on <machine>` to run it on another machine. With `--on`, the worktree is made only on that machine, in its own checkout. A branch you have not pushed goes there over SSH, not through GitHub. See [Other machines](remote.md#start-a-sub-there).
+
+### Helper protocols
+
+`mallee sub start codex --mode ask --name audit "Review the diff"` uses the Codex app server. Local Grok, OpenCode and agy helpers use ACP in `--mode ask`. Mallee receives progress and permission requests directly. Closing the Mallee window leaves the helper running. Reopen Mallee or use `mallee sub read audit` to see its progress. Use the current question ID when answering.
+
+Grok Ask is read-only. OpenCode needs version 2.4.4 or later for its approval policy. Use `mallee sub start <agent> --terminal --mode ask "<task>"` for a fresh terminal under that agent’s own permission settings. Grok’s ordinary Agent mode can write without asking. Check the existing session before retrying after a failure. Mallee never automatically retries the task in a terminal.
+
+Ordinary starts keep their existing behavior. To opt in for selected agents, put a top-level entry such as `protocol = ["codex", "opencode"]` in Mallee’s `tui.toml`. This list replaces the automatic selection. Listed agents use the reviewed ask settings on ordinary local starts, except Claude which uses its existing stream. Set `protocol = []` for terminal starts. Remote helpers, native forks, speed overrides and explicit modes other than ask use terminals for these four agents.
 
 ## Review
 

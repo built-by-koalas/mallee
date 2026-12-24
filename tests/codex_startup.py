@@ -22,8 +22,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
     def updates(*args):
         return run(tui.BIN, "sub", "codex-updates", *args)
 
-    def start(name):
-        return run(tui.BIN, "sub", "start", "codex", "--new", "--name", name, "Say hello")
+    def start(name, *flags):
+        return run(tui.BIN, "sub", "start", "codex", "--new", "--name", name, *flags, "Say hello")
 
     run("git", "init", "-q")
     codex = home / ".codex"
@@ -64,7 +64,8 @@ trust_level = "trusted"
         assert "check_for_update_on_startup" not in config.read_text()
         hook("/usr/bin/true changed")
         updates("inherit")
-        assert "Hooks need review" in start("third")
+        (home / "config/mallee/tui.toml").write_text('protocol = ["codex"]\n')
+        assert "Hooks need review" in start("third", "--terminal")
         assert tmux("list-panes", "-a", "-F", "#{pane_start_command}").count(flags) == 2
         print("PASS  two helpers share the explicit decisions, changed hook needs review")
     finally:
