@@ -36,7 +36,8 @@ BOX = r'''def takes_all():
             if part == "\033[200~": pasting, chunk = True, ""
             elif part == "\033[201~":
                 pasting = False
-                if chunk.endswith(".png") and "\n" not in chunk and os.path.isfile(chunk):
+                # (with the file `plain` there, it takes a path as words: a picture it doesn't take)
+                if chunk.endswith(".png") and "\n" not in chunk and os.path.isfile(chunk) and not (home / "plain").exists():
                     images.append(chunk)
                     typed += f"[Image #{len(images)}] "
                 else: typed += chunk
@@ -285,7 +286,7 @@ def the_picture_goes_as_a_picture(browser: Browser, m: Mallee) -> None:
 
 
 def a_typed_picture_path(browser: Browser, m: Mallee) -> None:
-    """Words that name a picture that is there, with nothing added: the path goes as a picture, the words still count as arrived."""
+    """Words that name a picture that is there, with nothing added: the words go as typed, the path among them, and count as arrived."""
     (m.repo / "bed.png").write_bytes(PNG)
     words = f"Look at {m.repo / 'bed.png'} before noon"
     with window(browser, m) as w:
@@ -294,7 +295,7 @@ def a_typed_picture_path(browser: Browser, m: Mallee) -> None:
         w.wait(.7)
         w.box.press("Enter")
         message = once(w, m, pane, "before noon")
-        assert message["images"] == [str(m.repo / "bed.png")], message
+        assert message["images"] == [] and words in str(message["text"]), message
         for when in ("then", "loaded again"):
             if when == "loaded again": w.page.reload()
             expect(w.conversation).to_contain_text("before noon")
@@ -306,12 +307,32 @@ def a_typed_picture_path(browser: Browser, m: Mallee) -> None:
         once(w, m, pane, "before noon")
 
 
+def a_picture_not_taken_sends_nothing(browser: Browser, m: Mallee) -> None:
+    """Not one sign for it in the box: Enter isn't pressed, the page says so, and the words can be had back."""
+    with window(browser, m) as w:
+        pane = thread(m, w)
+        (m.home / "plain").touch()
+        chosen(m, w)
+        w.box.fill("Water the far bed")
+        w.wait(.7)
+        w.box.press("Enter")
+        w.wait(12)
+        assert got(m, pane) == [], got(m, pane)
+        main = w.page.get_by_role("main")
+        print("PAGE, after:", repr(main.inner_text()[-1200:]), "BOX:", repr(w.box.input_value()))
+        w.page.reload()
+        w.wait(5)
+        print("PAGE, loaded again:", repr(main.inner_text()[-1200:]), "BOX:", repr(w.box.input_value()))
+        expect(main).to_contain_text("Water the far bed")
+        assert got(m, pane) == [], got(m, pane)
+
+
 def with_mallee(play: Callable[[Browser, Mallee], None]) -> Scene:
     def scene(browser: Browser) -> None:
         with mallee() as m: play(browser, m)
     return scene
 
 
-REAL = [chosen_and_sent_once, dropped_and_pasted_go_without_words, added_then_loaded_again, answer_lost_and_the_line_cut, answer_lost_and_loaded_again, send_when_done, another_agent_takes_none, the_picture_goes_as_a_picture, a_typed_picture_path]
+REAL = [chosen_and_sent_once, dropped_and_pasted_go_without_words, added_then_loaded_again, answer_lost_and_the_line_cut, answer_lost_and_loaded_again, send_when_done, another_agent_takes_none, the_picture_goes_as_a_picture, a_typed_picture_path, a_picture_not_taken_sends_nothing]
 
 if __name__ == "__main__": main({s.__name__: with_mallee(s) for s in REAL})
