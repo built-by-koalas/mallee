@@ -3573,6 +3573,12 @@ while True:
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 runs.join().unwrap();
+                // sent is not yet read, under load: the next choice comes once the box is empty again (in real use the three
+                // seconds that `later` skips cover that)
+                for _ in 0..500 {
+                    if std::fs::read_to_string(dir.join("lines")).is_ok_and(|l| l.contains(&format!("words{n}\n"))) && !capture(&pane).contains("❯ words") { break; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
             }
             let last = switching::read(&pane).unwrap().map(|s| (s.id, s.at));
             // the pane says what it runs on once that was typed, not while it waits, nor where the agent asks about it
