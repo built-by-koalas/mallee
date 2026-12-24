@@ -37,7 +37,9 @@ const drawn = () => {
       const b = e.getBoundingClientRect(), c = getComputedStyle(e);
       return [b.x + parseFloat(c.paddingLeft), b.right - parseFloat(c.paddingRight)].join(" to ");
     });
-  return { found, edges: [...new Set(edges)], wide: document.documentElement.scrollWidth - innerWidth };
+  // (what nobody sees is no reason to scroll: by a pixel or two nothing real is ever too tall)
+  const tall = [...document.querySelectorAll(".scroll")].map((e) => e.scrollHeight - e.clientHeight).filter((by) => by > 0 && by < 3);
+  return { found, edges: [...new Set(edges)], wide: document.documentElement.scrollWidth - innerWidth, tall };
 };
 
 const browser = await pw.chromium.launch({ channel: process.env.CHANNEL });
@@ -51,9 +53,10 @@ try {
       await page.locator(".frame, .sheet, main").first().waitFor();
       await page.evaluate(() => document.fonts.ready);
       await page.waitForTimeout(500);
-      const { found, edges, wide } = await page.evaluate(drawn);
+      const { found, edges, wide, tall } = await page.evaluate(drawn);
       for (const [what, values] of Object.entries(found)) for (const [value, who] of Object.entries(values)) all[what][value] ??= `${who}  ${path} at ${width}`;
       if (edges.length > 1) wrong.push(`${path} at ${width}: edges ${edges.join(", ")}`);
+      if (tall.length > 0) wrong.push(`${path} at ${width}: ${tall} px too tall, and so a scrollbar`);
       if (wide > 0) wrong.push(`${path} at ${width}: ${wide} px wider than the window`);
     }
     await page.close();

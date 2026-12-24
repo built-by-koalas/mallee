@@ -12,7 +12,7 @@ code, pre { font-family: var(--mono); }
 h1:focus-visible, .lands > :focus-visible { outline: 0; }
 .lands { display: contents; }
 ::selection { background: var(--tint-s); }
-.hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; user-select: none; }
+.hidden { position: absolute; width: 1px; height: 1px; margin: -1px !important; overflow: hidden; clip-path: inset(50%); white-space: nowrap; user-select: none; } /* (over any space of the place it is in: 1 px more there is a scrollbar) */
 .skip { position: fixed; z-index: 3; top: 6px; left: 6px; padding: 4px 12px; border-radius: var(--r1); background: var(--pop); }
 .skip:not(:focus) { clip-path: inset(50%); }
 .icon { width: 15px; height: 15px; flex: none; fill: none; stroke: var(--t3); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -224,11 +224,11 @@ th { font-weight: 600; }
 .lead { max-width: 560px; color: var(--t3); font-size: var(--read); line-height: var(--ui-l); }
 /* The bar under the line: where and with what it starts, and Start. A picker is its icon and its value. */
 .picks { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 16px; min-width: 0; min-height: 32px; }
-.picks .pick { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: var(--t3); }
+.picks .pick { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; color: var(--t3); }
 .picks .pick:hover { color: var(--t1); }
-.picks .pick > .icon:last-child { flex: none; width: 12px; height: 12px; margin-left: -18px; stroke: currentColor; pointer-events: none; }
+.picks .pick > .icon:last-child { flex: none; width: 12px; height: 12px; margin-left: -16px; stroke: currentColor; pointer-events: none; }
 /* (as wide as what it says, so that the gaps between them are the same) */
-.picks select { appearance: none; field-sizing: content; height: 32px; min-width: 0; max-width: 100%; padding: 0 18px 0 0; border: 0; border-radius: var(--r1); background: none; color: inherit; font: var(--ui)/var(--ui-l) var(--sans); text-overflow: ellipsis; cursor: pointer; }
+.picks select { appearance: none; field-sizing: content; height: 32px; min-width: 0; max-width: 100%; padding: 0 18px 0 0; border: 0; border-radius: var(--r1); background: none; color: inherit; font: var(--ui)/var(--ui-l) var(--sans); cursor: pointer; }
 .picks option, .picks optgroup { background: var(--pop); color: var(--t1); }
 .picks .branch { display: flex; align-items: center; gap: 8px; min-height: 32px; color: var(--t3); font-size: var(--ui); line-height: var(--ui-l); }
 .picks .branch input { field-sizing: content; min-width: 148px; max-width: 100%; height: 24px; padding: 0; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--t1); font: inherit; outline: 0; }
@@ -241,7 +241,7 @@ th { font-weight: 600; }
 /* Start page and New thread stand where a talk does: its width, its edge, its first line's height. */
 .first { max-width: calc(var(--talk) + 80px); padding-top: min(12vh, 128px); }
 /* (:root, so that these hold over the talk's own spaces) */
-.first > h2 { color: var(--t1); }
+:root .column.first > h2 { margin: 0; color: var(--t1); }
 :root .column.first > .koala { margin-bottom: 40px; }
 :root .column.first > .lead { max-width: none; margin: 4px 0 0; line-height: var(--read-l); }
 :root .column.first > .box { margin: 16px 0 0; }
@@ -363,7 +363,4 @@ th { font-weight: 600; }
 /* (a narrow head: the thread's title keeps its room) */
 @media (max-width: 720px) { .top .title { min-width: 50vw; } .top .waits { margin-left: 0; } }
 @media (max-width: 720px) { .top:has(.works) { gap: 2px; padding-right: 4px; } /* (no room for the state sign beside three signs of 44 px and a title of half the width) */ .top:has(.works) > .glyph { display: none; } .top:has(.works) .space { display: none; } .top:has(.works) .title { flex: 1; min-width: 0; } }
-/* (a picker: its icon, then the value) */
-.picks .pick { display: flex; align-items: center; gap: 4px; max-width: 100%; color: var(--t3); }
-.picks .pick select { min-width: 0; }
 .top .sign.nums, .top .sign.waits { display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-variant-numeric: tabular-nums; }
