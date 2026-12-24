@@ -1250,8 +1250,11 @@ Object.assign(rules, {
       mine.getStore()?.push(p);
       p.setDefaultTimeout(9000);
       await p.setViewportSize({ width, height });
+      await p.addInitScript(() => { window.asksWhenSaid = true; });
       await p.goto(`${AT}/t/till?sample=asksLate`);
       const box = p.locator(".dock textarea");
+      // (the box takes words before the thread is open, a picture only after)
+      await p.locator(".runs").waitFor();
       await box.fill("Water the far bed");
       await box.evaluate((on) => {
         const data = new DataTransfer();
@@ -1259,6 +1262,7 @@ Object.assign(rules, {
         on.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
       });
       await p.locator(".dock .added li").waitFor();
+      await p.evaluate(() => dispatchEvent(new Event("asks")));
       await p.locator(".q .q-send button").waitFor();
       await p.waitForTimeout(400);
       const at = await p.evaluate(() => {

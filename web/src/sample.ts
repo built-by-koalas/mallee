@@ -417,11 +417,14 @@ class Host {
     this.after(this.kind === "slow" ? 2500 : 30, () => this.connected());
     if (this.kind === "ends") this.after(2500, () => this.hears.status({ at: "key", why: "Mallee in the browser was stopped. Your agents go on." }));
     if (this.kind === "asksLate") {
-      this.after(5000, () => {
+      const ask = (): void => {
         this.rows = this.rows.map((r) => (r.thread === "till" ? { ...r, state: "asks", asks: "Which bed comes first?" } : r));
         this.home();
         this.state();
-      });
+      };
+      // (a test that has something to do first says when: a slow computer is past 5 s before it has done it)
+      if (Reflect.get(globalThis, "asksWhenSaid") === true) addEventListener("asks", ask, { once: true });
+      else this.after(5000, ask);
     }
     // A linked machine answers later still.
     if (this.kind === "folders") {
