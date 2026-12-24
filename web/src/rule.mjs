@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 
 const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
 const AT = process.env.AT ?? "http://127.0.0.1:5173";
-const MOST = { size: 5, weight: 2, height: 3, radius: 2 };
+const MOST = { size: 5, weight: 2, height: 3, radius: 2, grey: 3, ground: 3 };
 const PAGES = [
   "/t/till?sample=talk", "/t/shed?sample=talk", "/t/till?sample=shop", "/t/labels?sample=shop", "/t/window?sample=planRests",
   "/t/ask-one?sample=cards", "/t/ask-many?sample=cards", "/t/ask-permission?sample=cards", "/t/ask-plan?sample=cards",
@@ -14,7 +14,9 @@ const PAGES = [
 
 /** What stands on the page: each value with the first element that has it. */
 const drawn = () => {
-  const found = { size: {}, weight: {}, height: {}, radius: {} };
+  const found = { size: {}, weight: {}, height: {}, radius: {}, grey: {}, ground: {} };
+  // (a state's colour and code's are no greys, nor is what stands on the accent)
+  const grey = (color) => { const [r, g, b] = color.match(/[\d.]+/g).map(Number); return Math.max(r, g, b) - Math.min(r, g, b) < 16; };
   const name = (e) => `${e.tagName.toLowerCase()}.${e.getAttribute("class") ?? ""} in .${e.parentElement?.getAttribute("class") ?? ""}`;
   for (const e of document.body.querySelectorAll("*")) {
     if (e.closest("svg, .hidden, .glyph, .mc-state") || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
@@ -23,9 +25,12 @@ const drawn = () => {
     if (words && box.width > 1) {
       found.size[c.fontSize] ??= name(e);
       found.weight[c.fontWeight] ??= name(e);
+      if (grey(c.color) && (c.backgroundColor.startsWith("rgba(") || grey(c.backgroundColor))) found.grey[c.color] ??= name(e);
       // (the browser itself gives a menu its line height)
       if (e.tagName !== "SELECT") found.height[c.lineHeight] ??= name(e);
     }
+    // what things stand on: a place, not a row or a button
+    if (box.width >= 200 && box.height >= 100 && c.backgroundColor.startsWith("rgb(") && grey(c.backgroundColor)) found.ground[c.backgroundColor] ??= name(e);
     // (a round thing is no corner, nor is a sign drawn small; a corner is seen only where there is a ground or a line)
     const seen = c.backgroundColor !== "rgba(0, 0, 0, 0)" || parseFloat(c.borderTopWidth) > 0;
     const r = parseFloat(c.borderTopLeftRadius);
@@ -43,7 +48,7 @@ const drawn = () => {
 };
 
 const browser = await pw.chromium.launch({ channel: process.env.CHANNEL });
-const all = { size: {}, weight: {}, height: {}, radius: {} };
+const all = { size: {}, weight: {}, height: {}, radius: {}, grey: {}, ground: {} };
 const wrong = [];
 try {
   await Promise.all([1500, 390].map(async (width) => {

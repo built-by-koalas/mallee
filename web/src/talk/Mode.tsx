@@ -30,11 +30,12 @@ function mark(on: boolean): void {
 mark(local.get("mallee-mode") !== "chat");
 
 // The room a scrollbar is kept here (none where it floats over the words), asked as the talk asks for it: the writing
-// line leaves the same.
+// line leaves the same. It changes while the page is open: a Mac shows its bars once a mouse is plugged in.
 const probe = document.body.appendChild(document.createElement("div"));
-probe.style.cssText = "position:absolute;overflow:auto;scrollbar-width:thin;scrollbar-gutter:stable;width:50px;height:50px";
-root.style.setProperty("--sb", `${probe.offsetWidth - probe.clientWidth}px`);
-probe.remove();
+probe.style.cssText = "position:fixed;visibility:hidden;overflow:auto;scrollbar-width:thin;scrollbar-gutter:stable;width:50px;height:50px";
+const room = (): void => root.style.setProperty("--sb", `${probe.offsetWidth - probe.clientWidth}px`);
+room();
+new ResizeObserver(room).observe(probe);
 
 /** At each connection. What was chosen in this browser wins over tui.toml's `mode`. */
 export function laid(now: LayoutTold | undefined): void {
