@@ -352,12 +352,12 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         sent(&db, "c1", "yes", 4).unwrap();
         let is = |conversation: &str, turn: i64, words: &str| claim(&db, conversation, turn, words).unwrap();
-        assert!(!is("c1", 3, "yes"), "from before the person pressed");
-        assert!(!is("c2", 5, "yes"), "another conversation");
         assert!(is("c1", 5, "yes"));
-        assert!(is("c1", 5, "yes"), "the same message read again");
         assert!(!is("c1", 9, "yes"), "repeated by an agent");
         assert_eq!(typed("yes", |words| is("c1", 9, words)), Typed::Held);
+        assert!(is("c1", 5, "yes"), "the same message read again");
+        assert!(!is("c1", 3, "yes"), "from before the person pressed");
+        assert!(!is("c2", 5, "yes"), "another conversation");
         sent(&db, "c1", "yes", 9).unwrap();
         assert!(is("c1", 11, "yes") && !is("c1", 12, "yes"), "said again by the person: once more");
     }
