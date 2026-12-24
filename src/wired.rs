@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use mallee_driver::headless;
+
+use crate::session::Detail;
 use mallee_driver::wire::{self, Event, Image, Kind, State, Status};
 
 /// The labels, kept in the folder. A folder without them is no thread: closed, or another's stream.
@@ -228,6 +230,24 @@ impl Heard {
     }
 }
 
+/// What the Inbox and the dashboard show of one, as read off a screen for the others: its last line, what it does and
+/// what it asks, from its stream.
+pub fn detail(pane: &str) -> Detail {
+    let mut heard = Heard::default();
+    heard.hear(pane);
+    let dir = dir(pane);
+    let wire = wire::at(&dir);
+    let said = if heard.writing.is_empty() { wire.last_said(&dir) } else { heard.writing };
+    Detail {
+        pane: pane.into(),
+        said: said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().into(),
+        doing: heard.doing,
+        working: labelled(pane, "mallee_state") == "busy",
+        asks: wire.pending(&dir).map(|q| crate::types::Asks { prompt: Some(q.id), ..q.asks }),
+        ..Default::default()
+    }
+}
+
 /// What `mallee sub screen` shows of one: it has no screen, so its last words and what it does.
 pub(crate) fn screen(pane: &str) -> String {
     let mut heard = Heard::default();
@@ -261,6 +281,22 @@ mod tests {
         assert!(all().contains(&id) && !alive(&id));
         close(&id);
         assert!(!there(&id) && dir.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_inbox_shows_what_it_asks_and_said() {
+        let (id, dir) = fresh().unwrap();
+        let lines = [
+            serde_json::json!({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Looking.\nNow running it"}}}),
+            serde_json::json!({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}}),
+        ];
+        std::fs::write(dir.join("out.jsonl"), lines.map(|l| l.to_string() + "\n").concat()).unwrap();
+        std::fs::write(dir.join("in.jsonl"), "").unwrap();
+        open(&id, &[("mallee_agent", "claude")]).unwrap();
+        let d = detail(&id);
+        assert_eq!((d.pane.as_str(), d.said.as_str()), (id.as_str(), "Now running it"));
+        assert!(d.asks.is_some_and(|a| a.text.contains("Ran ls") && a.prompt.as_deref() == Some("r1")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

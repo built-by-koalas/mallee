@@ -578,12 +578,16 @@ fn watch_details(watch: Arc<Mutex<(bool, String, Vec<Watched>)>>, tx: Sender<Msg
                     if let Some(p) = panes.iter().find(|p| if pane.is_empty() {
                         p.session == session && (agent.is_empty() || p.agent == *agent)
                     } else { p.id == *pane && p.agent == *agent }) {
-                        let screen = mux::capture(&p.id);
-                        d = detail_of(&p.agent, &screen);
-                        // (each screen: a question that was answered is let go once it is seen gone)
-                        let asks = asks::on_pane(&p.id, &p.agent, &screen);
-                        d.asks = d.asks.and(asks);
-                        d.pane = p.id.clone();
+                        if mallee::wired::is(&p.id) {
+                            d = mallee::wired::detail(&p.id);
+                        } else {
+                            let screen = mux::capture(&p.id);
+                            d = detail_of(&p.agent, &screen);
+                            // (each screen: a question that was answered is let go once it is seen gone)
+                            let asks = asks::on_pane(&p.id, &p.agent, &screen);
+                            d.asks = d.asks.and(asks);
+                            d.pane = p.id.clone();
+                        }
                         d.about = p.task.clone();
                         d.thread = if p.agent_session.is_empty() { &p.conv } else { &p.agent_session }.clone();
                     }

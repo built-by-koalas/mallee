@@ -454,8 +454,8 @@ fn closer(p: &mux::Pane, state: sub::State) -> (String, Option<String>) {
             let asks = sub::observe(p).1.map(|q| one_line(&q.asks.text)).filter(|t| !t.is_empty());
             (String::new(), Some(asks.unwrap_or_else(|| "Waiting on you".into())))
         }
-        sub::State::Working if p.stream.is_empty() => {
-            let d = session::detail_of(&p.agent, &mux::capture(&p.id));
+        sub::State::Working if p.stream.is_empty() || crate::wired::is(&p.id) => {
+            let d = if crate::wired::is(&p.id) { crate::wired::detail(&p.id) } else { session::detail_of(&p.agent, &mux::capture(&p.id)) };
             (koala::short(if d.doing.is_empty() { &d.said } else { &d.doing }), None)
         }
         sub::State::Failed => (crate::acts::limited(p).unwrap_or_default(), None),

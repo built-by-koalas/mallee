@@ -447,7 +447,7 @@ pub(crate) fn snapshot(root: &str) -> Value {
     for p in panes.iter().filter(|p| main_agent(p)) {
         let target = Target::of(p);
         let screen = mux::capture(&p.id);
-        let detail = session::detail_of(&p.agent, &screen);
+        let detail = if crate::wired::is(&p.id) { crate::wired::detail(&p.id) } else { session::detail_of(&p.agent, &screen) };
         let mut model = p.model.clone();
         let (mut title, mut last) = (String::new(), String::new());
         if !target.conv.is_empty() && let Some(mut c) = readers::find(Some(&p.agent), &[root.to_owned()], &target.conv) {
