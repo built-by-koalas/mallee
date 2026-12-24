@@ -1,6 +1,6 @@
 .wk { display: flex; flex-direction: column; min-width: 0; height: 100%; background: var(--bg); border-left: 1px solid var(--line); }
 /* (its head is the page's head going on: one height, one line under both) */
-.wk-head { flex: none; display: flex; align-items: center; gap: 4px; height: 39px; padding: 0 14px; border-bottom: 1px solid var(--line); }
+.wk-head { flex: none; display: flex; align-items: center; gap: 4px; height: 39px; padding: 0 10px 0 11.5px; border-bottom: 1px solid var(--line); }
 .wk-tabs { display: flex; gap: 4px; }
 /* The heads' signs are pale, the chosen one lit. */
 .wk-head .sign:is([aria-selected="true"], [aria-pressed="true"], :hover) .icon { stroke: var(--t1); }

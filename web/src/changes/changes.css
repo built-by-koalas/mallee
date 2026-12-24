@@ -45,8 +45,11 @@
   line-height: var(--ui-l);
 }
 
+/* Two lines down the left of the changes, and one down the right. A: the words of the head, of a card's reasons and
+   pictures. B (A + 56): paths and code. Numbers stand between. The card's ground hangs out over the lines by its padding,
+   the words don't move in for it; right: the wrap sign, a file's circle and a picture's edge end where the column does. */
 .ch-card {
-  margin-bottom: 16px;
+  margin: 0 -12px 16px;
   border-radius: var(--r2);
   background: var(--code);
   /* (not hidden: the head stays at the top while the lines pass) */
@@ -61,8 +64,8 @@
   /* (the card's ground is see-through: the pane's lies under it, so that no line shines through) */
   background: linear-gradient(var(--code), var(--code)), var(--bg);
   min-height: 36px;
-  /* (the fold sign's strokes begin at the card's inner edge, 12) */
-  padding: 4px 6px;
+  /* (the fold sign's strokes begin at A, the circle ends on the right line) */
+  padding: 4px 2.5px 4px 2px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -75,7 +78,7 @@
 .ch-card-title {
   flex: 1;
   display: flex;
-  margin: 0;
+  margin: 0 0 0 8px;
   min-width: 0;
   white-space: nowrap;
   font-size: var(--ui);
@@ -118,7 +121,7 @@
 /* What is drawn out of the flow (the words only read out) stays inside what scrolls, so the page never scrolls for it. */
 .ch-split, .ch-split > .scroll, .ch-card, .ch-files { position: relative; }
 .ch-part + .ch-part { margin-top: 16px; }
-.ch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 36px; margin: 0 -6px 4px 0; font-size: var(--ui); color: var(--t3); }
+.ch-bar { display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 36px; margin: 0 -9px 4px 0; font-size: var(--ui); color: var(--t3); }
 .ch-bar > span { margin-right: auto; font-variant-numeric: tabular-nums; }
 .ch-file-btn[aria-current] { background: var(--sel); }
 /* The words that changed in a changed line. */
@@ -138,8 +141,9 @@
 .ch-part .ch-card-why, .ch-part .ch-card-cut { margin: 0; border: 0; font-family: var(--sans); white-space: normal; }
 /* (as wide as what is seen of the card, whatever its lines are) */
 .ch-part .ch-card-why, .ch-part .ch-card-cut { position: sticky; left: 0; width: 100cqw; }
-/* One inner edge in every card, and the code begins at one place. */
-.ch-card .mc-num { min-width: 28px; margin-right: 12px; }
+/* One inner edge in every card, and the code begins at one place: B, for numbers of up to four figures. */
+.ch-card .mc-num { min-width: 32px; margin-right: 8px; }
+.ch-card-head .mc-icon { margin-left: 8px; }
 .mc-gap .mc-skip-text { padding-left: 16px; font-family: var(--sans); }
 
 .ch-card-why {
@@ -238,7 +242,8 @@
 .ch-file-btn {
   width: 100%;
   min-height: 28px;
-  padding: 4px 12px;
+  /* (the file sign's strokes begin under the folder's name) */
+  padding: 4px 12px 4px 9.5px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -327,8 +332,14 @@
 
   .ch-file-btn {
     min-height: 44px;
-    padding: 8px 16px;
+    padding: 8px 16px 8px 13.5px;
   }
+
+  /* (B is A + 40 here: the head's signs are narrower apart, so the numbers and the sign column are too)
+     ponytail: a file of 10000 lines or more has its code a little further in */
+  .ch-card .mc-num { min-width: 24px; margin-right: 4px; }
+  .ch-card .mc-sign { width: 12px; }
+  .ch-card .mc-gap .mc-skip-text { padding-left: 12px; }
 
   /* (a sign is 44 wide here: that is gap enough, and the name needs the room) */
   .ch-card-head {
@@ -352,6 +363,8 @@
 .ch-pics { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; min-height: 64px; padding: 8px 12px 12px; font-size: var(--ui); line-height: var(--ui-l); color: var(--t3); }
 .ch-pics p { margin: 0; }
 /* (side by side already in the pane beside a talk: to compare them is what they are here for) */
+/* (a new or deleted one is as wide as one of a pair; where a pair stands one over the other, as wide as they) */
+.ch-pic:only-child { max-width: max(50% - 8px, (496px - 100%) * 999); }
 .ch-pic { flex: 1 1 240px; min-width: 0; margin: 0; display: grid; gap: 8px; justify-items: start; }
 .ch-pic figcaption { font-size: var(--small); line-height: var(--small-l); font-variant-numeric: tabular-nums; }
 /* (a tall one is seen whole; behind a see-through one a middle grey, on which black and white can both be seen) */
