@@ -10,6 +10,7 @@ struct Settings {
     local_reads: Option<bool>,
     sharing: Option<bool>,
     stable_context: Option<bool>,
+    reuse: Option<bool>,
 }
 
 fn settings(path: &Path) -> Result<Settings, ()> {
@@ -37,6 +38,10 @@ pub(crate) fn sharing(project: &Path) -> bool {
 
 pub(crate) fn stable_context(project: &Path) -> bool {
     policy(Some(project), |s| s.stable_context).0
+}
+
+pub(crate) fn reuse(project: Option<&Path>) -> bool {
+    policy(project, |s| s.reuse).0
 }
 
 fn policy(project: Option<&Path>, setting: fn(&Settings) -> Option<bool>) -> (bool, &'static str) {

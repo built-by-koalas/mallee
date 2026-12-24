@@ -8,6 +8,7 @@ pub mod back;
 pub(crate) mod close;
 pub(crate) mod names;
 mod queue;
+mod reuse;
 
 use crate::halt::Who;
 use crate::session::NotSwitched;
@@ -16,7 +17,9 @@ use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--fast|--no-fast] [--terminal] [--mode ask|edits|plan|auto] [--new] [--independent] [--no-brief] [--worktree <branch> [--on <machine>]] <task…>
-    Reuse an idle conversation or start one named from the branch or task.
+    Prefer an idle helper on the same issue and revision. --new starts fresh.
+    --independent isolates a review. --from THREAD forks or carries a chosen thread.
+    --fresh-from THREAD uses only a short handoff from that thread.
     --fast and --no-fast start a fresh Codex terminal with its own speed setting.
     --mode ask uses a local protocol where supported. --terminal forces a fresh screen.
     With --mode, reuse only a helper whose screen confirms that mode.
@@ -317,6 +320,7 @@ fn pin(p: &mux::Pane) -> Result<(), String> {
 
 fn assign(p: &mux::Pane, task: &str) -> Result<(), String> {
     pin(p)?;
+    mux::untag(&p.id, "task_head");
     mux::tag(&p.id, "task", &headline(task));
     Ok(())
 }
@@ -1908,6 +1912,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (mut model, mut effort, mut words, mut new, mut branch, mut machine, mut from) = (String::new(), String::new(), Vec::new(), false, String::new(), String::new(), String::new());
     let mut share = true;
     let mut independent = false;
+    let mut summary = false;
     let mut terminal = false;
     let mut fast = None;
     let mut mode = String::new();
@@ -1945,8 +1950,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             // the press in the browser that this one is for: by it that one finds it again
             "--for-press" => press = it.next().cloned().unwrap_or_default(),
             // carries on a thread (mallee thread fork)
-            "--from" => {
-                from = it.next().cloned().unwrap_or_default();
+            "--from" | "--fresh-from" => {
+                if !from.is_empty() { return Err("Choose one thread to carry on".into()); }
+                summary = a == "--fresh-from";
+                from = it.next().filter(|s| !s.trim().is_empty()).ok_or("Choose a thread to carry on")?.clone();
                 new = true;
             }
             "--worktree" | "-w" => {
@@ -2011,13 +2018,31 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let compare = group.is_some();
     let mut skipped = false;
     let session = tmux::session(root);
+    let project = mallee_branches::common_dir(std::path::Path::new(root)).map(|p| p.join("mallee"));
+    let reuse = crate::efficiency::reuse(project.as_deref());
+    let revision = if machine.is_empty() && branch.is_empty() && reuse && !independent && !compare {
+        Some(git(root, &["rev-parse", "--verify", "HEAD"])).filter(|s| !s.is_empty())
+    } else { None };
     if !new && !compare && mode != "plan" && queue::limit(&session).is_none() {
-        for (p, _taken) in free(root, agent, &model)? {
+        let mut candidates = Vec::new();
+        if reuse {
+            for (p, lock) in free(root, agent, &model)? {
+                if !p.machine.is_empty() || !p.worktree.is_empty() || !p.factory.is_empty()
+                    || !effort.is_empty() && p.effort != effort || tag(&p.id, "isolated") == "1" { continue; }
+                if let Some(rank) = reuse::rank(&p.task, &task, &tag(&p.id, "task_head"), revision.as_deref()) {
+                    candidates.push((rank, p, lock));
+                }
+            }
+        }
+        candidates.sort_by_key(|(rank, _, _)| *rank);
+        let mut candidates = candidates.into_iter();
+        while let Some((rank, p, _taken)) = candidates.next() {
             if wired != crate::wired::is(&p.id) { continue; }
             let input = if mode.is_empty() { None } else {
                 let Some(input) = mode_input(&p, &mode) else { skipped = true; continue };
                 Some(input)
             };
+            drop(candidates);
             // once told, nothing may fail: tried again, it would be told twice
             pin(&p)?;
             let by = crate::halt::asked(&p.id)?;
@@ -2025,10 +2050,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             if share && p.machine.is_empty() { message = crate::context::prepared(p.folder(), agent, &task); }
             tell_with_input(&p, &message, by, input)?;
             by.went(&p.id);
+            mux::tag(&p.id, "task_head", revision.as_deref().unwrap_or_default());
             mux::tag(&p.id, "task", &headline(&task));
+            let _ = writeln!(out, "Reuse {} · {}", p.name, rank.reason());
             let _ = writeln!(out, "{} {} was idle and took the task (its thread goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
             return Ok(out);
         }
+        let reason = if reuse { "no eligible matching helper" } else { "reuse disabled" };
+        let _ = writeln!(out, "New thread · {reason}");
     }
     // Check before creating a checkout, then check again under the lock after git and SSH.
     if !compare && let Some(name) = explicit && !branch.is_empty() {
@@ -2076,11 +2105,19 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         };
         if resume && !c.asked.is_empty() { shown = headline(&c.asked); }
         forked = c.id.clone();
-        match crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
-            Some(fork) => then = fork,
-            None => task = carried_on(&crate::threads::carry(c), &task),
-        }
-        let _ = writeln!(out, "carrying on {} ({} · {}){}", headline(&c.asked), c.agent, crate::threads::id_of(c), if then.is_empty() { ", given as words" } else { ", its own fork" });
+        let how = if summary {
+            let turns = readers::Follower::new(c.clone()).changes();
+            let brief = crate::handoff::brief(&turns).ok_or("No readable task to hand over. Nothing was sent.")?;
+            task = format!("{brief}{}{task}", crate::handoff::SAID);
+            "short handoff"
+        } else if let Some(fork) = crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
+            then = fork;
+            "its own fork"
+        } else {
+            task = carried_on(&crate::threads::carry(c), &task);
+            "given as words"
+        };
+        let _ = writeln!(out, "carrying on {} ({} · {}), {how}", headline(&c.asked), c.agent, crate::threads::id_of(c));
     }
     // memory: claude and codex take it in through mallee's hook, pi and opencode its plugins, grok as
     // --rules; agy, or one on another machine (where this repository's memory is not), has it at the
@@ -2213,6 +2250,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 mux::tag(&pane, k, v);
             }
         }
+        if independent || compare { mux::tag(&pane, "isolated", "1"); }
+        if let Some(head) = &revision { mux::tag(&pane, "task_head", head); }
         for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked), ("press", press)] {
             mux::tag(&pane, k, &v);
         }
