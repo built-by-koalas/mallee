@@ -121,7 +121,7 @@ fn not_signed_in_is_said_and_a_fork_is_a_new_session() {
     assert_eq!(Codex.session(&s.dir).as_deref(), Some("th-2"));
     let asked = read(&s.dir.join("out.jsonl"), 0).0.into_iter().find_map(|l| l["result"].get("asked").cloned()).unwrap();
     assert_eq!(asked["params"], json!({"threadId": "th-0", "excludeTurns": true, "cwd": s.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only"}));
-    assert_eq!(Codex.terminal(&s.dir, "codex", "th-2").unwrap(), ["codex", "resume", "th-2"]);
+    assert_eq!(Codex.terminal(&s.dir, "codex", "th-2").unwrap(), ["codex", "resume", "-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user", "th-2"]);
 }
 
 #[test]
@@ -157,4 +157,36 @@ fn lines_become_frames_and_frames_lines() {
     let _ = server.wait();
     let _ = pump.join();
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_mode_codex_does_not_hold_starts_nothing() {
+    let (_run, mut s) = run("open", "hello", &[("STAND_IN", "open")]);
+    s.mode = "ask".into();
+    assert_eq!(Codex.start(&s).unwrap_err(), "codex did not take the mode \"ask\": not started");
+    assert!(!alive(&s.dir) && !std::fs::read_to_string(s.dir.join("in.jsonl")).unwrap().contains("turn/start"));
+}
+
+#[test]
+fn a_request_sent_again_shows_what_it_says_now() {
+    let (_run, s) = run("twice", "twice", &[]);
+    Codex.start(&s).unwrap();
+    until(|| asked(&s.dir).asks.text.contains("rm -r shop").then_some(()));
+    let now = asked(&s.dir);
+    let older = Asks { text: "Allow it? Ran ls shop\nin: /w".into(), ..now.asks.clone() };
+    assert!(Codex.answer(&s.dir, &now.id, &older, "Yes").is_err());
+    Codex.answer(&s.dir, &now.id, &now.asks, "No").unwrap();
+}
+
+#[test]
+fn a_request_does_not_outlive_its_turn_or_its_agent() {
+    let (_a, s) = run("leaves", "leaves", &[]);
+    Codex.start(&s).unwrap();
+    until(|| (Codex.state(&s.dir) == Some(State::Failed("lost".into()))).then_some(()));
+    assert!(Codex.pending(&s.dir).is_none());
+    let (_b, s) = run("askdie", "ask-and-die", &[]);
+    Codex.start(&s).unwrap();
+    until(|| matches!(Codex.state(&s.dir), Some(State::Failed(_))).then_some(()));
+    assert!(Codex.pending(&s.dir).is_none());
+    assert_eq!(Codex.answer(&s.dir, "13", &Asks::default(), "Yes").unwrap_err(), "it asks nothing now");
 }

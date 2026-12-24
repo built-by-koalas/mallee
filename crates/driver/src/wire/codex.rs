@@ -109,6 +109,10 @@ impl Wire for Codex {
     }
 
     fn pending(&self, dir: &Path) -> Option<Request> {
+        // (what a dead one asked can't be answered)
+        if !alive(dir) {
+            return None;
+        }
         let seen = Seen::of(dir);
         if seen.open.iter().any(|r| !known(r)) {
             refuse_unknown(dir);
@@ -120,7 +124,7 @@ impl Wire for Codex {
     fn answer(&self, dir: &Path, request_id: &str, expected: &Asks, said: &str) -> Result<String, String> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.open.iter().find(|r| known(r)).ok_or("it asks nothing now")?;
+        let r = seen.open.iter().find(|r| known(r)).filter(|_| alive(dir)).ok_or("it asks nothing now")?;
         let now = request(dir, r, &seen);
         if now.id != request_id || now.asks != *expected {
             return Err("The question changed. Check the new choices before answering.".into());
@@ -219,6 +223,9 @@ impl Wire for Codex {
         if let Some(sock) = socket(dir) {
             argv.extend(["--remote".into(), format!("unix://{sock}")]);
         }
+        // the same leave to act as here, not its config's
+        let mode = kept_settings(dir).get("mode").and_then(Value::as_str).map(|m| if m == "auto" { "auto" } else { "ask" });
+        argv.extend(crate::commands::mode_flags("codex", mode.unwrap_or(""))?);
         argv.push(id.into());
         Ok(argv)
     }
@@ -247,7 +254,7 @@ impl Codex {
         };
         let open = id("open");
         send(json!({"id": open, "method": method, "params": params}))?;
-        answer_to(dir, &open)?;
+        held(&s.mode, &answer_to(dir, &open)?)?;
         send(json!({"id": id("models"), "method": "model/list", "params": {}}))?;
         send(json!({"id": id("limits"), "method": "account/rateLimits/read"}))?;
         if !s.task.is_empty() {
@@ -324,6 +331,17 @@ fn mode_of(mode: &str, turn: bool) -> Value {
     v
 }
 
+/// Whether the session codex says it began may do no more than `mode` asks: a config of the person's, or a
+/// thread already running, can stand over what was sent.
+fn held(mode: &str, opened: &Value) -> Result<(), String> {
+    if mode.is_empty() {
+        return Ok(());
+    }
+    let want = mode_of(mode, true);
+    let same = opened["approvalPolicy"] == want["approvalPolicy"] && opened["approvalsReviewer"] == want["approvalsReviewer"] && opened["sandbox"]["type"] == want["sandboxPolicy"]["type"];
+    if same { Ok(()) } else { Err(format!("codex did not take the mode \"{mode}\": not started")) }
+}
+
 fn turn_settings(dir: &Path) -> Value {
     let kept = kept_settings(dir);
     let mut p = mode_of(kept.get("mode").and_then(Value::as_str).unwrap_or(""), true);
@@ -380,7 +398,11 @@ impl Seen {
             let params = &l["params"];
             let ours = params["threadId"].as_str().is_none_or(|t| Some(t) == s.thread.as_deref());
             match (l["method"].as_str(), l.get("id")) {
-                (Some(_), Some(_)) => s.open.push(l.clone()),
+                (Some(_), Some(i)) => {
+                    // sent again: what stands now is what is shown, and answered
+                    s.open.retain(|r| r["id"] != *i);
+                    s.open.push(l.clone());
+                }
                 (None, Some(i)) => {
                     let i = i.as_str().unwrap_or("");
                     if i.starts_with("open-") {
@@ -407,6 +429,9 @@ impl Seen {
                     }
                     done.push(turn);
                     s.failed = failure(&params["turn"]);
+                }
+                (Some("item/fileChange/patchUpdated"), None) => {
+                    s.changes.insert(params["itemId"].as_str().unwrap_or("").into(), params["changes"].clone());
                 }
                 (Some("serverRequest/resolved"), None) => s.open.retain(|r| r["id"] != params["requestId"]),
                 (Some("item/started" | "item/completed"), None) => {

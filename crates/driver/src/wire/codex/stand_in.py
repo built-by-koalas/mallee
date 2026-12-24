@@ -53,6 +53,16 @@ def begin(t, words):
     elif words == "edit":
         note("item/started", threadId=THREAD, turnId=t, startedAtMs=1, item={"type": "fileChange", "id": "i8", "status": "inProgress", "changes": [{"path": "/w/shop.txt", "kind": {"type": "add"}, "diff": "+apples\n"}]})
         request(8, t, "item/fileChange/requestApproval")
+    elif words == "twice":
+        for command in ("ls shop", "rm -r shop"):
+            request(11, t, "item/commandExecution/requestApproval", command=command, cwd="/w")
+    elif words == "leaves":  # the turn fails with a request still open
+        request(12, t, "item/commandExecution/requestApproval", command="ls", cwd="/w")
+        done(t, "failed", {"message": "lost"})
+    elif words == "ask-and-die":
+        request(13, t, "item/commandExecution/requestApproval", command="ls", cwd="/w")
+        sys.stdout.flush()
+        os._exit(1)
     elif words == "ask":
         request(9, t, "item/tool/requestUserInput", isBlocking=True, autoResolutionMs=1, questions=[
             {"id": "a", "header": "Fruit", "question": "Which fruit?", "options": [{"label": "Apple", "description": "red"}]},
@@ -81,7 +91,11 @@ def got(line):
         if os.environ.get("STAND_IN") == "signedout":
             send({"id": i, "error": {"code": -32600, "message": "not signed in"}})
         else:
-            send({"id": i, "result": {"thread": {"id": "th-2" if method == "thread/fork" else THREAD}, "model": "shop-1", "reasoningEffort": "low", "asked": m}})
+            kind = {"workspace-write": "workspaceWrite", "read-only": "readOnly"}.get(p.get("sandbox"), "dangerFullAccess")
+            held = {"approvalPolicy": p.get("approvalPolicy", "never"), "approvalsReviewer": p.get("approvalsReviewer", "user"), "sandbox": {"type": kind}}
+            if os.environ.get("STAND_IN") == "open":  # its config stands over what was sent
+                held = {"approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": {"type": "dangerFullAccess"}}
+            send({"id": i, "result": dict(held, thread={"id": "th-2" if method == "thread/fork" else THREAD}, model="shop-1", reasoningEffort="low", asked=m)})
     elif method == "model/list":
         send({"id": i, "result": {"data": [{"id": "shop-1", "model": "shop-1", "displayName": "Shop 1", "description": "", "hidden": False, "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""}, {"reasoningEffort": "high", "description": ""}]}]}})
     elif method == "account/rateLimits/read":

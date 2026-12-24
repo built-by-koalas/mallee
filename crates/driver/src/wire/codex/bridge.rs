@@ -17,7 +17,7 @@ const MOST: u64 = 32 << 20;
 /// Its server is ended and the folder removed when this process group is.
 pub fn serve(run: &Path, input: impl BufRead + Send + 'static, output: impl Write) -> Result<(), String> {
     let sock = run.join("s");
-    const LINE: &str = r#"mkdir -m 700 "$1" || exit 1; trap 'rm -rf "$1"' EXIT; trap exit TERM INT HUP; codex app-server --listen "unix://$1/s" >&2 & wait"#;
+    const LINE: &str = r#"mkdir -m 700 "$1" || exit 1; trap 'kill "$c" 2>/dev/null; rm -rf "$1"' EXIT; trap exit TERM INT HUP; codex app-server --listen "unix://$1/s" >&2 & c=$!; wait"#;
     let mut server = Command::new("sh").args(["-c", LINE, "sh"]).arg(run).stdin(Stdio::null()).stdout(Stdio::null()).spawn().map_err(|e| e.to_string())?;
     let mut tries = 0;
     let stream = loop {
