@@ -276,7 +276,7 @@ time.sleep(60)
     t.expect("Answer the question before sending")
     assert not (repo / "received").exists()
     t.keys("BSpace", "Up")
-    t.expect("⏎ Send to", absent="↑ to answer")
+    t.expect("Enter Send to", absent="↑ to answer")
     # over the draft the agent's own mark is no answer: it is chosen first
     t.keys("F4")
     t.expect("Your words are in the message box")

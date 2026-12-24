@@ -104,7 +104,7 @@ fn norm(code: KeyCode, mods: KeyModifiers) -> (KeyCode, KeyModifiers) {
     }
 }
 
-/// A key as macOS menus write it: ⌃R, ⌥H, ⇧tab, ↑, esc, F2.
+/// A key as every screen writes it: ⌃R, ⌥H, ⇧Tab, ↑, Esc, Enter, F2.
 pub fn label((code, mods): (KeyCode, KeyModifiers)) -> String {
     let mut s = String::new();
     for (m, sign) in [(KeyModifiers::CONTROL, "⌃"), (KeyModifiers::ALT, "⌥"), (KeyModifiers::SUPER, "⌘"), (KeyModifiers::SHIFT, "⇧")] {
@@ -113,7 +113,7 @@ pub fn label((code, mods): (KeyCode, KeyModifiers)) -> String {
         }
     }
     s.push_str(&match code {
-        KeyCode::Char(' ') => "space".into(),
+        KeyCode::Char(' ') => "Space".into(),
         KeyCode::Char(c) if mods.is_empty() => c.to_string(),
         KeyCode::Char(c) => c.to_uppercase().to_string(),
         KeyCode::F(n) => format!("F{n}"),
@@ -121,10 +121,10 @@ pub fn label((code, mods): (KeyCode, KeyModifiers)) -> String {
         KeyCode::Down => "↓".into(),
         KeyCode::Left => "←".into(),
         KeyCode::Right => "→".into(),
-        KeyCode::Enter => "⏎".into(),
-        KeyCode::Esc => "esc".into(),
-        KeyCode::Tab => "tab".into(),
-        KeyCode::BackTab => "⇧tab".into(),
+        KeyCode::Enter => "Enter".into(),
+        KeyCode::Esc => "Esc".into(),
+        KeyCode::Tab => "Tab".into(),
+        KeyCode::BackTab => "⇧Tab".into(),
         KeyCode::Backspace => "⌫".into(),
         other => format!("{other:?}").to_lowercase(),
     });
@@ -373,7 +373,6 @@ impl Chords {
 
     pub fn hint(&self, terminal: &Keys, action: KeyCode, label: &str) -> String {
         let key = self.captions(action, Some(terminal)).next().unwrap_or_default();
-        let key = match key.as_str() { "esc" => "Esc", "tab" => "Tab", "⏎" => "Enter", _ => &key };
         if key.is_empty() { label.to_string() } else if label.is_empty() { key.into() } else { format!("{key} {label}") }
     }
 
@@ -518,12 +517,11 @@ impl Keys {
         if action.starts_with("prefix ") && self.pane_prefix().is_none() { return String::new(); }
         self.shown(action).split_whitespace().map(|key| {
             if key.len() == 1 && key.as_bytes()[0].is_ascii_uppercase() {
-                return format!("Shift+{key}");
+                return format!("⇧{key}");
             }
             if key.len() == 1 { return key.to_ascii_uppercase(); }
-            key.replace('⌃', "Ctrl+").replace('⌥', "Alt+").replace('⇧', "Shift+").replace('⌘', "Cmd+")
-                .replace('⏎', "Enter").replace("tab", "Tab")
-        }).collect::<Vec<_>>().join(" then ")
+            key.to_string()
+        }).collect::<Vec<_>>().join(" ")
     }
 
     fn aliases(&self, key: Binding) -> impl Iterator<Item = Binding> + '_ {
@@ -553,9 +551,7 @@ impl Keys {
     /// A disabled shortcut leaves a clickable label.
     pub fn hint(&self, binding: &str, title: &str) -> String {
         let key = self.shown(binding);
-        let key = if binding.contains(' ') { key.to_uppercase() } else {
-            match key.as_str() { "tab" => "Tab".into(), "esc" => "Esc".into(), "⏎" => "Enter".into(), _ => key }
-        };
+        let key = if binding.contains(' ') { key.to_uppercase() } else { key };
         if key.is_empty() { title.into() } else { format!("{key} {title}") }
     }
 
@@ -563,7 +559,7 @@ impl Keys {
         let key = self.shown(binding);
         match key.as_str() {
             "" => title.into(),
-            "⏎" => format!("{title} ↵"),
+            "Enter" => format!("Enter {title}"),
             _ => format!("{title} {key}"),
         }
     }
@@ -717,9 +713,9 @@ mod tests {
     fn home_hints_follow_both_halves_of_a_chord() {
         let (k, errors) = Keys::from("prefix='ctrl-b'\n[workspace]\nprojects='i'\nnew-worktree='N'\n[panes]\nnew-tab='t'\n[terminal]\nctrl-y='ctrl-z'\nctrl-r='none'");
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(k.shortcut("ctrl-z p"), "Ctrl+Y then I");
-        assert_eq!(k.shortcut("ctrl-z n"), "Ctrl+Y then Shift+N");
-        assert_eq!(k.shortcut("prefix c"), "Ctrl+B then T");
+        assert_eq!(k.shortcut("ctrl-z p"), "⌃Y I");
+        assert_eq!(k.shortcut("ctrl-z n"), "⌃Y ⇧N");
+        assert_eq!(k.shortcut("prefix c"), "⌃B T");
         assert_eq!(k.shortcut("ctrl-r"), "");
         assert_eq!(Keys::from("prefix='none'").0.shortcut("prefix c"), "");
         assert_eq!(Keys::from("[workspace]\nprojects='none'").0.shortcut("ctrl-z p"), "");
@@ -727,11 +723,12 @@ mod tests {
 
     #[test]
     fn a_key_is_shown_as_you_press_it_now() {
+        assert_eq!(["enter", "esc", "tab", "space", "ctrl-k"].map(|key| Keys::default().shown(key)), ["Enter", "Esc", "Tab", "Space", "⌃K"]);
         let (k, wrong) = Keys::from("[terminal]\n\"ctrl-y\" = \"ctrl-r\"\n\"ctrl-o\" = \"none\"\n");
         assert!(wrong.is_empty());
         assert_eq!(k.shown("ctrl-r"), "⌃Y", "yours, standing for mallee's");
         assert_eq!(k.shown("ctrl-o"), "", "taken away");
-        assert_eq!(k.shown("shift-tab"), "⇧tab");
+        assert_eq!(k.shown("shift-tab"), "⇧Tab");
         assert_eq!(k.shown("/stack"), "/stack");
         assert_eq!(k.shown("prefix b"), "⌃Q b");
         assert_eq!(Keys::from("prefix = 'none'").0.shown("prefix w"), "⌃Z w");

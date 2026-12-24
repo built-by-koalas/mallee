@@ -54,12 +54,12 @@ use types::{ConversationHead, Turn};
 use readers::Conversation;
 use slash::Item;
 
-const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's conversations) · tab: the agents and their models\n\
+const HELP: &str = "↑ on an empty prompt: up into the thread, line by line (on the home: the repository's conversations) · Tab: the agents and their models\n\
 ⌃P, or ⌃K on an empty prompt: agent, model and effort; typing finds models, commands with their keys, conversations and files · / mallee's commands, the agent's own, skills, and two letters on, every agent's models\n\
-enter sends, and steers it while it works · alt enter waits for its turn to end · alt ↑ takes the queue back · ⇧↩ or ⌃J a new line\n\
+Enter sends, and steers it while it works · ⌥Enter waits for its turn to end · ⌥↑ takes the queue back · ⇧Enter or ⌃J a new line\n\
 ⌃Q by default, then c new tab · p/n previous/next · l last · | right · - down · arrows move · z zoom · b sidebar · e enter sidebar · f focus tree · v agent terminal\n\
-⌃L Inbox · ↑↓ and enter choose an answer · space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
-esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
+⌃L Inbox · ↑↓ and Enter choose an answer · Space toggles checkboxes · ⌃Z L conversations · ⌃Z D recover draft · ⌃Z R reconnect · ⌃Z i right sidebar (1–4 files, changes, review, notes)\n\
+Esc stops it · ⌃G reads it (v chooses, y copies, c comments, m remembers) · ⌃S its subs · ⌃F forks its thread to a sub · ⌃←→ goes between it and them · ⌃O tool calls · ⌃T thinking · ⌃\\ its own screen and back\n\
 ⌃R review (O pick a review or pull request · R first pass · s side by side · /fix send findings) · ⌃⌥H the chat, ⌃⌥L the review · ⌃P agent and model · @ a file · ⌃Z then: p projects · w worktrees · n new worktree · j jobs · s stack · b toggle sidebar · e focus sidebar · v review · a agent · m model · o own screen · q queue · ? this\n\
 Branch stack · ↑↓ select · Enter switch · n new layer · i insert · r restack · v review · p copy PR commands · x twice take out · Esc back\n\
 ⌃C clears, stops, or twice quits · PgUp/PgDn scroll";
@@ -8836,13 +8836,13 @@ fn run() -> Result<(), String> {
                         ratatui::restore();
                         if app.offers_terminal(&conv) && let Some((pane, _)) = app.offered.take() {
                             // (⌃C closes this)
-                            eprintln!("mallee: {e}\n\n↵ opens that {}'s terminal · ⌃C closes this", conv.agent);
+                            eprintln!("mallee: {e}\n\nEnter opens that {}'s terminal · ⌃C closes this", conv.agent);
                             if std::io::stdin().read_line(&mut String::new()).is_ok_and(|n| n > 0) {
                                 tmux::agent_screen(&pane, false)?.status().map_err(|e| format!("mallee: {e}"))?;
                             }
                         // its own tmux would close over the reason
                         } else if app.host_socket.is_some() {
-                            eprintln!("mallee: {e}\n\n↵ closes this");
+                            eprintln!("mallee: {e}\n\nEnter closes this");
                             let _ = std::io::stdin().read_line(&mut String::new());
                         }
                         return Err(format!("mallee: {e}"));

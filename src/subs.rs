@@ -69,7 +69,7 @@ impl Page<'_> {
     /// A line taken whole by a click or enter, no fold's mark on it.
     fn action(&mut self, line: Line<'static>, key: String) { self.actions(line, vec![key]); }
 
-    /// The same, its end (`⏎ send`) with a key of its own: the last.
+    /// The same, its end (`Enter send`) with a key of its own: the last.
     fn actions(&mut self, mut line: Line<'static>, keys: Vec<String>) {
         line.spans.extend(keys.iter().map(|_| Span::styled("", KEYED)));
         self.out.push(line);
@@ -222,15 +222,15 @@ pub fn last_card(lines: &[Line]) -> Option<std::ops::Range<usize>> {
     card_at(lines, lines.iter().rposition(|l| l.spans.iter().any(|s| !s.content.trim().is_empty()))?)
 }
 
-/// A choice's line with `⏎ send` at its end as one that opens the sub's thread.
+/// A choice's line with `Enter send` at its end as one that opens the sub's thread.
 pub fn opens(line: &Line<'static>) -> Line<'static> {
     let mut opens = line.clone();
     if let Some(end) = opens.spans.iter_mut().rfind(|s| s.content == SEND) { end.content = OPEN.into(); }
     opens
 }
 
-const SEND: &str = "⏎ send";
-const OPEN: &str = "⏎ open";
+pub(crate) const SEND: &str = "Enter send";
+pub(crate) const OPEN: &str = "Enter open";
 
 /// agy's two long yeses, short, with what they are for whole. Only in the very words known: any other choice keeps the agent's own.
 fn agy_says(option: &str) -> Option<String> {

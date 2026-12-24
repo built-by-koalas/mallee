@@ -1246,7 +1246,7 @@ fn what_is_refused_at_work_is_said_while_it_works_and_not_after() {
         app.session.busy = true;
         app.session.fork(None, None, None, None);
         let (rows, stops) = (screen(&mut app), app.keys.hint("esc", "stop"));
-        assert!(rows.iter().any(|r| r.contains("codex is at work: esc stops it, then fork") && r.contains(&stops)), "{rows:#?}");
+        assert!(rows.iter().any(|r| r.contains("codex is at work: Esc stops it, then fork") && r.contains(&stops)), "{rows:#?}");
         app.session.busy = false;
         app.session_settles();
         assert_eq!(app.session.note, "");
@@ -1819,7 +1819,7 @@ fn the_card_shows_a_commands_own_lines_and_marks_the_rows_it_makes() {
         app.session.state.asks = Some(runs("echo\nrm -rf ~"));
         let rows = screen(&mut app);
         // (the ⏎ on its button is the key's)
-        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') && !r.contains("⏎ Send to codex") || r.contains('↪')), "{rows:#?}");
+        assert!(two(&rows) && !rows.iter().any(|r| r.contains('⏎') && !r.contains("Enter Send to codex") || r.contains('↪')), "{rows:#?}");
         // a character that hides is spelled out, and the question kept as it came
         app.session.state.asks = Some(runs("echo a\u{202e}b"));
         assert!(screen(&mut app).iter().any(|r| r.contains("echo a\\u{202e}b")));

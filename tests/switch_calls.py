@@ -486,7 +486,7 @@ def tells_all(play: Play) -> Play:
 def terminals_own(model: str, feet: list[str]) -> list[str]:
     """What the terminal says of its own /model: that it goes, or no. ("agy was switched to ... in the browser" comes by itself, also where
     its Enter was lost)"""
-    return [one for one in feet if f"Switching agy to {model}" in one or re.search(r"[Nn]ot switched|is being switched|Another switch|is about to get your message or to start|is at work: esc stops it|has this conversation open\. Nothing was sent", one)]
+    return [one for one in feet if f"Switching agy to {model}" in one or re.search(r"[Nn]ot switched|is being switched|Another switch|is about to get your message or to start|is at work: Esc stops it|has this conversation open\. Nothing was sent", one)]
 
 
 def one_went(starts: list[str], chose: dict[str, str], answers: dict[str, Json], feet: list[str]) -> str:

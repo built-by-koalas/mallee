@@ -214,7 +214,7 @@ pub fn tab_menu() -> Result<(), String> {
                 if i == 0 { *list.offset_mut() = 0; }
                 f.render_stateful_widget(List::new(texts).highlight_style(HOME_TEXT.bg(HOME_SELECTED).bold()), area, &mut list);
                 let foot = if note.is_empty() {
-                    Line::from([(" ↑↓", " pick  "), ("⏎", " open  "), ("esc", " close")].into_iter()
+                    Line::from([(" ↑↓", " pick  "), ("Enter", " open  "), ("Esc", " close")].into_iter()
                         .flat_map(|(key, does)| [Span::styled(key, home_key().bold()), Span::styled(does, HOME_META)]).collect::<Vec<_>>())
                 } else { Line::styled(note.clone(), HOME_META) };
                 f.render_widget(foot, full.rows().next_back().unwrap_or_default());

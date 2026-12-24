@@ -1064,7 +1064,7 @@ pub fn start_in(path: &str, with: &str, say: &str) -> Result<String, String> {
                 l += &format!(" --say {}", tmux::quote(say));
             }
             // mallee failing to start says why there, not a session gone without a word
-            l + "; s=$?; [ $s = 0 ] || { echo; echo \"mallee ended ($s) · ⏎ closes this\"; read -r _; }"
+            l + "; s=$?; [ $s = 0 ] || { echo; echo \"mallee ended ($s) · Enter closes this\"; read -r _; }"
         }
     };
     let mut args = vec!["new-session", "-d", "-s", &name, "-c", path];

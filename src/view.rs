@@ -539,7 +539,7 @@ fn question(app: &App, frame: &mut Frame, x: u16, mut y: u16, w: u16, n: u16, a:
         else if !a.tabs.is_empty() && a.options.get(pick as usize - 1).is_some_and(|s| s == "Submit answers") { "Submit answers".into() }
         // (not on which machine, nor a sub's name: those are known a moment later, and the button would grow under a click meant for
         // the one beside it. The card's first row says them)
-        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "⏎ " }, if app.is_koala() { "koala" } else { app.session.runs() }) };
+        else { format!(" {}Send to {} ", if app.box_has_keys() { "" } else { "Enter " }, if app.is_koala() { "koala" } else { app.session.runs() }) };
     let terminal = if w >= 42 { app.keys.button("Answer in Terminal", "ctrl-\\") } else { "Terminal".into() };
     let mut items = vec![(choose.as_str(), Hit::Submit)];
     if q.words.is_some() { items.push(("Back", Hit::AnswerBack)); }
@@ -759,7 +759,7 @@ fn chips(app: &App) -> Vec<Line<'static>> {
                 Span::styled("( ", Style::new().fg(Color::Indexed(240))),
                 Span::styled(if app.to_be_read_first(q) { format!("waits, written for {}  ", q.to) } else { "waits  ".into() }, dim()),
                 Span::styled(q.words.clone(), grey().add_modifier(Modifier::ITALIC)),
-                Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · alt ↑ ", app.keys.hint("enter", if app.to_be_read_first(q) { "takes it back" } else { "sends" })) } else { "  alt ↑ ".into() }, dim()),
+                Span::styled(if i == 0 && app.queue_waits_for_you() { format!("  {} · ⌥↑ ", app.keys.hint("enter", if app.to_be_read_first(q) { "takes it back" } else { "sends" })) } else { "  ⌥↑ ".into() }, dim()),
                 Span::styled(")", Style::new().fg(Color::Indexed(240))),
             ])
         })
@@ -2576,7 +2576,7 @@ pub fn row_id(key: &str) -> u64 {
 /// A line with a key of its own: told by the span that ends it, as a reply can end in the marks themselves.
 fn is_fold(l: &Line) -> bool { keyed(l) > 0 }
 
-/// How many keys it has: a choice with `⏎ send` at its end has two.
+/// How many keys it has: a choice with `Enter send` at its end has two.
 fn keyed(l: &Line) -> usize { l.spans.iter().rev().take_while(|s| s.content.is_empty() && s.style == KEYED).count() }
 
 /// Text with its spaces as one: for telling whether one is part of another.
@@ -2658,8 +2658,8 @@ fn draw_lines(app: &App, frame: &mut Frame, area: Rect, lines: &[Line<'static>],
             // (a choice of several rows has one key: where its first one stands is where it is)
             if i == 0 || top == area.y || app.fold_at(i - 1) != Some(key) { app.card_drawn(key, top); }
             hit(app, area.x, top, wide, y - top, Hit::Row(row_id(key)));
-            // `⏎ send` at the end of a choice does its own thing (drawn last, it takes the click)
-            if let Some(end) = app.fold_end(i) && let Some(at) = line.spans.iter().rposition(|s| s.content.starts_with('⏎')) {
+            // `Enter send` at the end of a choice does its own thing (drawn last, it takes the click)
+            if let Some(end) = app.fold_end(i) && let Some(at) = line.spans.iter().rposition(|s| s.content == crate::subs::SEND || s.content == crate::subs::OPEN) {
                 let left = line.spans[..at].iter().map(Span::width).sum::<usize>().min(wide as usize) as u16;
                 app.card_drawn(end, top);
                 hit(app, area.x + left, top, wide - left, 1, Hit::Row(row_id(end)));

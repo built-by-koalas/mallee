@@ -3376,7 +3376,7 @@ impl Session {
     }
 
     /// The note refuses something only because the agent works: said while it does, and not after.
-    pub fn refused_at_work(&self) -> bool { self.note.contains(" is at work: esc stops it") }
+    pub fn refused_at_work(&self) -> bool { self.note.contains(" is at work: Esc stops it") }
 
     /// A new agent with this conversation, started with what is said next; the one
     /// it comes from is left running in its window. The same agent when none is named.
@@ -3384,7 +3384,7 @@ impl Session {
     pub fn fork(&mut self, agent: Option<&str>, model: Option<&str>, effort: Option<&str>, keep: Option<usize>) {
         self.thaw();
         if self.working() {
-            return self.note = format!("{} is at work: esc stops it, then fork", self.agent);
+            return self.note = format!("{} is at work: Esc stops it, then fork", self.agent);
         }
         // (a second start would leave the first with nobody)
         if let Some(s) = &self.starting { return self.note = format!("{} is starting: fork once it runs", s.agent); }
@@ -3523,7 +3523,7 @@ impl Session {
         // (as in `switch_model`; a fork leaves it as it is)
         if self.own_shell() && !self.home() { return self.refuse(format!("{} was started in your own terminal, which would close with it: /fork leaves it open", self.agent)); }
         if self.working() {
-            return self.refuse(format!("{} is at work: esc stops it, then switch", self.agent));
+            return self.refuse(format!("{} is at work: Esc stops it, then switch", self.agent));
         }
         if let Some(s) = &self.starting { return self.refuse(format!("{} is starting: switch once it runs", s.agent)); }
         let last = self.last_model_for(agent);
@@ -4081,7 +4081,7 @@ impl Session {
         let typed = agents::typed_switch(&self.agent, model, effort.unwrap_or("")).is_some();
         // (a turn, or one that waits for an answer, would be lost with an agent that is closed; one that is typed into takes
         // it in the middle of its turn, or not, each in its own way)
-        if self.working() { return Err(Busy(format!("{} is at work: esc stops it, then switch its model", self.agent))); }
+        if self.working() { return Err(Busy(format!("{} is at work: Esc stops it, then switch its model", self.agent))); }
         if self.state.asks.is_some() { return Err(Asks("Answer the question first, then switch the model".into())); }
         // (what is on its way would go to the one that is closed, and a second start would lose the first)
         if self.sending() { return Err(Busy(format!("{} is about to get your message or to start: switch its model after that", self.agent))); }
@@ -5555,7 +5555,7 @@ mod tests {
         s.busy = true;
         assert!(matches!(s.try_switch("two", None), Err(NotSwitched::Busy(_))));
         s.switch_model("two", None);
-        assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: esc stops it, then switch its model", "one", true));
+        assert_eq!((s.note.as_str(), s.model.as_str(), s.starting.is_none()), ("agy is at work: Esc stops it, then switch its model", "one", true));
         s.busy = false;
         s.state.asks = Some(types::Asks::default());
         s.switch_model("two", None);
