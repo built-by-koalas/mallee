@@ -486,7 +486,7 @@ def tells_all(play: Play) -> Play:
 def terminals_own(model: str, feet: list[str]) -> list[str]:
     """What the terminal says of its own /model: that it goes, or no. ("agy was switched to ... in the browser" comes by itself, also where
     its Enter was lost)"""
-    return [one for one in feet if f"Switching agy to {model}" in one or re.search(r"[Nn]ot switched|is being switched|Another switch|is about to get your message or to start|is at work: esc stops it", one)]
+    return [one for one in feet if f"Switching agy to {model}" in one or re.search(r"[Nn]ot switched|is being switched|Another switch|is about to get your message or to start|is at work: esc stops it|has this conversation open\. Nothing was sent", one)]
 
 
 def one_went(starts: list[str], chose: dict[str, str], answers: dict[str, Json], feet: list[str]) -> str:
@@ -509,7 +509,7 @@ def refused_now(said: Json) -> None:
     assert "error" in said and said.get("code") not in (None, "maybe"), f"it lost and wasn't told no: {said}"
 
 
-AHEAD, BETWEEN = (0, .05, .15, .4, 1), (-.15, 0, .05, .15, 1)   # (the terminal before the page; window one before window two, once behind it)
+AHEAD, BETWEEN = (-.1, 0, .05, .4, 1), (-.15, 0, .05, .15, 1)   # (the terminal before the page; window one before window two; each once behind)
 
 
 @tells_all
@@ -580,7 +580,7 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
     """9. Fifty times, in five parts, two choose at the same moment, each another model: two windows, in turn with the page and the
     terminal. Exactly one of the two switches goes through, the other one is told no, and one agent has the conversation.
     At the same moment the page is before the terminal, and of two windows now this one, now that: so they get a head start, in the steps
-    above, and each side has to win. (never the page before the terminal: after a switch that is done the terminal's is a new one)"""
+    above, and each side has to win. (the page a moment before the terminal at most: after a switch that is done the terminal's is a new one)"""
     t, pane, thread = begins(m, "agy")
     cid, won = thread.split(":", 1)[1], []
     with tab(m) as one, tab(m) as two:
@@ -607,6 +607,7 @@ def races(browser: Browser, m: Mallee, part: int) -> None:
             if second == "terminal": writes(t, f"/model {chose[second]}")
             def types() -> None:
                 at_once.wait()
+                time.sleep(max(-ahead, 0))
                 t.keys("Enter")
                 said.extend(feet(t, 6))
             both = [threading.Thread(target=asks, args=("one", one)), threading.Thread(target=asks, args=("two", two)) if second == "two" else threading.Thread(target=types)]
