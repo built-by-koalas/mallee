@@ -1080,6 +1080,23 @@ const rules = {
     assert.equal(await chips.filter({ hasText: "stock.csv" }).locator("canvas").count(), 0);
     await p.close();
   },
+  async "a picture pasted or dropped while a question stands is answered with a line, and nothing is added"() {
+    const p = await open("/t/seeds?sample=shop");
+    await p.locator("section.q").waitFor();
+    const its = p.getByRole("textbox", { name: /^Message to/ });
+    await its.fill("Then this one");
+    for (const how of ["paste", "drop"]) {
+      await its.evaluate((el, how) => {
+        const data = new DataTransfer();
+        data.items.add(new File(["x"], "shot.png", { type: "image/png" }));
+        el.dispatchEvent(how === "paste" ? new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }) : new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+      }, how);
+      await p.getByRole("alert").filter({ hasText: "Answer the question first, then add the picture." }).waitFor();
+    }
+    assert.equal(await its.inputValue(), "Then this one");
+    assert.equal(await p.getByRole("list", { name: "Added to the message" }).count(), 0);
+    await p.close();
+  },
   async "a pasted picture and a chosen file are added, and go with Send and not before"() {
     const p = await open("/t/window?sample=shop");
     const chips = p.getByRole("list", { name: "Added to the message" }).getByRole("listitem");
