@@ -38,6 +38,8 @@ mallee sub answer <name> --ask <id> <n | words…>
                                           answer by option number or in your own words;
                                           the id comes with the question
 mallee sub reply <name>                    answer a specific question using JSON on stdin
+mallee sub terminal <name>                open in its own terminal one that has none (its protocol)
+mallee sub back <name>                    close that terminal and drive it over its protocol again
 mallee sub interrupt <name>                stop the current turn and leave the sub running
 mallee sub model <agent:model> <name…> | --all | --from <agent:model> [--now] [--and-new] [--json]
                                           switch helpers of that kind to the model in place, each
@@ -103,6 +105,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             answer(rest, Some(&params))
         }
         // what esc does in the TUI: it stops what it is doing, and stays
+        "terminal" | "back" => {
+            let p = sub(rest.first().ok_or(HELP)?)?;
+            let who = crate::halt::asked(&p.id)?;
+            if cmd == "terminal" { to_terminal(&root, &p, who)?; } else { to_protocol(&root, &p, who)?; }
+            println!("{} {}", called(&p), if cmd == "terminal" { "is in its own terminal now" } else { "is driven over its protocol again" });
+            Ok(())
+        }
         "interrupt" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
             interrupt(&p)?;
@@ -603,6 +612,57 @@ pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str) -> (String, 
 /// IDs and names work from any checkout, including koala's own folder.
 fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
+}
+
+/// What goes along as a thread moves between its protocol and a terminal of its own.
+const MOVES: [&str; 14] = ["task", "since", "model", "effort", "mode", "worktree", "base", "ssh", "machine", "branch", "forked", "sent", "boards", "replied"];
+
+fn moved(from: &str) -> Vec<(&'static str, String)> {
+    MOVES.iter().map(|k| (*k, mux::tagged(from, k))).filter(|(_, v)| !v.is_empty()).collect()
+}
+
+/// "Open in its own terminal": one driven over its protocol ends there and is taken up by the agent's own program in a
+/// terminal, with its name and its place. Never two that write to one session. Its pane.
+// ponytail: codex could keep both on one socket (`Can::both`); it moves like the others until that is wanted
+pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String> {
+    if !crate::wired::is(&p.id) { return Err(format!("{} has a terminal of its own already", called(p))); }
+    p.current(&mux::all_panes())?;
+    let (state, question) = observe(p);
+    if state == State::Working || question.is_some() { return Err(format!("{} is at work. Stop it or wait, then open its terminal.", called(p))); }
+    let dir = std::path::Path::new(&p.stream);
+    let wire = mallee_driver::wire::at(dir);
+    let id = wire.session(dir).ok_or_else(|| format!("{} has no session yet to open", called(p)))?;
+    let mut argv = wire.terminal(dir, &p.agent, &id)?;
+    argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
+    let (labels, cwd) = (moved(&p.id), p.folder().to_string());
+    if wire.can(dir).both { return Err("This agent's terminal can't be opened yet.".into()); }
+    if mallee_driver::wire::alive(dir) { crate::headless::stop(dir)?; }
+    let pane = mux::open_with_parent(root, &cwd, &p.agent, &argv, Some((&p.parent, &p.name)), "", who)
+        .map_err(|e| format!("{e}. {} has ended here; its conversation is kept.", called(p)))?;
+    for (k, v) in &labels { mux::tag(&pane, k, v); }
+    mux::tag(&pane, "conv", &id);
+    mux::close(&p.id);
+    Ok(pane)
+}
+
+/// The way back: its terminal is closed, and its session taken up again over its protocol.
+pub fn to_protocol(root: &str, p: &mux::Pane, who: Who) -> Result<String, String> {
+    if crate::wired::is(&p.id) { return Err(format!("{} has no terminal to close", called(p))); }
+    if mallee_driver::wire::of(&p.agent).is_none() || !p.machine.is_empty() { return Err(format!("mallee drives {} by its screen", called(p))); }
+    p.current(&mux::all_panes())?;
+    closable(p, None).map_err(|e| e.to_string())?;
+    let id = p.conversation().to_string();
+    if id.is_empty() { return Err(format!("{} has no conversation yet to take up", called(p))); }
+    let labels = moved(&p.id);
+    let of = |k: &str| labels.iter().find(|l| l.0 == k).map_or_else(String::new, |l| l.1.clone());
+    let argv = crate::agents::argv(&p.agent, &of("model"), &of("effort"), &[]);
+    let start = mallee_driver::wire::Start { cwd: p.folder().into(), agent: p.agent.clone(), model: of("model"), effort: of("effort"), argv, resume: Some(id.clone()), ..Default::default() };
+    mux::close(&p.id);
+    let pane = mux::open_wired(root, &p.parent, &p.name, start, who)
+        .map_err(|e| format!("{e}. {}'s terminal is closed; its conversation {id} is kept.", called(p)))?;
+    for (k, v) in &labels { mux::tag(&pane, k, v); }
+    mux::tag(&pane, "conv", &id);
+    Ok(pane)
 }
 
 /// A live sub renamed, if the name is free. What was done, said.
