@@ -287,7 +287,7 @@ th { font-weight: 600; }
   .top h1 { font-size: var(--read); line-height: var(--ui-l); font-weight: 600; }
   .top .who { display: block; font-size: var(--small); line-height: var(--small-l); }
   /* (its stroke stands on the page's left line, 16; the title on the second) */
-  .back { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: 0 12px 0 -8px; }
+  .back { display: grid; flex: none; place-items: center; width: 44px; height: 44px; margin: 0 8px 0 -4px; padding-right: 8px; }
   [data-at="none"] .back { display: none; }
   .nums { display: flex; align-items: center; gap: 6px; min-height: 44px; }
   /* Here there is no empty margin for it: it gets its own line, once it shows. */
