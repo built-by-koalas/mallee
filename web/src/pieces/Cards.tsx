@@ -7,7 +7,7 @@ import { patchRows, totals, splitLines } from "./patch.ts";
 import { bad, stateOf } from "../talk/state.ts";
 import { results } from "../talk/results.ts";
 import { folded } from "../talk/trace.ts";
-import { ansiLines, plain } from "./ansi.ts";
+import { ansiLines, plain, type Run } from "./ansi.ts";
 import { Copy } from "../Unsaid.tsx";
 import "./cards.css";
 
@@ -216,6 +216,9 @@ export function Diff(props: { turn: Turn; file: string }): JSX.Element | undefin
   );
 }
 
+/** A line of output in its colours, or a folded run of lines from other people's code. */
+type Row = Run[] | { theirs: Run[][] };
+
 export function Terminal(props: { turn: Turn; command: string; running: boolean }): JSX.Element {
   const [showCommand, setShowCommand] = useState(false);
   const { ref: scrollRef, scrollable } = useScrollable();
@@ -231,7 +234,7 @@ export function Terminal(props: { turn: Turn; command: string; running: boolean 
   const bare = painted.map((runs) => runs.map((r) => r.text).join(""));
   // (a run of foreign frames is one row, so more of what matters is among the last)
   let at = 0;
-  const shownOutput = folded(bare).flatMap((p) => { const some = painted.slice(at, (at += p.lines.length)); return p.folded ? [{ theirs: some }] : some; }).slice(-TERM_PREVIEW);
+  const shownOutput = folded(bare).flatMap((p): Row[] => { const some = painted.slice(at, (at += p.lines.length)); return p.folded ? [{ theirs: some }] : some; }).slice(-TERM_PREVIEW);
   const shownRuns = shownOutput.flatMap((row) => ("theirs" in row ? row.theirs : [row]));
   const follows = useFollowsEnd(rawOutput);
   const shownLines = shownRuns.length;
