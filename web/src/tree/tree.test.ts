@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { list, type Node } from "../list.ts";
 import type { Row } from "../wire.ts";
-import { counts, grow, longest } from "./tree.ts";
+import { grow, longest } from "./tree.ts";
 
 const NOW = new Date(2026, 11, 23, 12);
 const hours = (n: number): number => NOW.getTime() / 1000 - n * 3600;
@@ -27,10 +27,7 @@ test("the open thread is never folded, nor a parent whose helper wants something
   assert.deepEqual(shop(rows, "rests").branches, ["lead(deep(asks))", "rests"]);
 });
 
-test("the koala sits on the question that has waited longest and can be answered here", () => {
+test("the question that has waited longest, of those that can be answered here", () => {
   const rows = [row("new", { state: "asks", since: hours(1) }), row("long", { state: "asks", since: hours(3) }), row("helper", { state: "asks", since: hours(9), parent: "new" }), row("far", { state: "asks", since: hours(9), machine: "fedora" })];
   assert.equal(longest(rows, "macbook")?.thread, "long");
-  assert.equal(counts(rows), "4 need you");
-  assert.equal(counts([row("w", { state: "working" })]), "1 working");
-  assert.equal(counts([]), "");
 });

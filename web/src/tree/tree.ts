@@ -1,4 +1,4 @@
-// The tree: a project is a trunk, its threads and their helpers grow from it, and what is finished folds into it.
+// The list: each project with its threads, helpers under them, and what is finished folded away.
 import { wants, holds, type Node, type Project } from "../list.ts";
 import { opensHere } from "../inbox/inbox.ts";
 import type { Row, ThreadId } from "../wire.ts";
@@ -39,14 +39,3 @@ const stamp = (row: Row): number => row.since ?? row.active;
 export function longest(rows: readonly Row[], host: string | undefined): Row | undefined {
   return rows.filter((r) => opensHere(r, host)).sort((a, b) => stamp(a) - stamp(b) || (a.thread < b.thread ? -1 : 1))[0];
 }
-
-/** The line under a title on the start page. */
-export const news = (row: Row): string => (row.state === "asks" ? row.asks?.trim() || "Waiting for your answer" : row.doing.trim());
-
-/** "1 needs you · 3 working", nothing when nobody does. */
-export function counts(rows: readonly Row[]): string {
-  const asks = rows.filter((r) => r.state === "asks").length;
-  const working = rows.filter((r) => r.state === "working").length;
-  return [asks > 0 && `${asks} need${asks === 1 ? "s" : ""} you`, working > 0 && `${working} working`].filter(Boolean).join(" · ");
-}
-

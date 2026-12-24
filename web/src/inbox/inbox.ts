@@ -33,6 +33,8 @@ export function groupInbox(rows: readonly Row[]): InboxGroups {
 export function glance(rows: readonly Row[]): { waiting: Row[]; more: number; failed: Row[]; working: Row[]; unread: Row[] } {
   const { waiting, failed, unread } = groupInbox(rows);
   const working = rows.filter((r) => r.state === "working").sort(newest);
+  // (who has waited longest stands first: the start page answers that one)
+  waiting.reverse();
   return { waiting: waiting.slice(0, 3), more: Math.max(0, waiting.length - 3), failed, working, unread: unread.slice(0, 5) };
 }
 
