@@ -104,6 +104,7 @@ fn autonomous_step_is_exclusive_recoverable_and_stoppable() {
         r#"#!/bin/sh
 echo call >> "$HOME/calls"
 if [ ! -f "$HOME/ready" ]; then exit 1; fi
+echo '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"unfinished "}}}'
 echo $$ > "$HOME/pid"
 exec /bin/sleep 20
 "#,
@@ -149,7 +150,8 @@ exec /bin/sleep 20
     fs::write(root.join("ready"), "").unwrap();
     std::thread::scope(|scope| {
         let resumed = scope.spawn(|| cli(&["resume", "brief", run]));
-        until(&|| root.join("pid").exists());
+        let view = || call(&["view", "brief"])["rows"][0]["history"][0]["live"].clone();
+        until(&|| root.join("pid").exists() && view() == "unfinished ");
         assert!(!cli(&["resume", "brief", run]).status.success());
         call(&[
             "act",
@@ -157,6 +159,7 @@ exec /bin/sleep 20
             &json!({"op":"stop","id":"a","run":run}).to_string(),
         ]);
         assert!(!resumed.join().unwrap().status.success());
+        assert!(view().is_null());
     });
     assert_eq!(
         fs::read_to_string(root.join("calls")).unwrap(),
