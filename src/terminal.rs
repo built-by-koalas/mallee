@@ -46,6 +46,8 @@ pub struct Shared {
     pub n: u32,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default)]
     pub cwd: String,
@@ -56,7 +58,7 @@ pub struct Shared {
 }
 
 pub(crate) fn create(cwd: &Path, key: &str) -> Result<(), String> {
-    create_program(cwd, key, &[], None, None)
+    create_program(cwd, key, &[], None, None, None)
 }
 fn create_program(
     cwd: &Path,
@@ -64,6 +66,7 @@ fn create_program(
     program: &[String],
     provider: Option<&str>,
     popup: Option<&str>,
+    machine: Option<(&str,&str)>,
 ) -> Result<(), String> {
     target(key)?;
     let name = format!("tab-{key}");
@@ -108,6 +111,10 @@ fn create_program(
     ];
     let mut args = args.to_vec();
     args.extend([";", "set-option", "-t", &name, "@mallee_ours", "1"]);
+    if let Some((host,route)) = machine {
+        args.extend([";", "set-option", "-t", &name, "@mallee_route", route]);
+        args.extend([";", "set-option", "-t", &name, "@mallee_machine", host]);
+    }
     if let Some(name_of_popup) = popup {
         args.extend([";", "set-option", "-t", &name, "@mallee_popup", name_of_popup]);
     } else if crate::api::side::enabled() {
@@ -192,6 +199,29 @@ pub(crate) fn editor(cwd: &Path, tab: &str) -> Result<Option<Editor>, String> {
     Ok(Some(pos))
 }
 
+pub(crate) fn remote(cwd: &Path, id: &str, argv: &[String], machine: &str, route: &str) -> Result<(), String> {
+    create_program(cwd,id,argv,None,None,Some((machine,route)))
+}
+
+/// SSH owns the attachment. The checkout's existing multiplexer owns the program.
+pub fn peer(tool: &str, id: &str) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    if !crate::api::side::enabled() { return Err("Turn on New layout on this machine first.".into()); }
+    target(id)?;
+    let cwd = std::env::current_dir().map_err(|e|e.to_string())?;
+    let program = match tool {
+        "shell" => vec![],
+        "editor" => crate::api::offers::editor().ok_or("No editor installed on this machine.")?,
+        "workspace" => vec!["mallee".into()],
+        _ => return Err("Unknown remote tool.".into()),
+    };
+    if !list(&cwd)?.iter().any(|t| t.id==id && t.ours) {
+        create_program(&cwd,id,&program,None,None,None)?;
+    }
+    Err(Command::new("tmux").env_remove("TMUX").env_remove("TMUX_PANE")
+        .args(attach(&cwd,id)?).exec().to_string())
+}
+
 pub fn new_tab(cwd: &Path) -> Result<Shared, String> {
     launch(cwd, &[])
 }
@@ -232,7 +262,7 @@ pub(crate) fn launch_as(
     } else {
         program
     };
-    create_program(cwd, &id, program, provider,None)?;
+    create_program(cwd, &id, program, provider,None,None)?;
     list(cwd)?
         .into_iter()
         .find(|t| t.id == id)
@@ -256,7 +286,7 @@ pub(crate) fn popup(cwd:&Path) -> Result<Option<Shared>,String> {
 
 pub(crate) fn launch_popup(cwd:&Path,name:&str,program:&[String])->Result<Shared,String>{
     let id=crate::local_http::key()?;
-    create_program(cwd,&id,program,None,Some(name))?;
+    create_program(cwd,&id,program,None,Some(name),None)?;
     popup(cwd)?.filter(|t|t.id==id).ok_or_else(||"The popup ended.".into())
 }
 
@@ -271,7 +301,7 @@ fn sessions(cwd:&Path,popups:bool) -> Result<Vec<Shared>, String> {
             "list-sessions",
             "-F",
             concat!(
-                "#{session_id} #{session_name} #{@mallee_popup}\t#{@mallee_provider} #{@mallee_ours} ",
+                "#{session_id} #{session_name} #{@mallee_popup}\t#{@mallee_machine}\t#{@mallee_provider} #{@mallee_ours} ",
                 "#{pane_dead} #{pane_dead_status} #{pane_dead_signal} #{b:default-shell} ",
                 foreground!(),
                 "\t#{?pane_current_path,#{pane_current_path},#{session_path}}"
@@ -294,6 +324,7 @@ fn sessions(cwd:&Path,popups:bool) -> Result<Vec<Shared>, String> {
         };
         let Some((popup,title)) = title.split_once('\t') else {continue};
         if popup.is_empty()==popups {continue}
+        let Some((machine, title)) = title.split_once('\t') else {continue};
         let Some((fields, path)) = title.split_once('\t') else {
             continue;
         };
@@ -309,6 +340,7 @@ fn sessions(cwd:&Path,popups:bool) -> Result<Vec<Shared>, String> {
         let idle = title == shell || (shell == "sh" && title == "bash");
         let running = (ended.is_none() && !idle && !title.is_empty()).then(|| title.to_owned());
         tabs.push(Shared {
+            machine: (!machine.is_empty()).then(||machine.to_owned()),
             provider: (!provider.is_empty()).then(|| provider.to_owned()),
             id: tab.into(),
             n: n + 1,
@@ -357,8 +389,13 @@ pub fn interrupt(cwd: &Path, tab: &str) -> Result<(), String> {
 }
 pub fn restart(cwd: &Path, tab: &str) -> Result<(), String> {
     let pane = format!("{}:", target(tab)?);
-    if !crate::api::side::enabled() || !list(cwd)?.iter().any(|t| t.id == tab && t.ours && t.ended.is_some()) {
-        return Err("Choose a terminal that ended.".into());
+    let ended = "Choose a terminal that ended.";
+    if !crate::api::side::enabled() { return Err(ended.into()); }
+    let found = list(cwd)?.into_iter().find(|t| t.id == tab && t.ours && t.ended.is_some()).ok_or(ended)?;
+    if let Some(name) = found.machine {
+        let (route, _) = crate::api::offers::route(cwd.to_str().ok_or("Invalid folder.")?, &name)?;
+        let saved = tmux(&socket(cwd)?, &["show-options","-qv","-t",&format!("tab-{tab}"),"@mallee_route"])?;
+        if saved.trim() != route { return Err("The machine or folder changed. Choose it again.".into()); }
     }
     // Without -k, tmux also refuses if another window has restarted the program.
     tmux(&socket(cwd)?, &["respawn-pane", "-t", &pane]).map(drop)
