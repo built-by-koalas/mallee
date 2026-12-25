@@ -2,6 +2,7 @@ import {useEffect,useLayoutEffect,useRef,useState} from "preact/hooks";
 import type {Link} from "../link.ts";
 import type {ActionWhere,FindResult,Setting,Settings} from "../wire.ts";
 import {Over} from "./Over.tsx";
+import {failureText} from "../words.ts";
 import {Icon} from "../Marks.tsx";
 import "./panels.css";
 
@@ -69,7 +70,8 @@ export function SettingsPanel({ask,close}:PanelProps){
   const [words,type]=useState("");
   const [data,show]=useState<Settings>();
   const [page,turn]=useState("Window");
-  const [error,fail]=useState("");
+  const [readError,readFailed]=useState("");
+  const [failed,fail]=useState<{message:string;edit?:{row:Setting;value:string}}>();
   const [busy,lock]=useState(false);
   const [choices,pick]=useState<string>();
   const [retry,again]=useState(0);
@@ -82,8 +84,8 @@ export function SettingsPanel({ask,close}:PanelProps){
     async function load(){
       const reply=await ask("settings",{words:filter});
       if(done)return;
-      if("error" in reply)fail(reply.error);
-      else show(reply.result);
+      if("error" in reply)readFailed(failureText(reply));
+      else {readFailed("");show(reply.result)}
       timer=window.setTimeout(load,650);
     }
     void load();
@@ -94,8 +96,11 @@ export function SettingsPanel({ask,close}:PanelProps){
     lock(true);pick(undefined);
     try{
       const reply=row&&value!==undefined?await ask("set",{id:row.id,value}):await ask("undo_setting",{});
-      if("error" in reply){fail(reply.error);return}
-      fail("");
+      if("error" in reply){
+        fail({message:failureText(reply),...(row&&value!==undefined&&{edit:{row,value}})});
+        return;
+      }
+      fail(undefined);
       if(!filter)show(reply.result);
     }finally{lock(false)}
   }
@@ -128,7 +133,10 @@ export function SettingsPanel({ask,close}:PanelProps){
       <header><h2>{filter?"Settings":page}</h2><button aria-label="Close Settings" onClick={close}><Icon of="close"/></button></header>
       <div class="panel-list" key={page}>
         {data?.problem&&<p role="alert">{data.problem}</p>}
-        {error&&<p role="alert">{error} <button onClick={()=>{fail("");again(retry+1)}}>Try again</button></p>}
+        {failed?<p role="alert">{failed.message} {failed.edit?
+          <button disabled={busy} onClick={()=>{if(failed.edit)void save(failed.edit.row,failed.edit.value)}}>Try again</button>:
+          <button onClick={()=>{fail(undefined);again(retry+1)}}>Refresh settings</button>}</p>:
+          readError&&<p role="alert">{readError} <button onClick={()=>again(retry+1)}>Try again</button></p>}
         {data&&!rows.length&&<p>Nothing matches.</p>}
         {rows.map(({row,page},i)=>{
           const name=<span class="setting-name">{row.name}{filter&&<small>{page}</small>}{row.only==="terminal"&&<small>In the terminal</small>}</span>;
