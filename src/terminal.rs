@@ -45,6 +45,8 @@ pub struct Shared {
     pub id: String,
     pub n: u32,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 pub(crate) fn create(cwd: &Path, key: &str) -> Result<(), String> {
@@ -106,6 +108,16 @@ fn create_program(cwd: &Path, key: &str, program: &[String]) -> Result<(), Strin
             6..6,
             std::iter::once("/usr/bin/env").chain(program.iter().map(String::as_str)),
         );
+        if matches!(first.as_str(), "claude" | "codex" | "pi") {
+            args.extend([
+                ";",
+                "set-option",
+                "-t",
+                &name,
+                "@mallee_provider",
+                first.as_str(),
+            ]);
+        }
     }
     tmux(&socket(cwd)?, &args).map(|_| ())
 }
@@ -132,7 +144,7 @@ pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
         &[
             "list-sessions",
             "-F",
-            "#{session_id} #{session_name} #{pane_current_command}",
+            "#{session_id} #{session_name} #{@mallee_provider} #{pane_current_command}",
         ],
     )?;
     let mut tabs = Vec::new();
@@ -149,7 +161,9 @@ pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
         let Some(n) = index.strip_prefix('$').and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
+        let (provider, title) = title.split_once(' ').unwrap_or(("", title));
         tabs.push(Shared {
+            provider: (!provider.is_empty()).then(|| provider.to_owned()),
             id: tab.into(),
             n: n + 1,
             title: title.into(),

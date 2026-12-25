@@ -65,6 +65,12 @@ pub enum Notice {
         title: String,
         question: String,
     },
+    TerminalPrompt {
+        tab: String,
+        provider: String,
+        question: String,
+        options: Vec<String>,
+    },
     Permission {
         target: PaneTarget,
         prompt: serde_json::Value,
@@ -320,6 +326,19 @@ fn sample(backend: &mut Backend) -> Result<Vec<Update>> {
             for job in &record.runs {
                 check(Some(&app.manifest.id), &job.run)
             }
+        }
+    }
+    for tab in &workspace.terminals {
+        if let Some(provider) = &tab.provider
+            && let Ok(screen) = terminal::screen(&backend.root, &tab.id)
+            && let Some(a) = crate::asks::on_screen(provider, &screen)
+        {
+            notices.push(Notice::TerminalPrompt {
+                tab: tab.id.clone(),
+                provider: provider.clone(),
+                question: a.text,
+                options: a.options,
+            });
         }
     }
     for target in &workspace.recipients {

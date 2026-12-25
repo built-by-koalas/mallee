@@ -32,9 +32,17 @@ impl Host {
         let root = dir.path().canonicalize().unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_mallee"));
         if !live {
-            cmd.env("HOME", &root)
-                .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
-                .env("CODEX_HOME", root.join(".codex"));
+            cmd.env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(root.clone())
+                        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+                )
+                .unwrap(),
+            )
+            .env("HOME", &root)
+            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
+            .env("CODEX_HOME", root.join(".codex"));
         }
         let mut child = cmd
             .args(["api", flag])
@@ -415,4 +423,25 @@ fn clients_can_leave_and_return_to_the_same_program() {
             break;
         }
     }
+}
+
+#[test]
+fn standalone_agent_prompt_points_to_live_tab() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Host::new("--ws");
+    let script = h.root.join("codex");
+    std::fs::write(&script,"#!/bin/sh\nprintf '  Which colour?\\n\\n› 1. Red\\n  2. Blue\\n\\n  Press enter to confirm or esc to cancel\\n'\nexec sleep 10\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let info = h.next();
+    let mut observer = Peer::open(&info);
+    observer.sub("notifications", Value::Null);
+    let mut driver = Peer::open(&info);
+    let tab = driver.call("call", json!({"op":"agent","provider":"codex"}));
+    assert_eq!(tab["provider"], "codex");
+    let notice = observer.next();
+    let prompt = &notice["params"]["updates"][0]["data"][0];
+    assert_eq!(prompt["tab"], tab["id"]);
+    assert_eq!(prompt["options"], json!(["Red", "Blue"]));
+    driver.terminal(json!({"op":"terminate","tab":tab["id"]}));
+    assert_eq!(observer.next()["params"]["updates"][0]["data"], json!([]));
 }
