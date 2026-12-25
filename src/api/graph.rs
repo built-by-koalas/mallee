@@ -177,6 +177,7 @@ fn actor(step: &factory::Step, task: Option<&Task>, setup: Option<&factory::Prev
         return (StepKind::Question, "You".into());
     }
     if let Some(t) = task {
+        if t.action == Action::Command { return (StepKind::Command, "$".into()); }
         let kind = if t.action.assignable() { StepKind::Agent } else { StepKind::Transform };
         return (kind, t.action.provider().unwrap_or(&t.owner).into());
     }
@@ -319,7 +320,8 @@ impl Graph {
             .map(|s| format!("{} · {}", s.by, s.name))
             .collect::<Vec<_>>();
         let asks = rows.iter().flatten().filter(|s| s.kind == StepKind::Question).map(|s| s.name.as_str()).collect::<Vec<_>>();
-        let commands = setup.iter().flat_map(|p| &p.commands).map(|c| c.argv.join(" ")).collect::<Vec<_>>();
+        let mut commands = setup.iter().flat_map(|p| &p.commands).map(|c| c.argv.join(" ")).collect::<Vec<_>>();
+        commands.extend(flow.iter().flat_map(|f| &f.steps).filter(|s|s.action==Action::Command).map(|s|s.text.clone()));
         let place = if let Some(p) = setup.filter(|p| p.branch.is_some()) {
             format!("In a new worktree from {}", p.base.name)
         } else {
@@ -556,7 +558,7 @@ impl Backend {
             }
             GraphOf::Draft { app, factory } => {
                 let draft = self.registry.draft(None)?;
-                let m = draft.preview()?;
+                let m = draft.editable()?;
                 if m.id != app {
                     return Err("The open draft has changed.".into());
                 }
@@ -582,24 +584,28 @@ impl Backend {
             let f = select(&m, factory.as_deref())?;
             let mut g = Graph::draw(&f.workflow(), Some(f), None, None)?;
             g.app = app;
+            let dir = if f.steps.iter().any(|t| t.action == Action::Command) {
+                if project == "koala" { return Err("Choose a project for commands.".into()); }
+                Some(root.canonicalize().map_err(|e| e.to_string())?)
+            } else { None };
             let plan = if let Some(id) = record {
                 let rec = state.records.iter().find(|r| r.id == id).ok_or("Unknown record.")?;
                 if !words.is_empty() && words != rec.title {
                     return Err("The record title has changed.".into());
                 }
                 let preview = rec.preview(f)?;
-                g.revision = stamp(&(&project, &g.app, &preview))?;
+                g.revision = stamp(&(&project, &dir, &g.app, &preview))?;
                 g.record = Some(id.clone());
-                Plan::Record { id, preview }
+                Plan::Record { id, preview, dir }
             } else {
-                g.revision = stamp(&(&project, &words, &m, f))?;
+                g.revision = stamp(&(&project, &dir, &words, &m, f))?;
                 if words.trim().is_empty() {
                     g.gaps.push("Describe the task.".into())
                 }
                 if words.len() > 8192 {
                     g.gaps.push("Use at most 8192 bytes for this task.".into())
                 }
-                Plan::NewTask { words, expected: stamp(&m)? }
+                Plan::NewTask { words, expected: stamp(&m)?, dir }
             };
             (g, plan)
         } else {
@@ -642,12 +648,12 @@ impl Backend {
                 let run = factory::start_from(&root, &setup, origin_thread)?;
                 return Graph::draw(&run.setup.workflow, None, Some(&run.setup), Some(&run));
             }
-            Plan::Record { id, preview } => self.registry.act(
+            Plan::Record { id, preview, dir } => self.registry.start_record(
                 &g.app,
-                apps::Action::Start { id, origin_thread, factory: g.factory, stamp: preview, request: request.clone() },
+                apps::Action::Start { id, origin_thread, factory: g.factory, stamp: preview, request: request.clone() }, dir,
             )?,
-            Plan::NewTask { words, expected } => {
-                self.registry.start_task(&g.app, expected, g.factory, words, request.clone(), origin_thread)?
+            Plan::NewTask { words, expected, dir } => {
+                self.registry.start_task(&g.app, expected, g.factory, words, request.clone(), origin_thread, dir)?
             }
         };
         let job = state.records.iter().flat_map(|r| &r.runs).find(|j| j.request == request).ok_or("Run unavailable.")?;
@@ -656,8 +662,8 @@ impl Backend {
 }
 enum Plan {
     Project(std::path::PathBuf, Box<factory::Preview>),
-    Record { id: String, preview: String },
-    NewTask { words: String, expected: String },
+    Record { id: String, preview: String, dir: Option<std::path::PathBuf> },
+    NewTask { words: String, expected: String, dir: Option<std::path::PathBuf> },
 }
 
 #[cfg(test)]

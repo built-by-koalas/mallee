@@ -870,7 +870,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 82);
+    assert_eq!(count, 85);
 }
 
 #[test]
@@ -2246,4 +2246,97 @@ cat "$HOME/output"
     assert!(a.request(json!({"op":"apply","id":pending["id"]}))["error"].to_string().contains("changed meanwhile"));
     let prompts = std::fs::read_to_string(home.path().join("prompts")).unwrap();
     assert_eq!(prompts.matches("Draft the article and check it.").count(),3);
+}
+
+#[test]
+fn builder_commands_need_a_reviewed_project_and_use_literal_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    let check = root.join("check");
+    std::fs::write(&check,r#"#!/bin/sh
+printf '%s\n' "$@" >> arguments
+if [ ! -f first ]; then touch first; exit 3; fi
+"#).unwrap();
+    std::fs::set_permissions(&check,std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut a = Client::at(&root,root.parent().unwrap());
+    let mut b = Client::at(&root,root.parent().unwrap());
+    let edit = |revision:u64,edit:Value|json!({"op":"edit","revision":revision,"edit":edit});
+    let d = a.call(edit(0,json!({"op":"add_step","factory":"work","kind":"command","at":"end"})));
+    assert_eq!(d["problems"][0]["step"],"command-1");
+    let draft = a.call(json!({"op":"graph","of":{"draft":{"app":"my-app"}}}));
+    assert_eq!(draft["rows"][0][0]["kind"],"command");
+    assert!(a.request(edit(1,json!({"op":"install"})))["error"].is_object());
+    let cmd = "./check 'hello there' '{title}' '$HOME'";
+    a.call(edit(1,json!({"op":"set_step","factory":"work","step":"command-1","field":"text","value":cmd})));
+    let review = b.call(json!({"op":"installing","revision":2}));
+    assert_eq!(review["may_run"],json!([cmd]));
+    assert_eq!(review["new_permissions"],json!(["records","factories","commands"]));
+    a.call(json!({"op":"simulate","revision":2}));
+    a.call(json!({"op":"simulate","revision":2,"fail":true}));
+    a.call(edit(2,json!({"op":"install"})));
+    a.call(json!({"op":"act","app":"my-app","action":{"op":"create","id":"one","title":"Try", "fields":{}}}));
+    let preview = a.call(json!({"op":"preview","app":"my-app","factory":"work","record":"one"}));
+    let old_start = json!({"op":"act","app":"my-app","action":{"op":"start","factory":"work","id":"one","stamp":preview["stamp"],"request":"old"}});
+    assert!(a.request(old_start)["error"].to_string().contains("start card"));
+    let of = json!({"before":{"app":"my-app","project":root,"words":"Try","record":"one"}});
+    let card = b.call(json!({"op":"graph","of":of}));
+    assert_eq!(card["about"][2][1],cmd);
+    assert_eq!(card["rows"][0][0]["kind"],"command");
+    let args = root.join("arguments");
+    assert!(!args.exists());
+    let run = a.call(json!({"op":"graph_start","of":of,"revision":card["revision"],"request":"check"}));
+    let read = json!({"op":"graph","of":{"run":run["id"]}});
+    for _ in 0..60 {
+        let g = b.call(read.clone());
+        if g["state"]=="asks" {
+            assert_eq!(g["rows"][0][0]["attempts"][0]["state"],"failed");
+            assert_eq!(std::fs::read_to_string(&args).unwrap(),"hello there\n{title}\n$HOME\n");
+            a.call(json!({"op":"graph_answer","run":g["id"],"key":g["waits"]["key"],"seen":g["waits"]["seen"],"pick":"again"}));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for _ in 0..60 {
+        let g = b.call(read.clone());
+        if g["state"]=="done" {
+            assert_eq!(g["rows"][0][0]["attempts"][1]["state"],"done");
+            assert_eq!(std::fs::read_to_string(args).unwrap().lines().count(),6);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("command did not finish: {}",a.call(read));
+}
+
+#[test]
+fn builder_web_and_native_clients_share_a_single_revision() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    std::fs::write(home.path().join("claude"),r#"#!/bin/sh
+cat >/dev/null
+echo '{"is_error":false,"result":"[{\"op\":\"add_step\",\"factory\":\"work\",\"kind\":\"agent\",\"at\":\"end\"}]"}'
+"#).unwrap();
+    let mut web = Client::at(&root,root.parent().unwrap());
+    let mut native = Client::at(&root,root.parent().unwrap());
+    web.call(json!({"op":"desk","action":{"op":"connect"}}));
+    let mut ask = |method:&str, params:Value| {
+        let r = web.call(json!({"op":"desk","action":{"op":"request","method":method,
+            "params":params,"key":format!("builder-{}",method.replace("_","-"))}}));
+        assert!(r["result"].is_object(),"{method}: {r}");
+        r["result"].clone()
+    };
+    let preview = ask("suggest", json!({"revision":0,"words":"Add an agent."}));
+    assert_eq!(native.call(json!({"op":"draft"}))["revision"],0);
+    let applied = ask("apply",json!({"id":preview["id"]}));
+    assert_eq!(applied["revision"],1);
+    let changed = native.call(json!({"op":"edit","revision":1,"edit":{"op":"set_step","factory":"work","step":"worker-1","field":"name","value":"Write"}}));
+    assert_eq!(ask("app_draft",json!({}))["source"], changed["source"]);
+    assert_eq!(ask("installing",json!({"revision":2}))["added"],json!(["Write"]));
+    assert_eq!(ask("app_edit",json!({"revision":2,"edit":{"op":"undo"}}))["revision"],3);
+    assert_eq!(native.call(json!({"op":"draft"}))["revision"],3);
 }

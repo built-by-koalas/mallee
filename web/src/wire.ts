@@ -503,13 +503,13 @@ export type AppDraft = {notes?:string[];problems?:DraftProblem[];undo_count?:num
 export type AppAgent = "worker"|"claude"|"codex"|"pi";
 export type StepSpot = {before:string}|{after:string}|{beside:string}|"end";
 export type StepEdit =
-  | {op:"add_step";factory:string;kind:"agent"|"decision";at:StepSpot}
+  | {op:"add_step";factory:string;kind:"agent"|"command"|"decision";at:StepSpot}
   | {op:"move_step";factory:string;step:string;at:StepSpot}
   | {op:"remove_step";factory:string;step:string}
   | {op:"set_step";factory:string;step:string;field:"name"|"owner"|"text"|"back";value:string};
 export type DraftEdit = StepEdit | {op:"assign";factory:string;step:string;agent:AppAgent} | {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
 export type AppPage = { id: string; title: string; text: string; layout: "board" | "list" | "timeline" | "evidence"; fields: string[]; actions: string[] };
-export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: AppAgent|"compose"|"review"|"require"; text: string; owner: string; back?: string | null }[] };
+export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: AppAgent|"command"|"compose"|"review"|"require"; text: string; owner: string; back?: string | null }[] };
 export type LocalApp = { id: string; name: string; entry: string; permissions: string[]; pages: AppPage[]; factories: AppFactory[] };
 export type AppAction =
   | { op: "create"; id: string; title: string; fields: Record<string,string> }

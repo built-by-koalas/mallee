@@ -191,6 +191,16 @@ pub enum Edit {
 }
 
 impl Draft {
+    // Invalid fields must stay editable, but only validated manifests can run.
+    pub fn editable(&self) -> Result<Manifest> {
+        if self.problems.is_some()
+            && let Ok(m) = toml::from_str::<Manifest>(&self.source)
+        {
+            return Ok(m);
+        }
+        self.preview()
+    }
+
     pub fn preview(&self) -> Result<Manifest> {
         Manifest::parse(&self.good)
     }
@@ -264,6 +274,17 @@ impl Draft {
                     if job.run.state.over() {
                         break;
                     }
+                    if job.agent().is_some_and(|t| t.action == Step::Command) {
+                        job.command_result(
+                            !fail,
+                            if fail {
+                                "Simulated failure"
+                            } else {
+                                "Simulated success"
+                            },
+                        )?;
+                        continue;
+                    }
                     let mut answer = format!("Simulated output\n{}", job.source);
                     if !fail {
                         for task in &flow.steps {
@@ -335,6 +356,9 @@ impl Registry {
             let before = old.iter().flat_map(|m| &m.factories).find(|v| v.id == f.id);
             let mut last = None;
             for s in &f.steps {
+                if s.action == Step::Command {
+                    summary.may_run.push(s.text.clone());
+                }
                 if let Some(provider) = s.action.provider()
                     && !summary.may_use.iter().any(|v| v == provider)
                 {
@@ -396,7 +420,9 @@ impl Registry {
             if d.undo_count.is_none() && !d.previous.is_empty() {
                 undo.push(d.previous.clone());
             }
-            d.describe(undo.len());
+            if edit.is_none() {
+                d.describe(undo.len());
+            }
         } else {
             d.problems = None;
             d.undo_count = None;
@@ -409,7 +435,7 @@ impl Registry {
         let switching = matches!(op, Edit::Open { .. } | Edit::Blank | Edit::Starter);
         let reset = switching || matches!(op, Edit::Install);
         let reverting = matches!(op, Edit::Undo);
-        if layout && switching {
+        if layout && switching && !(d.base.is_none() && d.source == BLANK && undo.is_empty()) {
             let key = d.base.clone().unwrap_or(d.preview()?.id);
             tx.execute(
                 "INSERT OR REPLACE INTO app_drafts VALUES(?1,?2)",
@@ -493,6 +519,15 @@ impl Registry {
                     BLANK
                 }
                 .into();
+                if layout && matches!(op, Edit::Blank) {
+                    let mut n = 1;
+                    let mut id = String::from("my-app");
+                    while tx.query_row("SELECT EXISTS(SELECT 1 FROM apps WHERE id=?1 UNION ALL SELECT 1 FROM app_drafts WHERE id=?1)", [&id], |row| row.get::<_,bool>(0)).map_err(err)? {
+                        n += 1;
+                        id = format!("my-app-{n}");
+                    }
+                    d.source = BLANK.replace("my-app", &id);
+                }
                 d.base = None;
                 d.original.clear();
             }

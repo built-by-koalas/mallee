@@ -37,6 +37,7 @@ pub enum Action {
     Pi,
     Compose,
     Require,
+    Command,
     Review,
 }
 
@@ -62,6 +63,8 @@ pub struct Job {
     /// Active provider step -> (attempt, launch ID). Older jobs use the single run cursor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) drivers: Option<BTreeMap<String, (u32, u64)>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) command_dir: Option<std::path::PathBuf>,
 }
 
 /// In v2 the list is topologically ordered. Every dependency is required.
@@ -157,7 +160,7 @@ impl Factory {
             if route.contains.as_ref().is_some_and(|v| {
                 v.trim().is_empty()
                     || v.len() > 4096
-                    || matches!(t.action, Action::Review | Action::Require)
+                    || matches!(t.action, Action::Review | Action::Require | Action::Command)
             }) {
                 return Err(bad(
                     "contains: expected a nonempty filter on a transformation",
@@ -180,7 +183,22 @@ impl Factory {
     }
 }
 
+impl Task {
+    pub(crate) fn argv(&self) -> Result<Vec<String>,String> {
+        if self.action != Action::Command || self.text.contains(char::is_control) {
+            return Err("Enter a single command line.".into());
+        }
+        let args = shell_words::split(&self.text).map_err(|e| e.to_string())?;
+        if args.first().is_none_or(String::is_empty) {return Err("Enter a program to run.".into());}
+        Ok(args)
+    }
+}
+
 impl Action {
+    pub(crate) fn driven(self) -> bool {
+        self.provider().is_some() || self == Self::Command
+    }
+
     pub fn provider(self) -> Option<&'static str> {
         match self {
             Self::Claude => Some("claude"),
@@ -270,9 +288,10 @@ impl Job {
             setup,
         };
         let parallel = factory.steps.first().is_some_and(|s| s.route.is_some())
-            && factory.steps.iter().any(|s| s.action.provider().is_some())
+            && factory.steps.iter().any(|s| s.action.driven())
             && crate::api::side::enabled();
         let mut job = Self {
+            command_dir: None,
             drivers: parallel.then(BTreeMap::new),
             run,
             factory,
@@ -389,7 +408,7 @@ impl Job {
     }
 
     fn independent(&self, task: &Task) -> bool {
-        task.action == Action::Worker || (self.drivers.is_some() && task.action.provider().is_some())
+        task.action == Action::Worker || (self.drivers.is_some() && task.action.driven())
     }
 
     // A sibling finishing increments the run revision. Keep the other drivers' locks,
@@ -399,7 +418,7 @@ impl Job {
         let old = std::mem::take(active);
         if self.run.state != RunState::Working { return Ok(()) }
         for (task, step) in self.factory.steps.iter().zip(&self.run.steps) {
-            if task.action.provider().is_none() { continue }
+            if !task.action.driven() { continue }
             let Some(a) = step.attempts.last().filter(|a| a.state == AttemptState::Waiting && a.ended.is_none()) else { continue };
             let launch = match old.get(&step.id) {
                 Some(&(n, token)) if n == a.number => token,
@@ -440,7 +459,7 @@ impl Job {
                         .last()
                         .is_some_and(|a| a.ended.is_none())
                     {
-                        if active.is_none() || task.action.provider().is_some() {
+                        if active.is_none() || task.action.driven() {
                             active = Some(i)
                         }
                     } else if self.independent(task) {
@@ -518,7 +537,7 @@ impl Job {
             ));
 
             match task.action {
-                Action::Claude | Action::Codex | Action::Pi => {
+                Action::Claude | Action::Codex | Action::Pi | Action::Command => {
                     self.events
                         .push(format!("{:?} · {}", task.action, task.owner));
                     if self.drivers.is_some() { continue; }
@@ -627,7 +646,7 @@ impl Job {
         }.ok_or("No agent")?;
         let task = &self.factory.steps[i];
         let a = self.run.steps[i].attempts.last_mut().ok_or("No attempt")?;
-        if task.action.provider().is_none()
+        if !task.action.driven()
             || self.run.thread != target.thread
             || self.run.id != target.run
             || task.id != target.step
@@ -637,6 +656,9 @@ impl Job {
             || a.ended.is_some()
         {
             return Err("Agent target changed".into());
+        }
+        if task.action == Action::Command && matches!(command,Control::Message{..}) {
+            return Err("Commands cannot receive messages.".into());
         }
         match command {
             Control::Pause if a.state == AttemptState::Waiting => a.state = AttemptState::Stopped,
@@ -667,8 +689,30 @@ impl Job {
         let task = self.factory.steps.get(self.run.index()?)?;
         (self.run.state == RunState::Working
             && self.run.attempt()?.state == AttemptState::Waiting
-            && task.action.provider().is_some())
+            && task.action.driven())
         .then_some(task)
+    }
+
+    pub(crate) fn command_result(&mut self, passed: bool, line: &str) -> Result<(), String> {
+        if !self.agent().is_some_and(|t| t.action == Action::Command) {
+            return Err("Command changed.".into());
+        }
+        let r = &mut self.run;
+        if passed {
+            carry::pass(r,line);
+            r.state = RunState::Working;
+        } else {
+            let passed:Vec<_> = r.steps.iter().map(|s|s.passed).collect();
+            carry::fail(r,line);
+            if r.state == RunState::Working {
+                let to = r.index().ok_or("Missing retry target")?;
+                for (s,v) in r.steps.iter_mut().zip(passed) { s.passed = v; }
+                self.reset_branch(to);
+            }
+        }
+        self.run.revision += 1;
+        self.run.changed = now();
+        self.advance()
     }
 
     pub(crate) fn submit(&mut self, revision: u64, output: String) -> Result<(), String> {

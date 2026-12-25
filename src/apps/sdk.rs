@@ -84,6 +84,17 @@ impl Record {
 }
 
 impl Snapshot {
+    fn start_in(&mut self, m:&Manifest, action:Action, dir:Option<PathBuf>) -> Result<()> {
+        let Action::Start{request,..} = &action else {return Err("Expected start".into())};
+        let key = request.clone();
+        let existing = self.jobs().any(|j|j.request == key);
+        self.apply(m,action)?;
+        let job = self.records.iter_mut().flat_map(|r|&mut r.runs).find(|j|j.request==key).ok_or("Missing run")?;
+        if existing && job.command_dir != dir { return Err("Request ID already used".into()); }
+        job.command_dir = dir;
+        Ok(())
+    }
+
     pub fn apply(&mut self, m: &Manifest, action: Action) -> Result<()> {
         if !m.permissions.contains(&Permission::Records) {
             return Err("Records permission required".into());
@@ -376,7 +387,10 @@ impl Registry {
                     }
                     // A later compose step can fail after submit has advanced this run.
                     let saved = job.clone();
-                    if let Err(e) = result.and_then(|text| job.submit(job.run.revision, text)) {
+                    if let Err(e) = result.and_then(|output|match output {
+                        Outcome::Text(text)=>job.submit(job.run.revision,text),
+                        Outcome::Command(ok,line)=>job.command_result(ok,&line),
+                    }) {
                         *job = saved;
                         job.events.push(format!(
                             "Agent failed · {e} · mallee apps resume {id} {run}"
@@ -400,7 +414,7 @@ impl Registry {
                         snap.revision += 1;
                     }
                 }
-                Change::NewTask { expected, factory, words, request, origin_thread } => {
+                Change::NewTask { expected, factory, words, request, origin_thread, dir } => {
                     // The manifest can change after the card is drawn. Check it again under the write lock.
                     if crate::api::stamp(&m)? != expected {
                         return Err("The app changed. Review it again.".into());
@@ -424,9 +438,14 @@ impl Registry {
                     }
                     let flow = m.factories.iter().find(|f| f.id == factory).ok_or("Unknown app workflow")?;
                     let stamp = snap.record(&id)?.preview(flow)?;
-                    snap.apply(&m, Action::Start { id, factory, stamp, request, origin_thread })?;
+                    snap.start_in(&m, Action::Start { id, factory, stamp, request, origin_thread }, dir)?;
                 }
+                Change::StartRecord(action,dir) => snap.start_in(&m,action,dir)?,
                 Change::Act(action, expected) => {
+                    if let Action::Start{factory,..} = &action
+                        && m.factories.iter().filter(|f|f.id==*factory).flat_map(|f|&f.steps).any(|s|s.action==factory::app::Action::Command) {
+                        return Err("Review the commands and project on the start card first.".into());
+                    }
                     if let Some((run, revision)) = expected
                         && !snap.jobs().any(|j| j.run.id == run && j.run.revision == revision)
                     {
@@ -508,7 +527,7 @@ impl Registry {
         app: &str,
         run: String,
         revision: u64,
-        result: Result<String>,
+        result: Result<Outcome>,
     ) -> Result<()> {
         self.access(app, Some(Change::Finish(run, revision, result)))?;
         Ok(())
@@ -525,6 +544,9 @@ impl Registry {
         self.access(app, Some(Change::Attach(record.into(), link)))?;
         Ok(())
     }
+    pub(crate) fn start_record(&mut self,app:&str,action:Action,dir:Option<PathBuf>) -> Result<Snapshot> {
+        Ok(self.access(app,Some(Change::StartRecord(action,dir)))?.1)
+    }
     pub(crate) fn start_task(
         &mut self,
         app: &str,
@@ -533,8 +555,9 @@ impl Registry {
         words: String,
         request: String,
         origin_thread: Option<crate::api::ThreadKey>,
+        dir: Option<PathBuf>,
     ) -> Result<Snapshot> {
-        Ok(self.access(app, Some(Change::NewTask { expected, factory, words, request, origin_thread }))?.1)
+        Ok(self.access(app, Some(Change::NewTask { expected, factory, words, request, origin_thread, dir }))?.1)
     }
     pub fn read(&mut self, id: &str) -> Result<Snapshot> {
         Ok(self.access(id, None)?.1)
@@ -593,6 +616,10 @@ fn allowed(m: &Manifest, task: &factory::app::Task) -> bool {
     m.permissions.contains(&Permission::Factories)
         && Permission::agent(task.action).is_some_and(|p| m.permissions.contains(&p))
 }
+pub(super) enum Outcome {
+    Text(String),
+    Command(bool,String),
+}
 enum Change {
     NewTask {
         expected: String,
@@ -600,8 +627,10 @@ enum Change {
         words: String,
         request: String,
         origin_thread: Option<crate::api::ThreadKey>,
+        dir: Option<PathBuf>,
     },
-    Finish(String, u64, Result<String>),
+    StartRecord(Action,Option<PathBuf>),
+    Finish(String, u64, Result<Outcome>),
     Attach(String, RepositoryRun),
     Act(Action, Option<(String, u64)>),
     Answer(factory::AskKey, factory::Pick, String, factory::Screen),

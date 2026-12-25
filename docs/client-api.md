@@ -338,3 +338,5 @@ Use `edit` with a factory ID and one of these operations. The first addition in 
 A position can also be `{"before":"id"}` or `{"after":"id"}`. Set name, owner, text or back. Use assign for agents. A decision is kind `decision`. Show notes about removed references. Read graph with `of: {draft: {app, factory}}` to draw the rows.
 
 Send `suggest` with revision and words to get id, words, edits, rows and back. Only the current process holds the last 16 suggestions. Discard by leaving it unapplied. Send `apply` with that id to save one edit and receive the updated draft. Both calls are also available under those names on the web. Applying never installs. Ask again if the draft changed.
+
+For a command step, add kind `command`, then set its `text` to a program and arguments. Until the command is filled in, the draft has a problem and cannot install. `installing.may_run` lists the command lines. Show them and the selected checkout from the start card before calling `graph_start` with the matching revision. The older record start action cannot run commands. Simulation and installation never launch them.

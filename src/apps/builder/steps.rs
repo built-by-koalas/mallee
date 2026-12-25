@@ -16,6 +16,7 @@ pub enum Spot {
 #[serde(rename_all = "snake_case")]
 pub enum StepKind {
     Agent,
+    Command,
     Decision,
 }
 
@@ -226,6 +227,7 @@ fn place(steps: &mut [Task], step: &mut Task, at: &Spot, graph: bool) -> Result<
 fn add(kind: StepKind, steps: &[Task]) -> Result<(Task, Item)> {
     let (name, owner, action, text) = match kind {
         StepKind::Agent => ("Agent", "Agent", "worker", "Describe the work."),
+        StepKind::Command => ("Command", "Command", "command", ""),
         StepKind::Decision => ("Decision", "You", "review", "Approve this work?"),
     };
     let id = (1..=32)
@@ -246,10 +248,10 @@ fn add(kind: StepKind, steps: &[Task]) -> Result<(Task, Item)> {
         id,
         title: name.into(),
         owner: owner.into(),
-        action: if action == "worker" {
-            Step::Worker
-        } else {
-            Step::Review
+        action: match kind {
+            StepKind::Agent => Step::Worker,
+            StepKind::Command => Step::Command,
+            StepKind::Decision => Step::Review,
         },
         text: text.into(),
         back: None,
@@ -316,17 +318,33 @@ impl Draft {
             .iter()
             .position(|f| &f.id == factory)
             .ok_or("Unknown factory")?;
+        let command = matches!(
+            edit,
+            Edit::AddStep {
+                kind: StepKind::Command,
+                ..
+            }
+        );
+        if command {
+            let permissions = doc["permissions"]
+                .as_array_mut()
+                .ok_or("Missing permissions")?;
+            if !permissions.iter().any(|v| v.as_str() == Some("commands")) {
+                permissions.push("commands");
+            }
+        }
         if app.version == 1
-            && matches!(
-                edit,
-                Edit::AddStep {
-                    at: Spot::Beside(_),
-                    ..
-                } | Edit::MoveStep {
-                    at: Spot::Beside(_),
-                    ..
-                }
-            )
+            && (command
+                || matches!(
+                    edit,
+                    Edit::AddStep {
+                        at: Spot::Beside(_),
+                        ..
+                    } | Edit::MoveStep {
+                        at: Spot::Beside(_),
+                        ..
+                    }
+                ))
         {
             for (n, f) in app.factories.iter_mut().enumerate() {
                 routes(&mut f.steps);
@@ -335,6 +353,7 @@ impl Draft {
             app.version = 2;
             put(doc.as_table_mut(), "version", 2i64.into());
         }
+        let removed_command = matches!(edit, Edit::RemoveStep{step,..} if app.factories[i].steps.iter().any(|s|s.id==*step && s.action==Step::Command));
         let steps = &mut app.factories[i].steps;
         let nodes = &mut doc["factories"][i]["steps"];
         let (mut step, node, at) = match edit {
@@ -406,6 +425,18 @@ impl Draft {
             }
         }
         write_routes(nodes, steps)?;
+        if removed_command
+            && !app
+                .factories
+                .iter()
+                .flat_map(|f| &f.steps)
+                .any(|s| s.action == Step::Command)
+        {
+            doc["permissions"]
+                .as_array_mut()
+                .ok_or("Missing permissions")?
+                .retain(|v| v.as_str() != Some("commands"));
+        }
         self.source = doc.to_string();
         Ok(())
     }

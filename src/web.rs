@@ -1182,7 +1182,7 @@ impl Server {
             let result = Registry::open().and_then(|mut reg| {
                 let edit=if method=="app_edit"{Some((p["revision"].as_u64().ok_or("Missing draft revision")?,serde_json::from_value(p["edit"].clone()).map_err(|e|e.to_string())?))}else{None};
                 let d=reg.draft(edit)?;
-                let preview=d.preview()?;
+                let preview=d.editable()?;
                 let simulation = if let Some(fail) = p["failure"].as_bool() {
                     let fields = p.get("fields").map(|v| serde_json::from_value(v.clone())).transpose()
                         .map_err(|_|"Invalid sample fields")?.unwrap_or_default();

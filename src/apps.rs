@@ -25,6 +25,7 @@ pub enum Permission {
     Records,
     Factories,
     Engineering,
+    Commands,
     Claude,
     Codex,
     Pi,
@@ -63,6 +64,7 @@ impl Permission {
             Step::Claude => Some(Self::Claude),
             Step::Codex => Some(Self::Codex),
             Step::Pi => Some(Self::Pi),
+            Step::Command => Some(Self::Commands),
             _ => None,
         }
     }
@@ -103,6 +105,10 @@ impl Manifest {
             }
             let mut prior = std::collections::HashSet::new();
             for t in &f.steps {
+                if t.action == crate::factory::app::Action::Command {
+                    if m.version != 2 { return Err("Commands require a version 2 app.".into()); }
+                    t.argv()?;
+                }
                 if let Some(permission) = Permission::agent(t.action)
                     && !m.permissions.contains(&permission)
                 {

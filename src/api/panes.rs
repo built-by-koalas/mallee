@@ -255,6 +255,8 @@ impl Backend {
                     .iter()
                     .any(|h| h.id == k.id && h.agent == k.agent && h.cwd == cwd),
                 Tab::Begin { .. } | Tab::Chooser => true,
+                Tab::Setup { app } | Tab::Page {page: Page::App(app)}
+                    if self.registry.draft(None)?.editable()?.id == *app => true,
                 Tab::Page {
                     page: Page::App(app),
                 }
