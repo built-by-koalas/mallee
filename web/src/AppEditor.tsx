@@ -32,11 +32,20 @@ export function AppList({ask,open,checkout}:{ask:Link["ask"];open:Open;checkout:
     void ask("app_read",{app:app.id}).then(r=>{if(!gone)"error" in r?tell(r.error):past(r.result.rows.flatMap(row=>row.history))});
     return ()=>{gone=true};
   },[app]);
-  async function blank(){
-    wait(true);
+  const manifest=useRef<HTMLInputElement>(null);
+  async function create(file?:File){
+    if(busy)return;
+    wait(true);tell("");
+    let edit:DraftEdit={op:"blank"};
+    if(file){
+      if(file.name!=="mallee.toml"||file.size>1048576){tell("Choose the app’s mallee.toml file, up to 1 MiB.");wait(false);return}
+      try{
+        edit={op:"import",source:new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer())};
+      }catch{tell("Couldn’t read mallee.toml as UTF-8.");wait(false);return}
+    }
     const d=await ask("app_draft",{});
     if("error" in d){tell(d.error);wait(false);return}
-    const r=await ask("app_edit",{revision:d.result.revision,edit:{op:"blank"}},crypto.randomUUID());
+    const r=await ask("app_edit",{revision:d.result.revision,edit},crypto.randomUUID());
     wait(false);
     if("error" in r)tell(r.error);else open(page(r.result.preview.id));
   }
@@ -70,7 +79,12 @@ export function AppList({ask,open,checkout}:{ask:Link["ask"];open:Open;checkout:
       {list?.map(m=><button class="app-choice" onClick={()=>pick(m)}><Icon of="box"/><span>{m.name}
         <small>{m.pages.find(p=>p.id===m.entry)?.text||m.factories.map(f=>f.title).join(", ")}</small></span>
         <small>{m.factories.flatMap(f=>f.steps).length} steps</small></button>)}
-      <button class="b" disabled={busy} onClick={blank}>New app</button>
+      <footer>
+        <button class="b" disabled={busy} onClick={()=>create()}>New app</button>
+        <button disabled={busy} title="Choose mallee.toml in the app folder" onClick={()=>manifest.current?.click()}>Add from a folder</button>
+        <input ref={manifest} type="file" accept=".toml" style={{display:"none"}} aria-label="Choose mallee.toml"
+          onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void create(file)}}/>
+      </footer>
     </>}
   </section>;
 }
@@ -328,7 +342,7 @@ export function AppBoard({editor:e}:{editor:Editor}){
   return <section class="run-graph flow-editor" aria-label="Edit app" onKeyDown={key}>
     <header><strong>{d.preview.name}</strong><div><button aria-pressed={!text} onClick={()=>source(false)}>Edit</button>
       <button aria-pressed={text} onClick={()=>source(!text)}>Show as text</button></div>
-      <span>{!count?d.original?"Same as installed":"Not installed":count+" change"+(count===1?"":"s")+", not installed"}</span>
+      <span>{!count?d.source===d.original?"Same as installed":"Not installed":count+" change"+(count===1?"":"s")+", not installed"}</span>
       <button disabled={!count||e.busy} onClick={undo}>Undo</button>
       <button disabled={e.busy||!!problems} title={problems?"Fix "+problems+" problem"+(problems===1?"":"s")+" first.":""} class="b pri" onClick={e.preview}>Install</button>
     </header>
