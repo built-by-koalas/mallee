@@ -86,7 +86,7 @@ impl Row {
     }
 }
 pub fn enabled() -> bool {
-    std::fs::read_to_string(crate::config_file("tui.toml"))
+    crate::tui::display_source()
         .ok()
         .and_then(|s| s.parse::<toml::Table>().ok())
         .and_then(|t| t.get("new-layout")?.as_bool())

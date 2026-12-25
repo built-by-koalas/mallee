@@ -191,6 +191,9 @@ impl crate::api::Backend {
                 None
             }
             Err(e) => {
+                if self.last_layout.is_none() {
+                    self.last_layout = display_source().and_then(|good| parse(&good)).ok();
+                }
                 let line = toml::from_str::<Layout>(&text)
                     .err()
                     .and_then(|err| err.span())

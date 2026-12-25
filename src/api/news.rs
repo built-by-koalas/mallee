@@ -28,7 +28,7 @@ impl Default for Notices {
 }
 impl Notices {
     pub fn read() -> Result<Self> {
-        let text = files::read(&crate::config_file("tui.toml"))?;
+        let text = crate::tui::display_source()?;
         Self::from_layout(&text.parse::<toml::Table>().map_err(err)?)
     }
     pub(crate) fn from_layout(layout: &toml::Table) -> Result<Self> {

@@ -2571,10 +2571,15 @@ fn settings_round_trip_and_two_concurrent_clients() {
     assert_eq!(value(&saved,"theme"),"light");
     assert!(std::fs::read_to_string(&path).unwrap().contains("# keep this"));
     assert!(b.request(set("sidebar-width","1")).get("error").is_some());
+    let side = json!({"op":"side","group":"project"});
+    let before = a.call(side.clone());
     std::fs::write(&path,"# bad\ntheme = ]\n").unwrap();
+    assert_eq!(a.call(side.clone()), before);
     let failed=a.call(read);
     assert!(failed["problem"].as_str().unwrap().contains("Line 2"),"{:?}",failed["problem"]);
     assert_eq!(value(&failed,"theme"),"light");
+    std::fs::write(&path,"new-layout = false\n").unwrap();
+    assert!(a.request(side).get("error").is_some());
 }
 
 #[test]
