@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","states","first","signed-out","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","states","first","missing-folder","signed-out","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -100,7 +100,7 @@ if (process.env.FRAME_URL) {
         await browser.close();
         process.exit(0);
       }
-      if(["first","signed-out"].includes(process.env.BUILD_MODE)){
+      if(["first","missing-folder","signed-out"].includes(process.env.BUILD_MODE)){
         await p.getByText("No projects yet",{exact:true}).waitFor();
         const signedOut=process.env.BUILD_MODE==="signed-out";
         if(!signedOut)await shot("first");
@@ -135,6 +135,30 @@ if (process.env.FRAME_URL) {
         await p.getByText("Done: Describe the library",{exact:true}).first().waitFor({timeout:18000});
         await shot("answered");
         const draft=p.locator("main .dock textarea").first();
+        if(process.env.BUILD_MODE==="missing-folder"){
+          const {renameSync,readFileSync}=await import("node:fs");
+          const home=process.env.PROJECT;
+          await draft.fill("Keep this question");
+          renameSync(home+"/Library demo",home+"/Moved library");
+          const find=button("Find it");
+          await find.waitFor({timeout:15000});
+          await draft.press("Enter");
+          assert.equal(await draft.inputValue(),"Keep this question");
+          await p.getByText("Done: Describe the library",{exact:true}).first().waitFor();
+          await shot("missing-folder");
+          await find.press("Enter");
+          await folder.getByRole("button",{name:"Moved library",exact:true}).press("Enter");
+          await folder.locator("footer .pri").click();
+          await message.waitFor();
+          assert.equal(await message.inputValue(),"");
+          assert.equal(readFileSync(home+"/told","utf8").trim().split("\n").length,1);
+          await p.getByPlaceholder("What should we do in Moved library?").waitFor();
+          await shot("replacement");
+          assert.deepEqual(errors,[]);
+          console.log("Missing folder opened separately",width);
+          await browser.close();
+          process.exit(0);
+        }
         await draft.fill("work on the catalogue");
         await draft.press("Enter");
         const stop=p.locator("main .dock .stop").first();

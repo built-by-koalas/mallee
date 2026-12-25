@@ -29,7 +29,8 @@ import { above } from "./cards/plan.ts";
 import { QuestionCard } from "./cards/Question.tsx";
 import { RestPlan } from "./cards/Rest.tsx";
 import type { Link } from "./link.ts";
-import { Go } from "./Go.tsx";
+import { Go, Going as Navigation } from "./Go.tsx";
+import { FolderDialog } from "./start/FolderDialog.tsx";
 import { clock } from "./stop/words.ts";
 import type { AgentName, Row, Turn } from "./wire.ts";
 import { blocks, command, fileOf, marker, sameBlock, signedOut, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
@@ -42,6 +43,8 @@ const MOST = 4 * PAGE;
 
 export function Thread({ story, open, koala, now, ask, up, desk, failed }: { story?:ReturnType<typeof useStory>; open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk; /** its agent ended before it was done */ failed: boolean }) {
   const { entries, state } = open;
+  const go = useContext(Navigation);
+  const [finding, setFinding] = useState(false);
   const rules = useRules();
   const told = useMemo(() => gathered(blocks(entries ?? []), rules), [entries, rules?.tools, rules?.thoughts]);
   const { sent, goes, before } = desk.box(open.thread);
@@ -94,7 +97,15 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
       {state && !open.asked && !open.refused && <QuestionCard onPlan={setAsked} thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
       {state?.plan && state.target && !open.asked && !open.refused && !state.asks && !state.busy && !state.starting && !state.stopping && state.pending === undefined && sent.length === 0
         && <RestPlan thread={open.thread} state={state} target={state.target} ask={ask} up={up} />}
-      {story?.page && state?.busy && !state.asks && !state.sign_in && up
+      {desk.newLayout && state?.folder_gone && state.cwd ?
+        <div class="ending">
+          <p role="status">The folder {state.cwd} is gone.</p>
+          <p>Your draft stays here. Choosing a folder opens a new project.</p>
+          <button class="b" disabled={!up} onClick={() => setFinding(true)}>Find it</button>
+          {finding && <FolderDialog open ask={ask} up={up} onClose={() => setFinding(false)}
+            onAdded={project => { setFinding(false); go({at:"new",project}); }} />}
+        </div>
+        : story?.page && state?.busy && !state.asks && !state.sign_in && up
         ? <span class="story-busy" role="status" aria-label={state.agent+" is working"}>●</span>
         : desk.newLayout && state?.sign_in ? <SignIn key={open.thread} agent={state.agent} />
         : desk.newLayout && state?.interrupted && !state.busy && !state.held && !state.asks && !state.sign_in && !open.refused ?
