@@ -52,6 +52,47 @@ if (process.env.FRAME_URL) {
       await p.goto(url.href);
       if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
       await side.getByRole("button",{name:"Apps",exact:true}).click();
+      if(process.env.BUILD_MODE==="import"){
+        const file=p.locator('input[aria-label="Choose mallee.toml"]');
+        const pick=async source=>{
+          const chooser=p.waitForEvent("filechooser");
+          await button("Add from a folder").click();
+          await (await chooser).setFiles({name:"mallee.toml",mimeType:"text/plain",buffer:Buffer.from(source)});
+        };
+        await file.waitFor({state:"attached"});
+        await pick("invalid");
+        await p.locator(".app-sheet [role=alert]").waitFor();
+        await pick(`version=2
+id="example"
+name="Example"
+entry="home"
+permissions=["records","factories","pi","commands"]
+pages=[{id="home",title="Home",fields=["notes"],actions=["work"]}]
+[[factories]]
+id="work"
+title="Check"
+steps=[
+{id="draft",title="Draft",owner="Writer",action="pi",text="Write it",route={after=[]}},
+{id="check",title="Check",owner="Check",action="command",text="true",route={after=["draft"]}}
+]`);
+        const board=p.locator(".flow-editor");
+        await board.getByText("Not installed").waitFor();
+        await board.getByRole("button",{name:"Install",exact:true}).click();
+        const dialog=board.locator("dialog[open]");
+        await dialog.getByText(/May run .*true/).waitFor();
+        await dialog.getByText(/May use .*pi/).waitFor();
+        await dialog.getByText(/New permissions .*commands/).waitFor();
+        await shot("import");
+        await dialog.getByText("Not now").click();
+        await board.getByText("Not installed").waitFor();
+        await board.getByRole("button",{name:"Install",exact:true}).click();
+        await dialog.getByRole("button",{name:"Install",exact:true}).click();
+        await board.getByText("Same as installed").waitFor();
+        assert.deepEqual(errors,[]);
+        console.log("Imported only after permissions review",width);
+        await browser.close();
+        process.exit(0);
+      }
       await p.locator(".app-choice").filter({hasText:"Repair"}).first().click();
       await p.locator(".app-sheet").getByRole("button",{name:"Edit",exact:true}).click();
       const board=p.locator(".flow-editor"),nodes=board.locator("[data-node]");

@@ -183,11 +183,21 @@ pub enum Edit {
     Open {
         id: String,
     },
+    Import {
+        source: String,
+    },
     Save {
         source: String,
     },
     Undo,
     Install,
+}
+
+impl Edit {
+    pub fn from_folder(folder: &Path) -> Result<Self> {
+        let (_, source, _) = inspect(folder)?;
+        Ok(Self::Import { source })
+    }
 }
 
 impl Draft {
@@ -432,7 +442,7 @@ impl Registry {
             return Err("Draft changed in another window. Reload before saving.".into());
         }
         let old = d.source.clone();
-        let switching = matches!(op, Edit::Open { .. } | Edit::Blank | Edit::Starter);
+        let switching = matches!(op, Edit::Open { .. } | Edit::Import { .. } | Edit::Blank | Edit::Starter);
         let reset = switching || matches!(op, Edit::Install);
         let reverting = matches!(op, Edit::Undo);
         if layout && switching && !(d.base.is_none() && d.source == BLANK && undo.is_empty()) {
@@ -466,6 +476,26 @@ impl Registry {
                 }
             }
             Edit::Assign { .. } => d.change(&op)?,
+            Edit::Import { source } => {
+                if !layout {
+                    return Err("Enable New layout first.".into());
+                }
+                if source.len() > 1_048_576 {
+                    return Err("Draft exceeds 1 MiB".into());
+                }
+                let app = Manifest::parse(&source)?;
+                let taken: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM apps WHERE id=?1 UNION ALL SELECT 1 FROM app_drafts WHERE id=?1)",
+                    [&app.id], |row| row.get(0),
+                ).map_err(err)?;
+                if taken {
+                    return Err("This ID already belongs to an app or draft. Open it to continue.".into());
+                }
+                d.source = source;
+                d.base = None;
+                d.original.clear();
+                undo.clear();
+            }
             Edit::Save { source } => {
                 if source.len() > 1_048_576 {
                     return Err("Draft exceeds 1 MiB".into());
