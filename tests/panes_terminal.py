@@ -59,7 +59,7 @@ def play():
         wait("‹ Back")
         s.keys("lit:while true; do echo testing-log; sleep 1; done", "Enter")
         wait("testing-log")
-        s.keys("C-q", "h", "lit:iEDITOR", "Escape")
+        s.keys("C-q", "lit:hiEDITOR", "Escape")
         wait("EDITOR")
         assert "testing-log" in s.text()
         s.keys("C-q", "l")

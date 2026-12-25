@@ -458,12 +458,7 @@ impl App {
                         match self.ensure_shell(n) {
                             Err(e) => self.session.note = e,
                             Ok(session) if matches!(current(&data.panes.right),Some(Tab::Terminal{tab}) if tab==&shell.id) => {
-                                self.tabs.typing = Some(crate::terminals::Typing {
-                                    session,
-                                    at: std::time::Instant::now(),
-                                    size: (0, 0),
-                                    cursor: None,
-                                });
+                                self.type_in_shell(session);
                             }
                             _ => {}
                         }
@@ -548,6 +543,15 @@ impl App {
             }
             self.frame.hidden = !show;
         }
+    }
+
+    fn type_in_shell(&mut self, session: String) {
+        self.tabs.typing = Some(crate::terminals::Typing {
+            session,
+            at: std::time::Instant::now(),
+            size: (0, 0),
+            cursor: None,
+        });
     }
 
     fn focus_frame_pane(&mut self, right: bool, index: usize) {
@@ -684,6 +688,15 @@ impl App {
                 } else {
                     self.frame.picker = None;
                     self.frame.right = true;
+                    // A visible split already has an attachment. Its first keystroke can precede the save reply.
+                    if let Tab::Terminal { tab: id } = &tab
+                        && self.frame.data.as_ref().is_some_and(|d| d.panes.right.panes.iter().any(|p| p.tabs[p.current as usize] == tab))
+                        && let Some((&n, _)) = self.tabs.strip.shared.iter().find(|(_, t)| &t.id == id)
+                        && let session = self.shell(n)
+                        && self.tabs.shells.contains(&session)
+                    {
+                        self.type_in_shell(session);
+                    }
                     if let Some(k) = page_kind(&tab)
                         && !self.open_page(&k)
                     {
