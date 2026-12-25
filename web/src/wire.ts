@@ -425,9 +425,10 @@ export interface Sent {
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
 export type AppDraft = {source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
-export type DraftEdit = {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
+export type AppAgent = "worker"|"claude"|"codex"|"pi";
+export type DraftEdit = {op:"assign";factory:string;step:string;agent:AppAgent} | {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
 export type AppPage = { id: string; title: string; text: string; layout: "board" | "list" | "timeline" | "evidence"; fields: string[]; actions: string[] };
-export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: string; text: string; owner: string; back?: string }[] };
+export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: AppAgent|"compose"|"review"|"require"; text: string; owner: string; back?: string }[] };
 export type LocalApp = { id: string; name: string; entry: string; permissions: string[]; pages: AppPage[]; factories: AppFactory[] };
 export type AppAction =
   | { op: "create"; id: string; title: string; fields: Record<string,string> }
@@ -440,7 +441,7 @@ export type AppRow = { work:AppWork[]; unavailable:string[]; id: string; version
   history: AppHistory[] };
 export type AppHistory = {
   id: string; title: string; active: boolean; status: string; question: string | null;
-  stages: {title: string; owner: string; attempts: number; passed: boolean; current: boolean}[];
+  stages: {title: string; owner: string; provider: string | null; attempts: number; passed: boolean; current: boolean}[];
   producers: Record<number,string>; events: string[]; artifacts: string[]; decisions: string[];
 };
 export type AppView = { revision: number; rows: AppRow[] };

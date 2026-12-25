@@ -173,7 +173,7 @@ impl Snapshot {
                     .find(|j| j.run.id == run)
                     .ok_or("Unknown run")?;
                 if job.agent().is_some() {
-                    return Err("Claude owns this step".into());
+                    return Err("An automatic agent owns this step".into());
                 }
                 job.submit(revision, output)?;
             }
@@ -238,7 +238,7 @@ impl Registry {
                         .flat_map(|r| &mut r.runs)
                         .find(|j| j.run.id == run)
                         .ok_or("Unknown run")?;
-                    if !permitted(&m) || job.run.revision != revision || job.agent().is_none() {
+                    if !permitted(&m, job) || job.run.revision != revision {
                         return Err("Agent step changed".into());
                     }
                     // A later compose step can fail after submit has advanced this run.
@@ -284,24 +284,32 @@ impl Registry {
                     snap.revision += 1;
                 }
             }
+            let next = snap
+                .jobs()
+                .filter(|j| j.agent().is_some())
+                .find(|j| !before.contains(&(j.run.id.clone(), j.run.revision)))
+                .map(|j| (j.run.id.clone(), j.run.revision, permitted(&m, j)));
+            if let Some((id, _, false)) = &next {
+                if let Some(job) = snap
+                    .records
+                    .iter_mut()
+                    .flat_map(|r| &mut r.runs)
+                    .find(|j| j.run.id == *id)
+                {
+                    job.events
+                        .push("Agent permission removed · restore permission to resume".into());
+                }
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO app_data(id,data) VALUES(?1,?2)",
                 params![id, serde_json::to_string(&snap).map_err(err)?],
             )
             .map_err(err)?;
-            let next = snap
-                .jobs()
-                .filter(|j| j.agent().is_some())
-                .map(|j| (j.run.id.clone(), j.run.revision))
-                .find(|pair| !before.contains(pair));
-            if next.is_some() && !permitted(&m) {
-                return Err("Claude permission required".into());
-            }
             tx.commit().map_err(err)?;
             if let Some(error) = failure {
                 return Err(error);
             }
-            if let Some((run, rev)) = next
+            if let Some((run, rev, true)) = next
                 && let Err(e) = agent::launch(id, &run, rev)
             {
                 self.finish(id, run, rev, Err(e))?;
@@ -316,14 +324,16 @@ impl Registry {
     }
     pub(super) fn pending(&mut self, app: &str, run: &str, revision: u64) -> Result<Job> {
         let (m, snap) = self.access(app, None)?;
-        if !permitted(&m) {
-            return Err("Claude permission required".into());
-        }
-        snap.records
+        let job = snap
+            .records
             .into_iter()
             .flat_map(|r| r.runs)
             .find(|j| j.run.id == run && j.run.revision == revision && j.agent().is_some())
-            .ok_or("Agent step changed".into())
+            .ok_or("Agent step changed")?;
+        if !permitted(&m, &job) {
+            return Err("Agent permission required".into());
+        }
+        Ok(job)
     }
     pub(super) fn finish(
         &mut self,
@@ -393,8 +403,12 @@ impl Registry {
         .ok_or_else(|| "Run unavailable".into())
     }
 }
-fn permitted(m: &Manifest) -> bool {
-    m.permissions.contains(&Permission::Claude) && m.permissions.contains(&Permission::Factories)
+fn permitted(m: &Manifest, job: &Job) -> bool {
+    m.permissions.contains(&Permission::Factories)
+        && job
+            .agent()
+            .and_then(|s| Permission::agent(s.action))
+            .is_some_and(|p| m.permissions.contains(&p))
 }
 enum Change {
     Finish(String, u64, Result<String>),

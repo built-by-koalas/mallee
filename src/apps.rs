@@ -25,6 +25,8 @@ pub enum Permission {
     Factories,
     Engineering,
     Claude,
+    Codex,
+    Pi,
 }
 
 mod ui;
@@ -53,6 +55,17 @@ fn label(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 160 && !s.contains(char::is_control)
 }
 
+impl Permission {
+    fn agent(step: crate::factory::app::Action) -> Option<Self> {
+        use crate::factory::app::Action as Step;
+        match step {
+            Step::Claude => Some(Self::Claude),
+            Step::Codex => Some(Self::Codex),
+            Step::Pi => Some(Self::Pi),
+            _ => None,
+        }
+    }
+}
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self> {
         let m: Self = toml::from_str(text).map_err(err)?;
@@ -89,10 +102,10 @@ impl Manifest {
             }
             let mut prior = std::collections::HashSet::new();
             for t in &f.steps {
-                if t.action == crate::factory::app::Action::Claude
-                    && !m.permissions.contains(&Permission::Claude)
+                if let Some(permission) = Permission::agent(t.action)
+                    && !m.permissions.contains(&permission)
                 {
-                    return Err("Claude steps require the claude permission".into());
+                    return Err(format!("Missing {permission:?} permission for {}", t.title));
                 }
                 if !identifier(&t.id)
                     || !label(&t.owner)
@@ -226,7 +239,7 @@ enum Command {
         run: String,
         revision: u64,
     },
-    /// Restart an interrupted Claude step.
+    /// Restart an interrupted agent step.
     Resume {
         app: String,
         run: String,

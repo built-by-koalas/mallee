@@ -250,14 +250,10 @@ impl Apps {
                     "{} · {} retries",
                     flow.title, flow.retries
                 )));
-                if flow
-                    .steps
-                    .iter()
-                    .any(|s| s.action == mallee::factory::app::Action::Claude)
-                {
+                if flow.steps.iter().any(|s| s.action.provider().is_some()) {
                     lines.push(
                         Line::from(
-                            "Sends input and previous results to Claude · uses your account",
+                            "Sends input and previous results to the listed agents · uses your accounts",
                         )
                         .yellow(),
                     );
@@ -265,9 +261,10 @@ impl Apps {
                 lines.push(Line::from("Enter to start · Esc to cancel").yellow());
                 for step in &flow.steps {
                     lines.push(Line::from(format!(
-                        "{} · {} · {}  {}",
+                        "{} · {} · {:?} · {}  {}",
                         step.title,
                         step.owner,
+                        step.action,
                         step.text,
                         step.back.as_deref().unwrap_or("")
                     )));
@@ -392,7 +389,14 @@ impl Apps {
                             lines.push(Line::from(vec![
                                 icon,
                                 Span::raw(format!("  {:<12}  ", stage.owner)).bold(),
-                                Span::raw(format!("{}{count}", stage.title)),
+                                Span::raw(format!(
+                                    "{}{count}{}",
+                                    stage.title,
+                                    stage
+                                        .provider
+                                        .map(|p| format!(" · {p}"))
+                                        .unwrap_or_default()
+                                )),
                             ]));
                         }
                         if p.layout == Layout::Timeline || self.versions {

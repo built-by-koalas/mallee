@@ -37,7 +37,7 @@ export function AppRun({ run, layout, children }: Props) {
         <ol class="app-stages">{run.stages.map((s,i) =>
           <li key={i} aria-current={s.current ? "step" : undefined} class={s.passed ? "passed" : ""}>
             <span class="app-mark" aria-label={s.passed ? "Passed" : s.current ? "Current" : "Pending"}>{s.passed ? "✓" : s.current ? "●" : i+1}</span>
-            <div><strong>{s.title}</strong><small>{s.owner}{s.attempts > 1 && " · attempt " + s.attempts}</small></div>
+            <div><strong>{s.title}</strong><small>{s.owner}{s.provider && " · "+s.provider}{s.attempts > 1 && " · attempt " + s.attempts}</small></div>
           </li>)}</ol>
         {layout !== "timeline" && <details><summary>Activity log</summary><ol>{run.events.map((v,i) => <li key={i}>{v}</li>)}</ol></details>}
       </aside>}

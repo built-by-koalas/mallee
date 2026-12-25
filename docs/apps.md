@@ -43,13 +43,15 @@ mallee apps design 'Create a reading desk with a Claude summarizer and a human r
 
 This sends the current draft source and request to Claude. Mallee validates the returned TOML and saves it only if the draft revision still matches. Inspect the updated preview before installing. Undo restores the previous source.
 
-To run a text task automatically, add `"claude"` alongside `"records"` and `"factories"` in permissions and use `action = "claude"` for the step. Keep `action = "worker"` for external submissions. Existing roles keep their behavior.
+Choose an agent for each worker step in the browser builder, or press **a** in the terminal builder, select a step with ↑/↓ and press **1** Claude, **2** Codex, **3** Pi or **4** External. The role and instructions stay the same. Checks and human approvals stay fixed. Review the permissions and install the draft to apply changes to new runs. Existing runs keep their assignments. If an old run needs a permission you removed, restore it before resuming.
+
+In TOML use `claude`, `codex` or `pi` as the action and include each chosen provider in permissions alongside `records` and `factories`. Each provider needs its signed-in CLI on the host. Use `worker` for external submissions.
 
 ```toml
 { id = "draft", title = "Draft copy", owner = "Writer", action = "claude", text = "Draft an invitation using only the supplied facts." }
 ```
 
-Each Claude step uses a fresh tool-free turn in a temporary directory. Starting a run authorizes sending the step instructions, record title and fields, previous artifact, recent events and latest reviewer feedback to Claude. Calls and revisions consume your account allowance. Installation and simulation make no calls. Use the repository factory for tasks requiring a checkout or test commands.
+Each automatic agent step runs a fresh CLI turn in a temporary directory. Starting a run authorizes sending the step instructions, record title and fields, previous artifact, recent events and latest reviewer feedback to the agent assigned to that step. Calls and revisions consume your account allowance. Installation and simulation make no calls. Use the repository factory for tasks requiring a checkout or test commands.
 
 The host saves the run before launching a background process. Results advance the run only while the step revision and permissions still match. Stop cancels the active turn. On failure or interruption, inspect `mallee apps read APP` and use `mallee apps resume APP RUN` to retry the current step. A second driver cannot run the same revision concurrently. A retry after a process crash can repeat a provider call. Each turn times out after five minutes.
 
@@ -139,4 +141,4 @@ The cross-client test uses a deterministic provider by default. It starts one ev
 env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$(mktemp -d)" python3 -B tests/web_gatherly.py target/debug/mallee --browser=chromium
 ```
 
-To exercise the signed-in Claude CLI, add `MALLEE_LIVE_CLAUDE=1` after the TMUX_TMPDIR assignment. This uses real model calls with synthetic event data. The test uses temporary app storage and private tmux sockets.
+The pairing scene changes the editor in the terminal and then in Chromium, runs Lantern Walk and stops at human review. To exercise the signed-in Claude writer and Codex editor, set `MALLEE_LIVE_PAIRING=1` in the command above and append `pairing` after `--browser=chromium`. To exercise the Claude-only scene live, add `MALLEE_LIVE_CLAUDE=1` after the TMUX_TMPDIR assignment. This uses real model calls with synthetic event data. The test uses temporary app storage and private tmux sockets.

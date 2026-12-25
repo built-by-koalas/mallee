@@ -68,3 +68,5 @@
   .app-designer > section:first-child { border:0; padding:0; }
   .app-designer textarea { height:160px; }
 }
+.assignments { display:grid; gap:8px; padding-block:16px; border-block:1px solid var(--line); }
+.assignments label { grid-template-columns:minmax(0,1fr) minmax(120px,35%); align-items:center; }

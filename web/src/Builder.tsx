@@ -1,10 +1,12 @@
 import {useEffect, useState} from "preact/hooks";
-import type {AppDraft, DraftEdit, LocalApp} from "./wire.ts";
+import type {AppAgent,AppDraft, DraftEdit, LocalApp} from "./wire.ts";
 import type {Link} from "./link.ts";
 import {Go} from "./Go.tsx";
 import {AppRun} from "./AppRun.tsx";
 import {Top} from "./Top.tsx";
 
+const agents: AppAgent[]=["claude","codex","pi","worker"];
+const names={claude:"Claude",codex:"Codex",pi:"Pi",worker:"External worker"};
 type Props = {ask: Link["ask"]; up:boolean; threads:{id:string; title:string}[]; add: ((words:string)=>void) | undefined};
 
 export function Builder({ask,up,threads,add}:Props) {
@@ -82,6 +84,21 @@ export function Builder({ask,up,threads,add}:Props) {
             <nav class="app-tabs" aria-label="Preview pages">{m.pages.map(p=><button key={p.id} aria-pressed={page.id===p.id} onClick={()=>choose(p.id)}>{p.title}</button>)}</nav>
             {page.text && <p>{page.text}</p>}
             <div class="app-fields">{page.fields.map(k=><label key={k}>{k}<input placeholder={"Sample "+k} disabled={busy} value={sample[k]??""} onInput={e=>{setSample({...sample,[k]:e.currentTarget.value});const next={...draft};delete next.simulation;show(next);}} /></label>)}</div>
+            {m.factories.map(f=>{
+              const workers=f.steps.filter(s=>agents.some(a=>a===s.action));
+              return workers.length>0 && <div key={f.id} class="assignments">
+                <strong>{f.title} · Agent assignments</strong>
+                {workers.map(s=><label key={s.id}>
+                  <span>{s.title} · {s.owner}</span>
+                  <select disabled={locked||!!draft.error} aria-label={"Agent for "+f.title+" / "+s.title} value={s.action}
+                    onChange={e=>{
+                      const agent=agents.find(a=>a===e.currentTarget.value);
+                      if(agent)void edit({op:"assign",factory:f.id,step:s.id,agent});
+                    }}>{agents.map(a=><option key={a} value={a}>{names[a]}</option>)}</select>
+                </label>)}
+                <small>Changes save to the draft. Install to apply them to future runs.</small>
+              </div>;
+            })}
             {m.factories.length>0 && <>
               <div class="app-tools">
                 <button class="b pri" disabled={locked} onClick={()=>void edit(undefined,false)}>Simulate success</button>

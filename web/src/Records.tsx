@@ -86,7 +86,7 @@ export function Records({ app, page, up, ask }: Props) {
       <dl>{Object.entries(row.fields).map(([k,v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
       {preview && preview.id === row.id && factory && <div class="app-plan">
         <h3>{factory.title} · {factory.retries} automatic {factory.retries===1?"retry":"retries"}</h3>
-        {factory.steps.some(s => s.action === "claude") && <p>Claude will receive the record, prior results and feedback using your account.</p>}
+        {factory.steps.some(s => ["claude","codex","pi"].includes(s.action)) && <p>The listed agents receive the record, prior results and feedback using your accounts.</p>}
         <ol>{factory.steps.map(s => <li key={s.id}><strong>{s.title}</strong> · {s.owner} · {s.action}<p>{s.text}</p>{s.back && "↩ " + s.back}</li>)}</ol>
         <button class="b pri" disabled={busy || !up} onClick={() => void send(preview)}>Start run</button>
         <button class="b" onClick={() => confirm(undefined)}>Cancel</button>

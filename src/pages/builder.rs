@@ -1,5 +1,6 @@
 use super::{App, Did, Frame, KeyCode, KeyEvent, Kind, Line, Page, Rect, keys};
 use mallee::apps::{Draft, Edit, GUIDE, Manifest, Registry};
+use mallee::factory::app::{Action as Step, Factory, Task};
 use ratatui::{
     layout::{Constraint, Layout},
     style::Stylize,
@@ -14,6 +15,7 @@ struct Builder {
     chat: bool,
     message: String,
     confirm: bool,
+    assignment: Option<usize>,
     failure: bool,
 }
 pub fn open(app: &mut App) -> Option<Box<dyn Page>> {
@@ -43,7 +45,16 @@ impl Builder {
             chat: false,
             message: String::new(),
             confirm: false,
+            assignment: None,
             failure,
+        })
+    }
+    fn workers(&self) -> impl Iterator<Item = (&Factory, &Task)> {
+        self.preview.apps[0].factories.iter().flat_map(|flow| {
+            flow.steps
+                .iter()
+                .filter(|s| s.action.assignable())
+                .map(move |s| (flow, s))
         })
     }
     fn update(&mut self, app: &mut App, edit: Option<Edit>) -> bool {
@@ -73,6 +84,33 @@ impl Builder {
 }
 impl Page for Builder {
     fn draw(&mut self, app: &App, f: &mut Frame, area: Rect) {
+        if let Some(at) = self.assignment {
+            let mut lines = vec![
+                Line::from("Assign agents · draft only").bold(),
+                Line::from("↑↓ Step   Esc Back").dark_gray(),
+                Line::from("1 Claude   2 Codex   3 Pi   4 External").cyan(),
+                Line::default(),
+            ];
+            let room = usize::from(area.height.saturating_sub(5)).max(1);
+            for (i, (flow, step)) in self
+                .workers()
+                .enumerate()
+                .skip((at + 1).saturating_sub(room))
+                .take(room)
+            {
+                let text = Line::from(format!(
+                    "{} {:<10} {} · {} · {}",
+                    if at == i { "▸" } else { " " },
+                    step.action.provider().unwrap_or("external"),
+                    step.owner,
+                    step.title,
+                    flow.title
+                ));
+                lines.push(if at == i { text.yellow().bold() } else { text });
+            }
+            f.render_widget(Paragraph::new(lines), area);
+            return;
+        }
         let narrow = area.width < 80;
         let [left, right] = Layout::horizontal([
             Constraint::Percentage(if narrow {
@@ -168,7 +206,7 @@ impl Page for Builder {
             )
         } else {
             format!(
-                "Preview   ·   revision {}   ·   {}   ·   F2 Chat\n1 Blank   2 Starter   e Edit current   u Undo\nf Failure   p Success   w Web   I Install",
+                "Preview   ·   revision {}   ·   {}   ·   F2 Chat\n1 Blank   2 Starter   e Edit current   u Undo\na Agents   f Failure   p Success   w Web   I Install",
                 self.draft.revision,
                 if self.failure {
                     "Simulated failure"
@@ -188,6 +226,28 @@ impl Page for Builder {
         self.preview.render(f, body, true);
     }
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
+        if let Some(at) = self.assignment {
+            let count = self.workers().count();
+            match key.code {
+                KeyCode::Esc => self.assignment = None,
+                KeyCode::Up => self.assignment = Some(at.saturating_sub(1)),
+                KeyCode::Down => self.assignment = Some((at + 1).min(count.saturating_sub(1))),
+                KeyCode::Char(c @ '1'..='4') => {
+                    let agent = [Step::Claude, Step::Codex, Step::Pi, Step::Worker]
+                        [c as usize - '1' as usize];
+                    let edit = self.workers().nth(at).map(|(f, s)| Edit::Assign {
+                        factory: f.id.clone(),
+                        step: s.id.clone(),
+                        agent,
+                    });
+                    if self.update(app, edit) {
+                        self.assignment = Some(at);
+                    }
+                }
+                _ => {}
+            }
+            return Did::Kept;
+        }
         if key.code == KeyCode::F(2) {
             self.chat = !self.chat;
             self.confirm = false;
@@ -237,6 +297,13 @@ impl Page for Builder {
             return Did::Kept;
         }
         match key.code {
+            KeyCode::Char('a') => {
+                if self.workers().next().is_some() && self.draft.source == self.draft.good {
+                    self.assignment = Some(0);
+                } else {
+                    app.session.note = "Open a valid draft with worker steps first.".into();
+                }
+            }
             KeyCode::Char('1') => {
                 self.update(app, Some(Edit::Blank));
             }

@@ -3,7 +3,7 @@ use super::*;
 use crate::factory::{Pick, Screen, app::Action as Step};
 const BLANK: &str = "version = 1\nid = \"my-app\"\nname = \"My app\"\nentry = \"home\"\npermissions = [\"records\"]\nfactories = []\npages = [{id=\"home\",title=\"Home\",fields=[\"notes\"]}]\n";
 const STARTER: &str = include_str!("../../examples/apps/brief/mallee.toml");
-pub const GUIDE: &str = "Use mallee apps draft to read the shared draft JSON. Edit only its source (TOML). Pipe the complete TOML to mallee apps save REVISION. On conflict, re-read and reconcile. Do not install or run live work. Version 1 uses id, name, entry, permissions (records and factories, plus claude for agent calls), pages and factories. Pages have id, title, fields, actions (factory IDs) and layout (list, board, timeline, evidence). Factories have id, title, retries (0-2), steps. Each step has id, title, owner, action (compose, require, worker for external submission, claude for autonomous text generation, review), text, optional back (earlier step id). Use lowercase IDs. Include factories = [] if none. Compose uses {title}, {source}, {previous}, {feedback}.";
+pub const GUIDE: &str = "Use mallee apps draft to read the shared draft JSON. Edit only its source (TOML). Pipe the complete TOML to mallee apps save REVISION. On conflict, re-read and reconcile. Do not install or run live work. Version 1 uses id, name, entry, permissions (records and factories, plus the matching permission for each provider), pages and factories. Pages have id, title, fields, actions (factory IDs) and layout (list, board, timeline, evidence). Factories have id, title, retries (0-2), steps. Each step has id, title, owner, action (compose, require, worker for external submission, claude/codex/pi for automatic text generation, review), text, optional back (earlier step id). Use lowercase IDs. Include factories = [] if none. Compose uses {title}, {source}, {previous}, {feedback}.";
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Draft {
@@ -29,10 +29,19 @@ impl Default for Draft {
 #[derive(Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
+    Assign {
+        factory: String,
+        step: String,
+        agent: Step,
+    },
     Blank,
     Starter,
-    Open { id: String },
-    Save { source: String },
+    Open {
+        id: String,
+    },
+    Save {
+        source: String,
+    },
     Undo,
     Install,
 }
@@ -135,6 +144,53 @@ impl Registry {
         }
         let old = d.source.clone();
         match op {
+            Edit::Assign {
+                factory,
+                step,
+                agent,
+            } => {
+                let mut m = Manifest::parse(&d.source)?;
+                let i = m
+                    .factories
+                    .iter()
+                    .position(|f| f.id == factory)
+                    .ok_or("Unknown factory")?;
+                let j = m.factories[i]
+                    .steps
+                    .iter()
+                    .position(|s| s.id == step)
+                    .ok_or("Unknown step")?;
+                let old = m.factories[i].steps[j].action;
+                if !old.assignable() || !agent.assignable() {
+                    return Err("Only worker steps can be assigned".into());
+                }
+                let mut doc = d.source.parse::<toml_edit::DocumentMut>().map_err(err)?;
+                let action = &mut doc["factories"][i]["steps"][j]["action"];
+                let decor = action.as_value().ok_or("Missing action")?.decor().clone();
+                let mut value = toml_edit::Value::from(agent.provider().unwrap_or("worker"));
+                *value.decor_mut() = decor;
+                *action = toml_edit::Item::Value(value);
+                m.factories[i].steps[j].action = agent;
+                let permissions = doc["permissions"]
+                    .as_array_mut()
+                    .ok_or("Missing permissions")?;
+                if let Some(previous) = old.provider()
+                    && !m
+                        .factories
+                        .iter()
+                        .flat_map(|f| &f.steps)
+                        .any(|s| s.action == old)
+                {
+                    permissions.retain(|p| p.as_str() != Some(previous));
+                }
+                if let Some(name) = agent.provider()
+                    && !permissions.iter().any(|p| p.as_str() == Some(name))
+                {
+                    permissions.push(name);
+                }
+                d.source = doc.to_string();
+                Manifest::parse(&d.source)?;
+            }
             Edit::Save { source } => {
                 if source.len() > 1_048_576 {
                     return Err("Draft exceeds 1 MiB".into());
@@ -253,4 +309,47 @@ fn simulated_edits_never_touch_installed_data() {
     assert!(r.draft(Some((3, Edit::Install))).is_err());
     assert_eq!(r.draft(Some((3, Edit::Undo))).unwrap().source, d.source);
     assert!(r.read("brief").unwrap().records.is_empty());
+}
+
+#[test]
+fn assignment_keeps_roles_and_human_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = Registry::at(&dir.path().join("db")).unwrap();
+    let source = include_str!("../../examples/apps/gatherly/mallee.toml").to_owned();
+    reg.draft(Some((
+        0,
+        Edit::Save {
+            source: source.clone(),
+        },
+    )))
+    .unwrap();
+    let route = |id: &str, agent| Edit::Assign {
+        factory: "announce".into(),
+        step: id.into(),
+        agent,
+    };
+    for id in ["check", "approve"] {
+        assert!(reg.draft(Some((1, route(id, Step::Codex)))).is_err());
+    }
+    let d = reg.draft(Some((1, route("edit", Step::Codex)))).unwrap();
+    let m = d.preview().unwrap();
+    assert!(
+        m.permissions.contains(&Permission::Claude) && m.permissions.contains(&Permission::Codex)
+    );
+    assert_eq!(m.factories[0].steps[1].owner, "Editor");
+    assert_eq!(m.factories[0].steps[0].action, Step::Claude);
+    assert_eq!(m.factories[0].steps[1].action, Step::Codex);
+    assert!(reg.draft(Some((1, route("draft", Step::Pi)))).is_err());
+    let d = reg.draft(Some((2, route("draft", Step::Pi)))).unwrap();
+    assert!(
+        !d.preview()
+            .unwrap()
+            .permissions
+            .contains(&Permission::Claude)
+    );
+    assert_eq!(
+        d.simulate(false).unwrap().rows[0].history[0].stages[0].provider,
+        Some("pi")
+    );
+    assert!(reg.list().unwrap().is_empty());
 }

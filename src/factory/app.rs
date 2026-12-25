@@ -29,6 +29,8 @@ pub struct Task {
 pub enum Action {
     Worker,
     Claude,
+    Codex,
+    Pi,
     Compose,
     Require,
     Review,
@@ -46,6 +48,20 @@ pub struct Job {
     #[serde(default)]
     pub producers: BTreeMap<usize, String>,
     pub events: Vec<String>,
+}
+
+impl Action {
+    pub fn provider(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("claude"),
+            Self::Codex => Some("codex"),
+            Self::Pi => Some("pi"),
+            _ => None,
+        }
+    }
+    pub fn assignable(self) -> bool {
+        self == Self::Worker || self.provider().is_some()
+    }
 }
 
 impl Job {
@@ -193,8 +209,9 @@ impl Job {
             ));
             let previous = self.artifacts.last().unwrap_or(&self.source);
             match task.action {
-                Action::Claude => {
-                    self.events.push(format!("Claude · {}", task.owner));
+                Action::Claude | Action::Codex | Action::Pi => {
+                    self.events
+                        .push(format!("{:?} · {}", task.action, task.owner));
                     return Ok(());
                 }
                 Action::Worker => {
@@ -265,19 +282,16 @@ impl Job {
 
     pub(crate) fn agent(&self) -> Option<&Task> {
         let task = self.factory.steps.get(self.run.index()?)?;
-        (self.run.state == RunState::Working && task.action == Action::Claude).then_some(task)
+        (self.run.state == RunState::Working && task.action.provider().is_some()).then_some(task)
     }
 
     pub(crate) fn submit(&mut self, revision: u64, output: String) -> Result<(), String> {
         let r = &mut self.run;
         if r.revision != revision
             || r.state != RunState::Working
-            || !r.index().is_some_and(|i| {
-                matches!(
-                    self.factory.steps[i].action,
-                    Action::Worker | Action::Claude
-                )
-            })
+            || !r
+                .index()
+                .is_some_and(|i| self.factory.steps[i].action.assignable())
         {
             return Err("No matching worker step".into());
         }

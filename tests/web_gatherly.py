@@ -1,4 +1,4 @@
-"""One shared draft and two runs. Set MALLEE_LIVE_CLAUDE=1 to use the signed-in CLI."""
+"""Cross-client workflows. Live provider calls require explicit opt-in per scene."""
 import json
 import os
 from pathlib import Path
@@ -13,17 +13,18 @@ from web_harness import Mallee, ROOT, main, window
 from web_pages import with_mallee
 
 SOURCE = ROOT / "examples/apps/gatherly/mallee.toml"
-LIVE = os.environ.get("MALLEE_LIVE_CLAUDE") == "1"
 
 
-def provider(m: Mallee) -> None:
+def provider(m: Mallee, name: str, live: bool) -> None:
     # Only route this test's tool-free turns to the real CLI, never other harness calls.
-    script = m.home / "bin/claude"
-    if LIVE:
-        program = shutil.which("claude")
+    script = m.home / "bin" / name
+    if live:
+        program = shutil.which(name)
         assert program
+        guard = ('[ "$1" = -p ] && [ "$2" = --safe-mode ] && [ "$3" = --tools ] && [ -z "$4" ]'
+                 if name == "claude" else '[ "$1" = exec ] && [ "$2" = --ignore-user-config ]')
         script.write_text(f"""#!/bin/sh
-[ "$1" = -p ] && [ "$2" = --safe-mode ] && [ "$3" = --tools ] && [ -z "$4" ] || exit 1
+{guard} || exit 1
 export HOME={shlex.quote(str(Path.home()))}
 export PATH={shlex.quote(os.environ["PATH"])}
 export USER={shlex.quote(os.environ["USER"])} LOGNAME={shlex.quote(os.environ["LOGNAME"])}
@@ -34,7 +35,11 @@ exec {shlex.quote(program)} "$@"
     else:
         script.write_text('''#!/usr/bin/env python3
 import json, sys
-assert sys.argv[1:5] == ["-p", "--safe-mode", "--tools", ""]
+codex = sys.argv[1] == "exec"
+if codex:
+    assert sys.argv[5:7] == ["--sandbox", "read-only"] and "shell_tool" in sys.argv
+else:
+    assert sys.argv[1:5] == ["-p", "--safe-mode", "--tools", ""]
 prompt = sys.stdin.read()
 data = json.loads(prompt.splitlines()[-1])
 if prompt.startswith("Act as Editor"):
@@ -42,12 +47,14 @@ if prompt.startswith("Act as Editor"):
 text = "Event: " + data["title"] + " — " + data["input"].splitlines()[-1]
 if data["feedback"]:
     text += " Join us at the garden!"
-print(json.dumps(dict(is_error=False, result=text)))
+print(text if codex else json.dumps(dict(is_error=False, result=text)))
 ''')
+    script.chmod(0o755)
 
 
-def gatherly(browser: Browser, m: Mallee) -> None:
-    provider(m)
+def gatherly(browser: Browser, m: Mallee, mixed: bool = False) -> None:
+    live = os.environ.get("MALLEE_LIVE_PAIRING" if mixed else "MALLEE_LIVE_CLAUDE") == "1"
+    provider(m, "claude", live)
     m.repo = m.home
 
     def cli(*args: str, source: str = ""):
@@ -55,7 +62,7 @@ def gatherly(browser: Browser, m: Mallee) -> None:
                                                  input=source, text=True))
 
     def ready(title: str, count: int):
-        end = time.monotonic() + (240 if LIVE else 25)
+        end = time.monotonic() + (240 if live else 25)
         while time.monotonic() < end:
             rows = cli("read", "gatherly")["records"]
             row = next(r for r in rows if r["title"] == title)
@@ -76,6 +83,20 @@ def gatherly(browser: Browser, m: Mallee) -> None:
         page = w.page
         cli("save", "0", source=SOURCE.read_text())
         expect(page.get_by_role("heading", name="Gatherly · Sample preview")).to_be_visible()
+        if mixed:
+            provider(m, "codex", live)
+            t = Terminal(m.home, "pairing", cwd=m.repo)
+            t.click("Apps")
+            t.keys("b")
+            t.expect("F2")
+            t.keys("a")
+            t.expect("Assign agents")
+            t.keys("Down", "3")
+            picker = page.get_by_label("Agent for Announce / Edit invitation")
+            expect(picker).to_have_value("pi")
+            picker.select_option("codex")
+            expect(picker).to_have_value("codex")
+            t.expect("codex")
         page.get_by_role("button", name="Simulate success").click()
         expect(page.get_by_role("heading", name="Announce · Completed")).to_be_visible()
         page.get_by_role("button", name="Review install").click()
@@ -85,15 +106,15 @@ def gatherly(browser: Browser, m: Mallee) -> None:
         t = Terminal(m.home, "gatherly", cwd=m.repo)
         t.click("Apps")
         t.expect("No records")
-        title = "Seed Swap"
+        title = "Lantern Walk" if mixed else "Seed Swap"
         facts = "May 17 at Fern Hall"
-        t.keys("n", title, "Tab", facts, "Tab", "Gardeners", "Enter")
+        t.keys("n", title, "Tab", facts, "Tab", "Neighbors" if mixed else "Gardeners", "Enter")
         t.expect("Preview Announce")
         t.keys("1")
         t.expect("Sends input")
         t.keys("Enter")
         first = ready(title, 2)
-        page.get_by_role("button", name="Seed Swap Needs you").click()
+        page.get_by_role("button", name=title + " Needs you").click()
         article = page.get_by_role("article")
         expect(article).to_contain_text("Fern Hall")
         expect(article.get_by_text("Latest output · v2 · Editor")).to_be_visible()
@@ -105,6 +126,13 @@ def gatherly(browser: Browser, m: Mallee) -> None:
         t.keys("v")
         t.expect("Earlier output")
         t.keys("v")
+        if mixed:
+            expect(article).to_contain_text("Writer · claude")
+            expect(article).to_contain_text("Editor · codex")
+            assert any("Claude · Writer" in e for e in first["events"])
+            assert any("Codex · Editor" in e for e in first["events"])
+            t.expect("codex")
+            return
         page.get_by_role("link", name="Review in Inbox").click()
         region = page.locator(".in-factory")
         region.locator("summary").click()
@@ -152,4 +180,5 @@ def gatherly(browser: Browser, m: Mallee) -> None:
 
 
 if __name__ == "__main__":
-    main({"gatherly": with_mallee(gatherly)})
+    main({"gatherly": with_mallee(gatherly),
+          "pairing": with_mallee(lambda b, m: gatherly(b, m, mixed=True))})

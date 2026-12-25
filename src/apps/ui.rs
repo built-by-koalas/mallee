@@ -43,6 +43,7 @@ pub struct Row {
 pub struct Stage {
     pub title: String,
     pub owner: String,
+    pub provider: Option<&'static str>,
     pub attempts: usize,
     pub passed: bool,
     pub current: bool,
@@ -91,6 +92,7 @@ impl View {
                         .map(|(task, step)| Stage {
                             title: task.title.clone(),
                             owner: task.owner.clone(),
+                            provider: task.action.provider(),
                             attempts: step.attempts.len(),
                             passed: step.passed,
                             current: !run.state.over() && run.at.as_ref() == Some(&task.id),
