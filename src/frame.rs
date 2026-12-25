@@ -287,6 +287,9 @@ impl Worker {
 #[derive(Clone)]
 enum Target {
     OpenFolder,
+    ForgetFolder,
+    ConfirmForget,
+    KeepFolder,
     InstallHelp,
     Build(String),
     Run(runs::Hit),
@@ -316,8 +319,17 @@ enum Target {
     BeginKey(KeyCode),
     Model(String, usize),
 }
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Forget {
+    #[default]
+    Offer,
+    Confirm,
+    Done,
+}
+
 #[derive(Default)]
 pub(super) struct Window {
+    forget: Forget,
     install_help: bool,
     pub(super) missing_folder: bool,
     panel: Option<panels::Panel>,
@@ -465,6 +477,7 @@ impl App {
         while let Some((refresh, reply)) = self.frame.worker.as_ref().and_then(|w| w.receive.try_recv().ok()) {
             self.session.dirty = true;
             self.frame.missing_folder = mallee::api::panes::missing_checkout(self.checkout());
+            if !self.frame.missing_folder { self.frame.forget = Forget::Offer; }
             let mut data = match reply {
                 Ok(d) => d,
                 Err(e) => {
@@ -727,6 +740,15 @@ impl App {
         self.tabs.typing = None;
         match target {
             Target::InstallHelp => self.frame.install_help = !self.frame.install_help,
+            Target::KeepFolder => self.frame.forget = Forget::Offer,
+            Target::ForgetFolder => self.frame.forget = Forget::Confirm,
+            Target::ConfirmForget if self.frame.forget == Forget::Confirm && self.frame.missing_folder => {
+                match mallee::api::side::forget_missing(&self.checkout().to_string_lossy()) {
+                    Ok(()) => self.frame.forget = Forget::Done,
+                    Err(e) => { self.frame.forget = Forget::Offer; self.session.note = e; }
+                }
+            }
+            Target::ConfirmForget => {}
             Target::OpenFolder => self.pending_projects = Some(crate::projects::Start::Folder),
             Target::Build(id) => self.builder_click(id),
             Target::Run(hit) => self.run_click(hit),
@@ -960,6 +982,17 @@ impl App {
             return true;
         }
         if !self.prefix && !self.leader && self.frame.picker.is_none() && self.frame.cursor.is_none() && self.frame.focus.mode.is_none() {
+            if !self.frame.right && self.frame.missing_folder && self.frame.panel.is_none()
+                && (self.frame.forget == Forget::Confirm || key.code == Tab)
+                && self.frame.targets.iter().any(|(_,t)| matches!(t, Target::ForgetFolder | Target::ConfirmForget)) {
+                match (self.frame.forget, key.code) {
+                    (Forget::Offer, Tab) => self.frame_choose(Target::ForgetFolder),
+                    (Forget::Confirm, Enter) => self.frame_choose(Target::ConfirmForget),
+                    (Forget::Confirm, Esc | Tab) => self.frame_choose(Target::KeepFolder),
+                    _ => {}
+                }
+                return true;
+            }
             if !self.frame.right && let Some(action) = self.first_action()
                 && (key.code == Enter || key.code == Esc && self.frame.install_help && matches!(action, Target::InstallHelp)) {
                 self.frame_choose(action);
@@ -1604,11 +1637,26 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
     let h=runs::preview(app,f,Rect::new(x,y,w,h));
     let h = if app.frame.missing_folder && h >= 8 {
         let folder = view::middle(&view::home_path(app.checkout()), w.saturating_sub(26) as usize);
-        line(f, x+5, y+h-2, w.saturating_sub(6), &format!("The folder {folder} is gone."), view::HOME_TEXT);
-        let label = "Enter Find it";
-        line(f, x+5, y+h-1, w.saturating_sub(6), label, view::home_key());
-        app.frame.targets.push((Rect::new(x+5,y+h-1,label.len() as u16,1),Target::OpenFolder));
-        h-2
+        let rows = if app.frame.forget == Forget::Confirm { 3 } else { 2 };
+        line(f, x+5, y+h-rows, w.saturating_sub(6), &format!("The folder {folder} is gone."), view::HOME_TEXT);
+        let mut button = |x: u16, row: u16, label: &str, target| {
+            let width = (label.len() as u16).min((area.right()-1).saturating_sub(x));
+            line(f,x,row,width,label,view::home_key());
+            app.frame.targets.push((Rect::new(x,row,width,1),target));
+        };
+        if app.frame.forget == Forget::Confirm {
+            // A second click where Forget stood must never confirm it.
+            button(x+5,y+h-2,"Enter Remove from recent projects",Target::ConfirmForget);
+            button(x+5,y+h-1,"Esc Cancel",Target::KeepFolder);
+        } else {
+            button(x+5,y+h-1,"Enter Find it",Target::OpenFolder);
+            if app.frame.forget == Forget::Offer {
+                button(x+20,y+h-1,"Tab Forget this project",Target::ForgetFolder);
+            } else {
+                line(f,x+20,y+h-1,w.saturating_sub(21),"Removed from recent projects.",view::HOME_META);
+            }
+        }
+        h-rows
     } else { h };
     let count = app.waiting_comments();
     let h = if count > 0 && h > 6 {

@@ -71,12 +71,29 @@ def play():
                 assert "The folder ~/Library demo is gone." in s.text(),s.text()
                 assert "Enter Send" not in s.text() and "os error 2" not in s.text(),s.text()
                 s.shot("missing-folder")
-                if "--mouse" in sys.argv:
-                    y,line=next((n,line) for n,line in enumerate(s.text().splitlines(),1) if "Enter Find it" in line)
-                    x=line.index("Find it")+2
+                recent=ui.HOME/"config/mallee/projects"
+                before=recent.read_text()
+                old=str(ui.HOME/"Library demo")
+                assert old in before.splitlines(),before
+                def choose(label,key):
+                    s.wait(label,secs=6)
+                    if "--mouse" not in sys.argv:
+                        s.keys(key)
+                        return
+                    y,line=next((n,line) for n,line in enumerate(s.text().splitlines(),1) if label in line)
+                    x=line.index(label)+2
                     s.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
-                else:
-                    s.keys("Enter")
+                choose("Forget this project","Tab")
+                choose("Esc Cancel","Escape")
+                s.wait("Forget this project",secs=6)
+                assert recent.read_text()==before
+                choose("Forget this project","Tab")
+                choose("Remove from recent projects","Enter")
+                s.wait("Removed from recent projects.",secs=6)
+                assert recent.read_text()==before.replace(old+"\n","")
+                assert "Keep this question" in s.text()
+                s.shot("forgotten")
+                choose("Find it","Enter")
                 s.wait("Open folder",secs=6)
                 s.keys("lit:~/Moved library","Enter")
                 s.wait("What should claude work on?",secs=14)
