@@ -93,7 +93,9 @@ impl Session {
         match method {
             "subscribe" => {
                 let sub: Subscribe = serde_json::from_value(params).map_err(invalid)?;
-                self.state = Some(self.feed.subscribe(sub.topics, sub.after));
+                let mut subscription=self.feed.subscribe(sub.topics, sub.after);
+                subscription.client=self.backend.notices.clone();
+                self.state=Some(subscription);
             }
             "unsubscribe" => self.state = None,
             "watch_terminal" => {

@@ -184,6 +184,7 @@ pub struct Layout {
     pub hints: bool,
     pub mode: Mode,
     pub new_layout: bool,
+    pub notices: mallee::api::news::Notices,
     /// Esc at rest reads the thread, or edits the message, with vim's keys
     pub vim_keys: bool,
     pub width: u16,
@@ -235,6 +236,7 @@ impl Default for Layout {
             theme: Theme::Dark,
             hints: true,
             new_layout: false,
+            notices: Default::default(),
             mode: unchosen(&fs::read_to_string(config_file("write")).unwrap_or_default()),
             vim_keys: false,
             width,
@@ -714,6 +716,18 @@ mod tests {
         assert_eq!(parse(&edited("", &start, &changed).unwrap()).unwrap(), changed);
         assert!(set(&start, &["questions.rows", "2"]).is_err());
         assert!(set(&start, &["questions.notes", "hidden"]).is_err());
+    }
+
+    #[test]
+    fn notices_default_to_inside_only_and_keep_comments() {
+        let source = "[notices]\nasks = true # questions\n";
+        let initial = parse(source).unwrap();
+        assert_eq!(initial.notices, mallee::api::news::Notices::default());
+        let next = set(&initial, &["notices.asks","false","notices.out","true"]).unwrap();
+        let saved = edited(source,&initial,&next).unwrap();
+        assert!(saved.contains("# questions"));
+        assert!(next.notices.out && !next.notices.asks);
+        assert!(set(&initial,&["notices.done","maybe"]).is_err());
     }
 
     #[test]

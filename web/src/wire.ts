@@ -71,6 +71,7 @@ export type StoryBody =
   | {kind:"ask";id:string;text:string;options:string[];answer:string;asking:{call?:string;place:number;of:number;notes?:string[];many?:boolean;picked?:number[];own?:string}|null};
 export type StoryItem = {id:string;at:number;body:StoryBody};
 export type SideState = "asks" | "working" | "failed" | "stopped" | "done" | "idle";
+export type FrameNews = {id:string; what:"asks"|"failed"|"done"; who:string; title:string; project:string; opens:PaneTab; at:number};
 export type PopupEntry = { name:string; hint:string; from:"built_in"|"project"|"yours"; trusted:boolean; open:string|null };
 export type PopupOpen = {kind:"confirm";question:string;sha256:string}|{kind:"terminal";tab:TerminalTab};
 export type InboxWaiting = {
@@ -356,7 +357,7 @@ export interface OpenState {
 }
 
 export interface Look { tools: "folded" | "expanded" | "hidden"; thoughts: "folded" | "expanded" | "hidden"; turn_stats: boolean }
-export interface LayoutTold { new_layout?: boolean; vim_keys?:boolean; mode: "canvas" | "chat"; canvas: Look; chat: Look }
+export interface LayoutTold { new_layout?: boolean; notices?:{asks:boolean; failed:boolean; done:boolean; out:boolean}; vim_keys?:boolean; mode: "canvas" | "chat"; canvas: Look; chat: Look }
 
 /** One line of the stream. An event with another name is passed over. */
 export type FromServer =
@@ -594,6 +595,8 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   panes: { params: {checkout:string}; result: PaneReply };
   pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"began";id:string;thread:ThreadKey} | {action:"split";tab:PaneTab;split:"beside"|"below";room:PaneRoom} | {action:"right"; open:boolean}}; result:PaneReply };
   save_panes: { params: {checkout:string; expect:number; panes:Panes}; result: PaneReply };
+  looks: { params:{thread?:string}; result:true };
+  news: { params: Record<string,never>; result:FrameNews[] };
   popups: { params:{checkout:string}; result:PopupEntry[] };
   popup: { params:{checkout:string;name:string;agent:string;trust?:string}; result:PopupOpen };
   inbox: { params: Record<string,never>; result: InboxWaiting[] };

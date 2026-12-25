@@ -360,3 +360,11 @@ Read `{"op":"usage","days":7,"by":["agent"]}` for the available count while the 
 `popups` takes checkout and returns the name, hint, origin (from), trusted flag and open tab ID for each popup. Send `popup` with checkout, name and agent. A reply of kind confirm includes question and sha256. Cancel sends nothing. Only after user confirmation, repeat the request with that exact sha256 as trust and a new request key. Changed bytes return another confirmation.
 
 A reply of kind terminal contains a tab. Attach to its ID as for a normal terminal. Detaching leaves the process running. Opening the same name returns it again. Only one popup can run per checkout and it is omitted from the ordinary terminal list. Closing the popup ends the session. A browser must use a live local stream and a separate action key for each press.
+
+### News and focus in New layout
+
+Send `{"op":"looks","thread":"<id>"}` on focus and when the visible conversation changes. Use the ID from the thread tab, or the run ID for a run or a step. An empty string means a focused page without a thread. Omit thread on blur. A late blur never steals focus. Keep one API session per window.
+
+Subscribe to `notifications` for live changes. Its `notifications` update still lists pending prompts. A `news` update contains new events only, never a reset or reconnect backlog. Each event carries id, what (asks, failed or done), who, title, project, opens (a tab) and at (Unix seconds). Use id for deduplication. Open the tab to read the current prompt before answering. The first observation is quiet. For a request/reply session or browser stream, call `news` periodically on the same session instead. The first call establishes the baseline.
+
+Only the last active window gets the event. A displayed thread, a muted thread or a helper finishing stays quiet. A helper asking still counts. A run question has the Inbox ID and opens its step. Keep title inside Mallee. For an outside notification use only who and the event kind, and only if notices.out is on.

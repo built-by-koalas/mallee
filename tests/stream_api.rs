@@ -580,3 +580,46 @@ fn watched_story_matches_a_fresh_read_and_pages_by_id() {
     assert_eq!(old["data"]["items"][0], initial["items"][0]);
     assert_eq!(old["data"]["more"], false);
 }
+
+#[test]
+fn news_only_reaches_the_last_window_and_never_replays() {
+    let h = Host::new("--ws");
+    let info=h.next();
+    let config=h.root.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"),"new-layout=true").unwrap();
+    let mut driver=Peer::open(&info);
+    let mut first=Peer::open(&info);
+    let mut last=Peer::open(&info);
+    for window in [&mut first,&mut last] {
+        window.call("call",json!({"op":"looks","thread":"elsewhere"}));
+        window.sub("notifications",Value::Null);
+    }
+    driver.call("call",json!({"op":"edit","revision":0,"edit":{"op":"save","source":include_str!("../examples/apps/brief/mallee.toml")}}));
+    driver.call("call",json!({"op":"edit","revision":1,"edit":{"op":"install"}}));
+    let act=|action:Value|json!({"op":"act","app":"brief","action":action});
+    driver.call("call",act(json!({"op":"create","id":"topic","title":"Test","fields":{}})));
+    let stamp=driver.call("call",json!({"op":"preview","app":"brief","record":"topic","factory":"summarize"}));
+    let s=driver.call("call",act(json!({"op":"start","id":"topic","factory":"summarize","request":"start","stamp":stamp["stamp"]})));
+    let r=&s["records"][0]["runs"][0]["run"];
+    let s=driver.call("call",act(json!({"op":"submit","id":"topic","run":r["id"],"revision":r["revision"],"output":"Source: here"})));
+    let ask=&s["records"][0]["runs"][0]["run"]["ask"];
+    let mut pending=Value::Null;
+    for window in [&mut first,&mut last] {
+        let change=window.next()["params"].clone();
+        assert_eq!(change["updates"][0]["topic"],"notifications");
+        pending=change["position"].clone();
+    }
+    let news=last.next()["params"]["updates"][0].clone();
+    assert_eq!(news["topic"],"news");
+    assert_eq!(news["data"][0]["opens"]["run"],r["id"]);
+    drop(last);
+    let mut back=Peer::open(&info);
+    back.call("call",json!({"op":"looks","thread":"elsewhere"}));
+    back.call("subscribe",json!({"topics":["notifications"],"after":pending}));
+    driver.call("call",json!({"op":"decide","app":"brief","key":ask["key"],"pick":"approve"}));
+    for window in [&mut first,&mut back] {
+        let cleared=window.next()["params"]["updates"][0].clone();
+        assert_eq!(cleared,json!({"topic":"notifications","data":[]}));
+    }
+}

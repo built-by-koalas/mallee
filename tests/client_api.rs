@@ -870,7 +870,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 92);
+    assert_eq!(count, 94);
 }
 
 #[test]
@@ -2494,4 +2494,42 @@ fn popup_trust_is_bound_to_the_project_name_and_reviewed_bytes() {
     fs::write(&tool,script(3)).unwrap();
     assert_eq!(a.call(open("demo",Value::Null))["kind"],"confirm");
     assert_eq!(fs::read_to_string(root.join("started")).unwrap(),"2 pi demo\n");
+}
+
+#[test]
+fn news_routes_a_run_to_one_window_and_skips_reconnects() {
+    let (_dir, root) = project();
+    pretend_tools(&root);
+    let config = root.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    let mut a = Client::new(&root);
+    let mut b = Client::new(&root);
+    let news = json!({"op":"news"});
+    assert!(a.request(news.clone()).get("error").is_some());
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
+    for client in [&mut a,&mut b] {
+        client.call(json!({"op":"looks","thread":"other"}));
+        assert_eq!(client.call(news.clone()),json!([]));
+    }
+    a.call(json!({"op":"looks","thread":null}));
+    a.call(json!({"op":"edit","revision":0,"edit":{"op":"save","source":include_str!("../examples/apps/brief/mallee.toml")}}));
+    a.call(json!({"op":"edit","revision":1,"edit":{"op":"install"}}));
+    let act = |action:Value| json!({"op":"act","app":"brief","action":action});
+    a.call(act(json!({"op":"create","id":"topic","title":"Test","fields":{}})));
+    let stamp=a.call(json!({"op":"preview","app":"brief","record":"topic","factory":"summarize"}));
+    let s=a.call(act(json!({"op":"start","id":"topic","factory":"summarize","request":"start","stamp":stamp["stamp"]})));
+    let r=&s["records"][0]["runs"][0]["run"];
+    a.call(act(json!({"op":"submit","id":"topic","run":r["id"],"revision":r["revision"],"output":"Source: here"})));
+    let waiting=b.call(json!({"op":"inbox"}));
+    assert_eq!(a.call(news.clone()),json!([]));
+    let events=b.call(news.clone());
+    assert_eq!(events.as_array().unwrap().len(),1);
+    assert_eq!(events[0]["id"],waiting[0]["id"]);
+    assert_eq!(events[0]["opens"]["run"],r["id"]);
+    assert_eq!(events[0]["what"],"asks");
+    assert_eq!(b.call(news.clone()),json!([]));
+    drop(b);
+    let mut c=Client::new(&root);
+    c.call(json!({"op":"looks","thread":"other"}));
+    assert_eq!(c.call(news),json!([]));
 }

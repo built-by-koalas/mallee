@@ -22,6 +22,7 @@ pub mod remarks;
 pub mod rpc;
 pub mod side;
 pub mod inbox;
+pub mod news;
 pub use rpc::ThreadKey;
 pub use side::State;
 pub mod story;
@@ -55,6 +56,8 @@ const METHODS: &[&str] = &[
     "usage",
     "used",
     "limits",
+    "looks",
+    "news",
     "popups",
     "popup",
     "inbox",
@@ -149,6 +152,8 @@ pub enum Command {
     Usage { days:u32, by:Vec<mallee_threads::usage::By> },
     Limits { agent:String, ask:bool },
     Used { thread:ThreadKey },
+    Looks { thread:Option<String> },
+    News,
     Popups { checkout:String },
     Popup { checkout:String, name:String, agent:String, trust:Option<String> },
     Inbox,
@@ -427,6 +432,7 @@ pub enum Reply {
     Usage(serde_json::Value),
     Limits(serde_json::Value),
     Used { input:Option<u64>, output:Option<u64> },
+    News(Vec<news::News>),
     Popups(Vec<crate::popup::Entry>),
     Popup(crate::popup::Open),
     Inbox(Vec<inbox::Waiting>),
@@ -474,6 +480,7 @@ pub enum Outcome {
     Error { code: String, message: String },
 }
 pub struct Backend {
+    pub(crate) notices: news::Client,
     all: bool,
     background: Option<side::Background>,
     root: PathBuf,
@@ -493,6 +500,7 @@ impl Backend {
         Ok(Self {
             all: false,
             background: None,
+            notices: news::Client::default(),
             root,
             registry: apps::Registry::open()?,
             panes: BTreeMap::new(),
@@ -538,6 +546,9 @@ impl Backend {
         let checkouts = session::project_checkouts(&root);
         let (threads, side_revisions) = if side::enabled() {
             let mut catalog = self.catalog(side::group())?;
+            if let Some(bg)=&mut self.background {
+                bg.news=bg.tracker.changes(catalog.signals)?;
+            }
             if !self.all {
                 catalog.threads.retain(|t| t.project == root);
             }
@@ -722,6 +733,16 @@ impl Backend {
                 action.apply(&self.checkout_dir(&checkout)?)?;
                 Reply::Accepted
             }
+            Command::Looks { thread } => {
+                if !side::enabled(){return Err("Turn on New layout first.".into())}
+                self.notices.looks(thread)?;
+                Reply::Accepted
+            }
+            Command::News => {
+                if !side::enabled(){return Err("Turn on New layout first.".into())}
+                let signals=self.catalog(side::Group::Project)?.signals;
+                Reply::News(self.notices.poll(signals)?)
+            }
             Command::Popups { checkout } => Reply::Popups(crate::popup::entries(&self.checkout_dir(&checkout)?)?),
             Command::Popup { checkout, name, agent, trust } => Reply::Popup(crate::popup::open(
                 &self.checkout_dir(&checkout)?, &name, &agent, trust.as_deref()
@@ -760,7 +781,7 @@ impl Backend {
                                 | "begin"
                                 | "story"
                                 | "usage" | "used" | "limits"
-                                | "popups" | "popup"
+                                | "looks" | "news" | "popups" | "popup"
                                 | "inbox" | "tasks" | "task"
                                 | "side"
                                 | "side_set"

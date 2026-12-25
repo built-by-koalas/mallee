@@ -30,6 +30,7 @@ pub enum Update {
         watching: bool,
     },
     Notifications(Vec<Notice>),
+    News(Vec<news::News>),
     Unavailable(String),
     Recovered,
 }
@@ -41,7 +42,7 @@ impl Update {
             Self::GraphRevisions(_) => Topic::GraphRevisions,
             Self::Files { .. } => Topic::Files,
             Self::Git(_) => Topic::Git,
-            Self::Notifications(_) => Topic::Notifications,
+            Self::Notifications(_) | Self::News(_) => Topic::Notifications,
             Self::Recovered | Self::Unavailable(_) => return None,
         })
     }
@@ -116,7 +117,10 @@ impl History {
             }),
             _ => value.clone(),
         };
-        self.state.insert(key, (hash, snapshot));
+        // A notification is an edge. A reset only contains the outstanding prompts.
+        if !matches!(&*value, Update::News(_)) {
+            self.state.insert(key, (hash, snapshot));
+        }
         self.seq += 1;
         self.bytes += bytes.len();
         self.log.push_back((self.seq, bytes.len(), value));
@@ -248,6 +252,8 @@ impl Feed {
     }
     pub fn subscribe(&self, topics: BTreeSet<Topic>, after: Option<Position>) -> Subscription {
         Subscription {
+            joined: self.0.history.lock().unwrap().seq,
+            client: news::Client::default(),
             feed: self.clone(),
             topics,
             after,
@@ -255,18 +261,39 @@ impl Feed {
     }
 }
 pub struct Subscription {
+    joined: u64,
+    pub(super) client: news::Client,
     feed: Feed,
     topics: BTreeSet<Topic>,
     after: Option<Position>,
 }
 impl Subscription {
+    pub fn looks(&self,thread:Option<String>)->Result<()> {
+        if !side::enabled(){return Err("Turn on New layout first.".into())}
+        self.client.looks(thread)
+    }
     pub fn recv(&mut self, timeout: Duration) -> Option<Batch> {
         let shared = &self.feed.0;
         let mut history = shared.history.lock().unwrap();
         let start = std::time::Instant::now();
         loop {
-            if let Some(batch) = history.next(&shared.epoch, &self.topics, self.after.as_ref()) {
+            if let Some(mut batch) = history.next(&shared.epoch, &self.topics, self.after.as_ref()) {
                 self.after = Some(batch.position.clone());
+                drop(history);
+                if let [update] = &mut batch.updates[..]
+                    && let Update::News(events) = update.as_ref()
+                {
+                    let delivered = if batch.position.seq <= self.joined { Ok(vec![]) }
+                        else { self.client.deliver(events.clone()) };
+                    match delivered {
+                        Ok(rows) if rows.is_empty() => {
+                            history = shared.history.lock().unwrap();
+                            continue;
+                        }
+                        Ok(rows) => *update=Arc::new(Update::News(rows)),
+                        Err(e) => *update=Arc::new(Update::Unavailable(e)),
+                    }
+                }
                 return Some(batch);
             }
             let left = timeout.checked_sub(start.elapsed())?;
@@ -375,7 +402,12 @@ fn sample(backend: &mut Backend) -> Result<Vec<Update>> {
         Update::Notifications(notices),
         Update::Git(git(&backend.root)?),
     ];
-    if side::enabled() { updates.push(Update::GraphRevisions(revisions)); }
+    if side::enabled() {
+        updates.push(Update::GraphRevisions(revisions));
+        if let Some(bg)=&mut backend.background && !bg.news.is_empty() {
+            updates.push(Update::News(std::mem::take(&mut bg.news)));
+        }
+    }
     Ok(updates)
 }
 

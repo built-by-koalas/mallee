@@ -121,11 +121,14 @@ fn key(t: &Thread) -> ThreadKey {
 // Unattended folders and remote hosts follow the dashboard's slow history cadence.
 #[derive(Default)]
 pub(super) struct Background {
+    pub tracker: super::news::Tracker,
+    pub news: Vec<super::news::News>,
     last: Option<std::time::Instant>,
     history: Vec<readers::Conversation>,
     machines: BTreeMap<String, Vec<places::Machine>>,
 }
 pub(super) struct Catalog {
+    pub signals: super::news::Snapshot,
     pub waiting: Vec<Waiting>,
     pub threads: Vec<Thread>,
     pub rows: Vec<Row>,
@@ -187,6 +190,16 @@ impl Backend {
         for (app, state) in &apps {
             waiting.extend(state.records.iter().flat_map(|r| &r.runs)
                 .filter_map(|job|Waiting::run(&job.run,Some((&app.name,job)))));
+        }
+        let mut signals = super::news::Snapshot::default();
+        for entry in local.iter().filter(|e|e.row.koala && !e.archived) {
+            let key=ThreadKey {agent:entry.row.agent.clone(),id:entry.row.thread.clone(),cwd:entry.head.cwd.clone()};
+            let state=match entry.row.state {
+                home::State::Asks => {waiting.push(Waiting::local(key.clone(),entry)?); State::Asks},
+                home::State::Working=>State::Working, home::State::Failed=>State::Failed,
+                home::State::Unread=>State::Done, home::State::Idle=>State::Idle
+            };
+            signals.local(entry,key,state);
         }
         for (i, project) in sources.roots.iter().enumerate() {
             let mut items = vec![];
@@ -253,6 +266,7 @@ impl Backend {
                 if entry.row.state == home::State::Asks {
                     waiting.push(Waiting::local(identity.clone(),entry)?);
                 }
+                signals.local(entry,identity.clone(),t.state);
                 if let Some(q) = waiting.iter().find(|q| q.thread.as_ref() == Some(&identity)) {
                     t.state = State::Asks;
                     t.asks = Some(q.title.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -335,6 +349,7 @@ impl Backend {
                                 _ => State::Idle,
                             }
                         });
+                        signals.remote(row.thread.clone().unwrap(),row.state.unwrap(),&row.name,project,&m.name);
                         members.push((row, true, usize::MAX, 0, vec![]));
                     }
                 }
@@ -508,7 +523,9 @@ impl Backend {
         waiting.sort_by_key(|w| w.asked_at);
         let mut ids = HashSet::new();
         waiting.retain(|w| ids.insert(w.id.clone()));
+        signals.questions(&waiting);
         Ok(Catalog {
+            signals,
             waiting,
             rows,
             threads,

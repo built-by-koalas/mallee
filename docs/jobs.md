@@ -48,3 +48,5 @@ Then `/popup lazygit`. `mallee popup list` shows what's available. A popup runs 
 ## Tasks in New layout
 
 Each checkout has a board. Completed work is under Done. A task taken by an agent is under Working unless its conversation or a run in that conversation needs an answer. In that case it appears under Waiting on you. Everything unassigned is under To do. Not done clears the result and the owner and leaves past assignments in the history.
+
+In New layout, a run waiting for review has one Inbox entry and one notice keyed by the decision ID. Its originating conversation can show the same wait. Open the step to see the current question. Answering it there clears the pending decision for every client. Reconnecting shows what still waits without announcing it again.

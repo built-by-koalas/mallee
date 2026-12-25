@@ -141,3 +141,17 @@ that predates the switch, remove the entire `new-layout` line from
 Use `mallee popup open type` for the built-in typing game. Executable files in a checkout's `.mallee/popups/` take precedence over your own in `~/.config/mallee/popups/` and the built-in game. The extension runs in that checkout, with `MALLEE_ROOT`, `MALLEE_AGENT` and `MALLEE_POPUP` set.
 
 Opening a project popup asks for confirmation first. Review the executable before agreeing. Approval applies to that checkout, name and SHA-256. Changing even one byte requires a new approval. Mallee runs a private copy of the reviewed file, so use MALLEE_ROOT for paths to project resources. The executable has your account's access. Its dependencies and the rest of the project can change separately.
+
+### Notices in New layout
+
+The defaults in tui.toml are
+
+```toml
+[notices]
+asks = true
+failed = true
+done = true
+out = false
+```
+
+For instance, `mallee layout set notices.done false` silences completions while keeping questions and failures. Outside notices require a separate opt-in. They must never include the question.

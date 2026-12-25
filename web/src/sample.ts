@@ -982,6 +982,8 @@ class Host {
       const panes = "panes" in params ? params.panes : { revision: 0, left: empty, right: empty, right_open: false };
       return { result: { panes, stale: false } } as Told<M>;
     }
+    if (method === "looks") return { result:true } as Told<M>;
+    if (method === "news") return { result:[] } as Told<M>;
     if (method === "popups") {
       const result:Calls["popups"]["result"]=[{name:"type",hint:"Typing game",from:"built_in",trusted:true,open:null},
         {name:"demo",hint:"Project popup",from:"project",trusted:false,open:null}];
