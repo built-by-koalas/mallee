@@ -12,7 +12,7 @@ export type PanePage = "new" | "changes" | "tasks" | "docs" | "files" | "usage" 
 export type PaneTab =
   | ({kind:"thread"} & ThreadKey)
   | {kind:"chooser"}
-  | {kind:"begin"; id:string; project:string|null}
+  | {kind:"begin"; id:string; project:string|null; provider?:string}
   | {kind:"step"; run:string; step:string; kept:boolean}
   | {kind:"setup"; app:string}
   | {kind:"run"; run:string}
@@ -20,6 +20,9 @@ export type PaneTab =
   | {kind:"terminal"; tab:string}
   | {kind:"file"; path:string}
   | {kind:"page"; page:PanePage};
+export type Opens = {kind:"tab";tab:PaneTab} | {kind:"agent";provider:string} | {kind:"run";argv:string[]} | {kind:"shell";command:string};
+export type Offer = {group:string;icon:string;name:string;note:string;opens:Opens};
+export type EditorPlace = {file:string;line:number;unsaved:boolean};
 export type Pane = { tabs:PaneTab[]; current:number };
 export type PaneSide = { panes:Pane[]; split:"beside"|"below"; front:number };
 export type Panes = { revision:number; left:PaneSide; right:PaneSide; right_open:boolean };
@@ -45,7 +48,7 @@ export type StoryBody =
   | {kind:"agent";by:string;parts:StoryPart[];state:SideState;why:string|null}
   | {kind:"note";text:string}
   | {kind:"app";name:string;text:string}
-  | {kind:"run";run:string}
+  | {kind:"run";run:string;title:string}
   | {kind:"design"|"doc";name:string;version:number}
   | {kind:"ask";id:string;text:string;options:string[];answer:string;asking:{call?:string;place:number;of:number;notes?:string[];many?:boolean;picked?:number[];own?:string}|null};
 export type StoryItem = {id:string;at:number;body:StoryBody};
@@ -503,6 +506,9 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  offers: {params:{checkout:string;thread?:ThreadKey;side:"left"|"right";words:string};result:Offer[]};
+  open_offer: {params:{checkout:string;opens:Opens};result:PaneTab};
+  editor: {params:{checkout?:string;tab:string};result:EditorPlace|null};
   story: {params:{of:StoryOf;before?:string;limit:number};result:{items:StoryItem[];more:boolean;usage:{name:string;used_percent:number}|null}};
   actions: {params:{at:ActionWhere};result:FrameAction[]};
   do: {params:{at:ActionWhere;id:string;target?:string};result:PaneReply|SideRow[]};

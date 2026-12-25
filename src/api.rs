@@ -15,6 +15,7 @@ pub mod actions;
 pub mod composer;
 pub mod documents;
 pub mod panes;
+pub mod offers;
 pub mod review;
 pub mod rpc;
 pub mod side;
@@ -31,6 +32,9 @@ const METHODS: &[&str] = &[
     "places",
     "say",
     "begin",
+    "offers",
+    "open_offer",
+    "editor",
     "story",
     "actions",
     "do",
@@ -71,6 +75,14 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Offers {
+        checkout: String,
+        thread: Option<ThreadKey>,
+        side: offers::PaneSide,
+        words: String,
+    },
+    OpenOffer { checkout: String, opens: offers::Opens },
+    Editor { tab: String, checkout: Option<String> },
     Places {
         project: String,
     },
@@ -350,6 +362,9 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Offers(Vec<offers::Offer>),
+    Tab(panes::Tab),
+    Editor(Option<terminal::Editor>),
     Places(composer::Choices),
     Story {
         items: Vec<story::Item>,
@@ -565,6 +580,12 @@ impl Backend {
                         key: Some(key),
                     },
                 )?)
+            }
+            Command::Offers { checkout, thread, side, words } => Reply::Offers(self.offers(&checkout, thread, side, words)?),
+            Command::OpenOffer { checkout, opens } => Reply::Tab(self.open_offer(&checkout, opens)?),
+            Command::Editor { tab, checkout } => {
+                let root = self.checkout_dir(checkout.as_deref().unwrap_or(self.root.to_str().ok_or("Invalid path")?))?;
+                Reply::Editor(terminal::editor(&root, &tab)?)
             }
             Command::Story { of, before, limit } => {
                 let (items, more, usage) = self.story(&of, before.as_deref(), limit)?;

@@ -235,3 +235,17 @@ For an installed app step use `how: "now"` with `step: {app, record, target}`. U
 For Canvas and Chat, use the `workspace.mode` action. Its target is the other mode. Send the target unchanged with `do`. On success, apply that mode to all visible threads without replacing the composer. Refresh actions on a stale target. Both clients read the same saved layout on reconnect.
 
 After Begin returns a thread that appears in the same checkout's sidebar, send `pane_action` with `{"action":"began","id":"draft-tab-id","thread":{"agent":"claude","id":"example","cwd":"/work/shop"}}`. This replaces only the submitted Begin tab, even if another tab has focus. A repeat never duplicates the thread. For a different checkout close the draft in the original checkout and open the returned conversation in its own checkout.
+
+### New tab and editor position
+
+With New layout enabled, list offers for a registered checkout. Supply the current ThreadKey to include linked runs, documents and edited files. Omit it for a folder without conversations.
+
+```json
+{"version":1,"id":10,"command":{"op":"offers","checkout":"/work/shop","side":"right","words":"dev"}}
+{"version":1,"id":11,"command":{"op":"open_offer","checkout":"/work/shop","opens":{"kind":"run","argv":["npm","run","dev"]}}}
+{"version":1,"id":12,"command":{"op":"editor","checkout":"/work/shop","tab":"TAB_ID"}}
+```
+
+Draw each row's group, icon, name and note. Use `side:"left"` for the list with agents first. Only after selection, pass the row's `opens` value unchanged to `open_offer`. The returned tab can be opened with `pane_action`. An agent gives a draft with the chosen provider. A terminal has an empty argument vector. Scripts and editors use separate arguments. Never turn a script name into a shell command. A `shell` offer is a command the person typed, passed as one argument to their interactive shell in this checkout. An interactive prompt follows it.
+
+The browser methods have the same names and fields. Use one press key for `open_offer`, including retries. A native client should avoid resubmitting an uncertain start and check the workspace first. The `editor` result is null unless a Mallee-launched Neovim can report its buffer over its private socket. Otherwise the fields are `file`, `line` (one-based) and `unsaved`. The checkout defaults to the native client's root.

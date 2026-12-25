@@ -1295,7 +1295,7 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
                     Body::Note { text } => words(" ", text, view::HOME_META),
                     Body::App { name, text } => words("▦", &format!("{name}  {text}"), view::HOME_TEXT),
                     Body::Doc { name, version } | Body::Design { name, version } => words(" ", &format!("{name} · v{version}"), view::HOME_META),
-                    Body::Run { run } => words("▦", run, view::HOME_TEXT),
+                    Body::Run { title, .. } => words("▦", title, view::HOME_TEXT),
                 }
             }
             let start = lines.len().saturating_sub((h - 6) as usize);

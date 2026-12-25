@@ -120,24 +120,73 @@ fn create_program(
         ]);
         args.extend([";", "set-option", "-w", "-t", &name, "remain-on-exit", "on"]);
     }
+    // A final semicolon separates tmux commands unless escaped, even in a distinct argv slot.
+    let escaped: Vec<_> = program
+        .iter()
+        .map(|s| match s.strip_suffix(';') {
+            Some(start) => std::borrow::Cow::Owned(format!("{start}\\;")),
+            None => std::borrow::Cow::Borrowed(s.as_str()),
+        })
+        .collect();
     if let Some(first) = program.first() {
         if first.is_empty()
             || first.starts_with('-')
             || first.contains('=')
-            || program.iter().any(|v| v.ends_with(';') || v.contains('\0'))
+            || program.iter().any(|v| v.contains('\0'))
         {
             return Err("Expected program and separate arguments".into());
         }
         // Two or more arguments force tmux to use exec, never a shell command string.
         args.splice(
             6..6,
-            std::iter::once("/usr/bin/env").chain(program.iter().map(String::as_str)),
+            std::iter::once("/usr/bin/env").chain(escaped.iter().map(|s| s.as_ref())),
         );
         if let Some(provider) = provider {
             args.extend([";", "set-option", "-t", &name, "@mallee_provider", provider]);
         }
     }
     tmux(&socket(cwd)?, &args).map(|_| ())
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+pub struct Editor {
+    pub file: String,
+    pub line: u32,
+    pub unsaved: bool,
+}
+
+pub(crate) fn editor(cwd: &Path, tab: &str) -> Result<Option<Editor>, String> {
+    use mallee_machines::run::{Tool, Where};
+    target(tab)?;
+    let path = crate::config_file("web").join(format!("nv-{tab}"));
+    if !path.exists()
+        || !list(cwd)?
+            .iter()
+            .any(|t| t.id == tab && t.ours && t.running.as_deref() == Some("nvim"))
+    {
+        return Ok(None);
+    }
+    let mut tool = Tool::new(Where::Here, "nvim");
+    tool.within = Some(std::time::Duration::from_millis(500));
+    let expr = r#"json_encode({"file":expand("%:p"),"line":line("."),"unsaved":&modified?v:true:v:false})"#;
+    let Ok(out) = tool.capture(&[
+        "--server",
+        path.to_str().ok_or("Invalid socket path")?,
+        "--remote-expr",
+        expr,
+    ]) else {
+        return Ok(None);
+    };
+    let Ok(mut pos) = serde_json::from_str::<Editor>(&out) else {
+        return Ok(None);
+    };
+    if pos.file.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(file) = Path::new(&pos.file).strip_prefix(cwd) {
+        pos.file = file.to_string_lossy().into_owned();
+    }
+    Ok(Some(pos))
 }
 
 pub fn new_tab(cwd: &Path) -> Result<Shared, String> {
@@ -156,6 +205,30 @@ pub(crate) fn launch_as(
     provider: Option<&str>,
 ) -> Result<Shared, String> {
     let id = crate::local_http::key()?;
+    let mut with_socket;
+    let program = if program
+        .first()
+        .and_then(|s| Path::new(s).file_name())
+        .is_some_and(|n| n == "nvim")
+        && crate::api::side::enabled()
+        && !program.iter().any(|s| s == "--listen")
+    {
+        let path = crate::local_http::private("web")
+            .map_err(|e| e.to_string())?
+            .join(format!("nv-{id}"));
+        if path.as_os_str().len() < 104 {
+            with_socket = program.to_vec();
+            with_socket.splice(
+                1..1,
+                ["--listen".into(), path.to_string_lossy().into_owned()],
+            );
+            &with_socket[..]
+        } else {
+            program
+        }
+    } else {
+        program
+    };
     create_program(cwd, &id, program, provider)?;
     list(cwd)?
         .into_iter()

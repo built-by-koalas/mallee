@@ -43,6 +43,8 @@ pub enum Tab {
     Begin {
         id: String,
         project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
     },
     Step {
         run: String,
@@ -120,7 +122,10 @@ impl Panes {
                             return Err("Choose a thread in this checkout.".into());
                         }
                         Tab::Step { kept, .. } => *kept = false,
-                        Tab::Begin { project, .. } => *project = None,
+                        Tab::Begin { project, provider, .. } => {
+                            *project = None;
+                            *provider = None;
+                        }
                         Tab::File { path }
                             if path.is_empty()
                                 || Path::new(path)
@@ -176,7 +181,7 @@ pub(crate) fn file(checkout: &str) -> PathBuf {
 }
 
 impl Backend {
-    pub fn panes(&mut self, checkout: &str, save: Option<(u64, Panes)>) -> Result<(Panes, bool)> {
+    pub(super) fn checkout_dir(&self, checkout: &str) -> Result<PathBuf> {
         if !side::enabled() {
             return Err("Turn on New layout first.".into());
         }
@@ -201,6 +206,10 @@ impl Backend {
             }
             path.to_owned()
         };
+        Ok(dir)
+    }
+    pub fn panes(&mut self, checkout: &str, save: Option<(u64, Panes)>) -> Result<(Panes, bool)> {
+        let dir = self.checkout_dir(checkout)?;
         let path = file(checkout);
         let (saved, stale) = {
             let _lock = files::turn(&path)?;
@@ -440,7 +449,7 @@ impl Panes {
     fn apply(&mut self, action: Action) -> Result<()> {
         let tab = match action {
             Action::Began { id, thread } => {
-                let draft = Tab::Begin { id, project: None };
+                let draft = Tab::Begin { id, project: None, provider: None };
                 let tab = Tab::Thread(thread);
                 let existing = self.left.panes.iter().any(|p| p.tabs.iter().any(|t| t.same(&tab)));
                 if existing {
@@ -612,6 +621,7 @@ fn frame_tab_identity_and_close() {
     p.apply(open(Tab::Begin {
         id: "draft".into(),
         project: None,
+        provider: None,
     }))
     .unwrap();
     p.apply(open(thread("b"))).unwrap();
@@ -639,6 +649,7 @@ fn splitting_preserves_drafts_and_selects_the_moved_tab() {
     let draft = |name: &str| Tab::Begin {
         id: name.into(),
         project: None,
+        provider: None,
     };
     let mut p = Panes {
         revision: 0,

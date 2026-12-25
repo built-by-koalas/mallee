@@ -50,6 +50,8 @@ pub enum Body {
     },
     Run {
         run: String,
+        #[serde(default)]
+        title: String,
     },
     Design {
         name: String,
@@ -339,7 +341,7 @@ impl Backend {
             items.push(Item {
                 id: format!("run:{}", r.id),
                 at: r.started,
-                body: Body::Run { run: r.id.clone() },
+                body: Body::Run { run: r.id.clone(), title: r.setup.workflow.title.clone() },
             });
         }
         let cwd = Path::new(&key.cwd);

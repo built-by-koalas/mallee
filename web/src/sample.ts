@@ -897,6 +897,9 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "offers") return {result:[{group:"Open",icon:"$",name:"Terminal",note:"A shell in sydney",opens:{kind:"run",argv:[]}}]} as Told<M>;
+    if (method === "open_offer") return {result:{kind:"terminal",tab:"sample-terminal"}} as Told<M>;
+    if (method === "editor") return {result:{file:"src/search.js",line:4,unsaved:true}} as Told<M>;
     if (method === "story") return {result:{usage:{name:"week",used_percent:84},items:[
       {id:"turn:0",at:1797000000,body:{kind:"you",text:"Why does an empty search show every product?",about:null,comments:[],pictures:[]}},
       {id:"turn:1",at:1797000003,body:{kind:"agent",by:"claude",parts:[{kind:"text",data:"Every product name includes the empty string."}],state:"done",why:null}}

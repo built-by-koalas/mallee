@@ -114,7 +114,7 @@ impl App {
         self.tabs.typing = None;
         self.frame.opening = Some(id.clone());
         self.frame.drafts.insert(id.clone(), Draft { own, ..Default::default() });
-        self.request_frame(Request::Change(Action::Open { tab: Tab::Begin { id, project: Some(dir) } }));
+        self.request_frame(Request::Change(Action::Open { tab: Tab::Begin { id, project: Some(dir), provider: None } }));
     }
 
     pub(super) fn begin_tick(&mut self) {
@@ -123,7 +123,7 @@ impl App {
         };
         let Some(data) = &self.frame.data else { return };
         let drafts = &mut self.frame.drafts;
-        let Some(Tab::Begin { id, project }) = current(&data.panes.left) else {
+        let Some(Tab::Begin { id, project, provider }) = current(&data.panes.left) else {
             return;
         };
         if self.frame.opening.as_ref() == Some(id) {
@@ -138,7 +138,7 @@ impl App {
                 .find(|r| r.thread.as_ref().is_some_and(|t| t.cwd == root))
                 .map(|r| r.project.clone())
                 .unwrap_or_else(|| root.to_owned());
-            d.agent = self.session.agent.clone();
+            d.agent = provider.clone().unwrap_or_else(|| self.session.agent.clone());
             fetch_places(id.clone(), d.project.clone(), worker.notify.clone());
         }
         while let Ok((tab, result)) = worker.started.try_recv() {
@@ -150,6 +150,7 @@ impl App {
                 Update::Places(project, result) if project == d.project => match result {
                     Ok(choices) => {
                         if let Some(last) = &choices.last
+                            && provider.is_none()
                             && d.picker.is_none()
                         {
                             d.agent = last.agent.clone();
@@ -189,7 +190,7 @@ impl App {
             let action = if same {
                 Action::Began { id: id.clone(), thread: t.clone() }
             } else {
-                Action::Close { tab: Tab::Begin { id: id.clone(), project: None } }
+                Action::Close { tab: Tab::Begin { id: id.clone(), project: None, provider: None } }
             };
             let _ = worker.send.send(Request::Change(action));
             d.address = None;
@@ -357,7 +358,7 @@ impl App {
                 }
             }
             Esc if d.input.text.is_empty() => {
-                self.frame_choose(Target::Close(super::Tab::Begin { id, project: None }));
+                self.frame_choose(Target::Close(super::Tab::Begin { id, project: None, provider: None }));
                 return true;
             }
             Enter | Char('j') if ctrl || k.modifiers.contains(Mods::SHIFT) && k.code == Enter => d.input.insert("\n"),

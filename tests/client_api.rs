@@ -786,16 +786,20 @@ fn personal_tools_use_private_state_and_a_real_terminal() {
     assert!(ready);
 }
 
-#[test]
-fn every_web_method_reaches_the_desk_dispatcher() {
-    let (_dir, root) = project();
-    // Never let discovery or a quota refresh reach a signed-in CLI.
+// Never let discovery or a quota refresh reach a signed-in CLI.
+fn pretend_tools(root: &Path) {
     for name in ["claude", "pi", "codex", "grok", "opencode", "agy", "gh"] {
         use std::os::unix::fs::PermissionsExt;
         let path = root.join(name);
         std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
+}
+
+#[test]
+fn every_web_method_reaches_the_desk_dispatcher() {
+    let (_dir, root) = project();
+    pretend_tools(&root);
     let mut client = Client::new(&root);
     client.call(json!({"op":"desk","action":{"op":"connect"}}));
     let mut count = 0;
@@ -858,7 +862,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 67);
+    assert_eq!(count, 70);
 }
 
 #[test]
@@ -1160,6 +1164,10 @@ fn frame_sidebar_matches_both_clients_and_tracks_workflow_decisions() {
         .call(json!({"op":"preview","app":"brief","record":"topic","factory":"summarize"}))["stamp"]
         .clone();
     let run=c.call(act(json!({"op":"start","id":"topic","factory":"summarize","stamp":stamp,"request":"one","origin_thread":origin})))["records"][0]["runs"][0]["run"].clone();
+    let offers=c.call(json!({"op":"offers","checkout":root,"side":"right","thread":origin,"words":""}));
+    let graph=offers.as_array().unwrap().iter().find(|o|o["opens"]["tab"]["run"]==run["id"]).unwrap();
+    assert_eq!(graph["group"],"From this thread");
+    assert_eq!(graph["name"],run["setup"]["workflow"]["title"]);
     let pane = |tab: Value| json!({"current":0,"tabs":[tab]});
     let tab = c.term(json!({"op":"create"}))["id"].clone();
     let mut panes = json!({"revision":0,"right_open":true,
@@ -1479,4 +1487,148 @@ fn closing_shared_terminals_follows_the_foreground_program() {
             .is_some()
     );
     assert!(b.term(json!({"op":"screen","tab":other})).is_string());
+}
+
+#[test]
+fn new_tab_offers_and_commands_stay_in_the_selected_folder() {
+    let (_tmp, root) = project();
+    let home = root.parent().unwrap();
+    pretend_tools(home);
+    let config = home.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    let mut c = Client::at(&root, home);
+    let list =
+        |side: &str, words: &str| json!({"op":"offers","checkout":root,"side":side,"words":words});
+    assert!(c.request(list("right", "")).get("error").is_some());
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
+    let right = c.call(list("right", ""));
+    let names = |rows: &Value| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(&right),
+        ["Terminal", "Changes", "Tasks", "Docs", "Files"]
+    );
+    let open = |opens: &Value| json!({"op":"open_offer","checkout":root,"opens":opens});
+    assert_eq!(
+        c.call(open(&right[1]["opens"])),
+        json!({"kind":"page","page":"changes"})
+    );
+    c.call(json!({"op":"desk","action":{"op":"connect"}}));
+    let request = |method: &str, params: Value| json!({"op":"desk","action":{"op":"request","method":method,"params":params,"key":"one-offer-press"}});
+    let web = c.call(request(
+        "offers",
+        json!({"checkout":root,"side":"right","words":""}),
+    ));
+    assert_eq!(web["result"], right);
+    let press = request(
+        "open_offer",
+        json!({"checkout":root,"opens":right[0]["opens"]}),
+    );
+    let first = c.call(press.clone());
+    assert_eq!(first["result"]["kind"], "terminal", "{first}");
+    let id = &first["result"]["tab"];
+    let _guard = Guard(Client::at(&root, home), id.clone());
+    assert_eq!(first, c.call(press));
+    assert_eq!(
+        c.call(request("editor", json!({"checkout":root,"tab":id})))["result"],
+        Value::Null
+    );
+    assert_eq!(
+        c.term(json!({"op":"close","tab":id,"sure":false})),
+        json!([])
+    );
+    let left = c.call(list("left", ""));
+    assert_eq!(left[0]["group"], "Agents");
+    let draft = c.call(open(&left[1]["opens"]));
+    assert_eq!(draft["kind"], "begin");
+    assert_eq!(draft["provider"], left[1]["name"]);
+    assert_eq!(
+        c.call(json!({"op":"sync"}))["workspace"]["terminals"],
+        json!([])
+    );
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"dev":"touch bad","two words; echo oops":"touch bad"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Makefile"),
+        "X := $(shell touch bad)\nbuild: test\n\ttouch bad\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("justfile"), "check:\n    touch bad\n").unwrap();
+    for side in ["left", "right"] {
+        let rows = c.call(list(side, ""));
+        let all = names(&rows);
+        assert!(
+            all.ends_with(&[
+                "npm run dev".into(),
+                "npm run two words; echo oops".into(),
+                "make build".into(),
+                "just check".into()
+            ]),
+            "{all:?}"
+        );
+        assert_eq!(
+            c.call(list(side, "twO words"))[0]["opens"]["argv"],
+            json!(["npm", "run", "two words; echo oops"])
+        );
+    }
+    assert!(!root.join("bad").exists());
+    let plain = home.join("folder");
+    std::fs::create_dir(&plain).unwrap();
+    let mut b = Client::at(&plain, home);
+    let rows = b.call(json!({"op":"offers","checkout":plain,"side":"right","words":""}));
+    assert_eq!(names(&rows), ["Terminal", "Tasks", "Docs", "Files"]);
+    let command = "printf '%s' '$(printf literal)' > file && printf '%s' \"$(printf ' value')\" | cat >> file\nprintf '!' >> file;";
+    let rows = c.call(list("right", command));
+    assert_eq!(rows[0]["opens"], json!({"kind":"shell","command":command}));
+    assert!(!root.join("file").exists());
+    let tab = c.call(open(&rows[0]["opens"]))["tab"].clone();
+    let _guard = Guard(Client::at(&root, home), tab.clone());
+    let conn = c.term(json!({"op":"attach","tab":tab,"cols":100,"rows":30}))["connection"].clone();
+    c.term(json!({"op":"write","connection":conn,"seq":0,"data":STANDARD.encode("echo still''here\r")}));
+    c.wait(&conn, "stillhere");
+    assert_eq!(
+        std::fs::read_to_string(root.join("file")).unwrap(),
+        "$(printf literal) value!"
+    );
+    assert!(c.call(json!({"op":"editor","tab":tab})).is_null());
+}
+
+#[test]
+fn editor_reports_only_its_own_live_buffer() {
+    let (_tmp, root) = project();
+    let home = root.parent().unwrap();
+    let config = home.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
+    std::fs::write(root.join("fixture.txt"), "one\ntwo\n").unwrap();
+    let mut c = Client::at(&root, home);
+    let tab=c.call(json!({"op":"open_offer","checkout":root,"opens":{"kind":"run","argv":["nvim","-u","NONE","-i","NONE","fixture.txt"]}}))["tab"].clone();
+    let _guard = Guard(Client::at(&root, home), tab.clone());
+    let conn = c.term(json!({"op":"attach","tab":tab,"cols":100,"rows":30}))["connection"].clone();
+    let place = |c: &mut Client, line, unsaved| {
+        let expected = json!({"file":"fixture.txt","line":line,"unsaved":unsaved});
+        for _ in 0..40 {
+            let value = c.call(json!({"op":"editor","tab":tab}));
+            if value == expected {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("expected {expected}");
+    };
+    place(&mut c, 1, false);
+    c.term(json!({"op":"write","connection":conn,"seq":0,"data":STANDARD.encode("GAtest\x1b")}));
+    place(&mut c, 2, true);
+    assert_eq!(
+        std::fs::read_to_string(root.join("fixture.txt")).unwrap(),
+        "one\ntwo\n"
+    );
 }

@@ -1,0 +1,328 @@
+//! Opening an offer is a separate action. Building the list never runs project scripts.
+use super::{
+    Backend, Result, ThreadKey,
+    panes::{Page, Tab},
+    story::{Body, Of, Part},
+};
+use crate::{alone, board, terminal};
+use serde::{Deserialize, Serialize};
+use std::{env, fs, path::Path};
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneSide {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Offer {
+    pub group: String,
+    pub icon: String,
+    pub name: String,
+    pub note: String,
+    pub opens: Opens,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Opens {
+    Tab { tab: Tab },
+    Agent { provider: String },
+    Run { argv: Vec<String> },
+    Shell { command: String },
+}
+
+fn editor() -> Option<Vec<String>> {
+    for var in ["VISUAL", "EDITOR"] {
+        if let Ok(value) = env::var(var)
+            && !value.trim().is_empty()
+        {
+            if Path::new(&value).is_file() {
+                return Some(vec![value]);
+            }
+            return Some(value.split_whitespace().map(String::from).collect());
+        }
+    }
+    ["nvim", "vim", "vi"]
+        .into_iter()
+        .find(|name| crate::agents::found(name).unwrap_or(false))
+        .map(|name| vec![name.into()])
+}
+
+fn scripts(dir: &Path) -> Vec<(&'static str, Vec<String>)> {
+    let mut out = vec![];
+    for (file, runner) in [
+        ("package.json", "npm"),
+        ("Makefile", "make"),
+        ("justfile", "just"),
+    ] {
+        let path = dir.join(file);
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        if file == "package.json" {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
+                && let Some(map) = json["scripts"].as_object()
+            {
+                for (name, body) in map {
+                    if body.is_string()
+                        && !name.starts_with('-')
+                        && !name.is_empty()
+                        && !name.chars().any(char::is_control)
+                    {
+                        out.push((file, vec!["npm".into(), "run".into(), name.clone()]));
+                    }
+                }
+            }
+        } else {
+            // Only literal targets. Evaluating variables or includes can run commands.
+            for line in text.lines().filter(|s| !s.starts_with(char::is_whitespace)) {
+                let Some((names, rest)) = line.split_once(':') else {
+                    continue;
+                };
+                if rest.starts_with('=') {
+                    continue;
+                }
+                for name in
+                    names
+                        .split_whitespace()
+                        .take(if runner == "just" { 1 } else { usize::MAX })
+                {
+                    if !name.starts_with(['-', '.'])
+                        && name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"_./-".contains(&c))
+                    {
+                        out.push((file, vec![runner.into(), name.into()]));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+impl Backend {
+    pub fn offers(
+        &mut self,
+        checkout: &str,
+        thread: Option<ThreadKey>,
+        side: PaneSide,
+        words: String,
+    ) -> Result<Vec<Offer>> {
+        let dir = self.checkout_dir(checkout)?;
+        if thread.as_ref().is_some_and(|t| t.cwd != checkout) {
+            return Err("Choose a thread in this checkout.".into());
+        }
+        let folder = dir.file_name().unwrap_or_default().to_string_lossy();
+        let mut list = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut add = |group: &str, icon: &str, name: &str, note: &str, opens: Opens| {
+            if matches!(&opens, Opens::Tab{tab} if !seen.insert(tab.clone())) {
+                return;
+            }
+            list.push(Offer {
+                group: group.into(),
+                icon: icon.into(),
+                name: name.into(),
+                note: note.into(),
+                opens,
+            });
+        };
+        let left = side == PaneSide::Left;
+        if left {
+            for &name in crate::agents::AGENTS {
+                add(
+                    "Agents",
+                    name,
+                    name,
+                    &format!("Another agent, in {folder}"),
+                    Opens::Agent {
+                        provider: name.into(),
+                    },
+                );
+            }
+        }
+        let editor = editor();
+        let page = |page| Opens::Tab {
+            tab: Tab::Page { page },
+        };
+        add(
+            "Open",
+            "$",
+            "Terminal",
+            &format!("A shell in {folder}"),
+            Opens::Run { argv: vec![] },
+        );
+        if left {
+            if let Some(argv) = editor.clone() {
+                add("Open", "$", &argv.join(" "), &folder, Opens::Run { argv });
+            }
+        } else {
+            let git = crate::notes::repo_dir_in(&dir).is_some();
+            let mut files = if git {
+                alone::checkout_changed(&dir)
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            } else {
+                vec![]
+            };
+            files.sort();
+            if git {
+                let count = files.len();
+                add(
+                    "Open",
+                    "±",
+                    "Changes",
+                    &format!("{count} file{}", if count == 1 { "" } else { "s" }),
+                    page(Page::Changes),
+                );
+            }
+            let todo = board::read(&board::file(dir.to_str().ok_or("Invalid checkout")?))
+                .iter()
+                .filter(|t| !t.done)
+                .count();
+            add(
+                "Open",
+                "○",
+                "Tasks",
+                &format!("{todo} to do"),
+                page(Page::Tasks),
+            );
+            add("Open", "≡", "Docs", "Notes and designs", page(Page::Docs));
+            add("Open", "▸", "Files", &folder, page(Page::Files));
+            if let Some(t) = thread {
+                let (items, _, _) = self.story(&Of::Thread(t), None, u16::MAX)?;
+                let mut edited = std::collections::HashSet::new();
+                for item in items {
+                    match item.body {
+                        Body::Run { run, title } => add(
+                            "From this thread",
+                            "▦",
+                            &title,
+                            "The run, as a graph",
+                            Opens::Tab {
+                                tab: Tab::Run { run },
+                            },
+                        ),
+                        Body::Design { name, .. } => add(
+                            "From this thread",
+                            "⧉",
+                            &name,
+                            "Design",
+                            Opens::Tab {
+                                tab: Tab::Design { name: name.clone() },
+                            },
+                        ),
+                        Body::Doc { name, .. } => add(
+                            "From this thread",
+                            "≡",
+                            &name,
+                            "Note",
+                            Opens::Tab {
+                                tab: Tab::Note { name: name.clone() },
+                            },
+                        ),
+                        Body::Agent { parts, .. } => {
+                            for part in parts {
+                                if let Part::Did {
+                                    target,
+                                    added,
+                                    removed,
+                                    what,
+                                    ..
+                                } = part
+                                    && (added > 0
+                                        || removed > 0
+                                        || what.starts_with("Edit")
+                                        || what.starts_with("Write"))
+                                {
+                                    let path = Path::new(&target);
+                                    edited
+                                        .insert(path.strip_prefix(&dir).unwrap_or(path).to_owned());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(editor) = editor {
+                    for name in files
+                        .into_iter()
+                        .filter(|f| edited.contains(Path::new(f)) && dir.join(f).is_file())
+                    {
+                        let mut argv = editor.clone();
+                        argv.extend(["--".into(), name.clone()]);
+                        add(
+                            "From this thread",
+                            "$",
+                            &name,
+                            &format!("Open in {}", editor[0]),
+                            Opens::Run { argv },
+                        );
+                    }
+                }
+            }
+        }
+        for (file, argv) in scripts(&dir) {
+            add(
+                if left { "Open" } else { "From this thread" },
+                "$",
+                &argv.join(" "),
+                &format!("From {file}"),
+                Opens::Run { argv },
+            );
+        }
+        let query = words.trim().to_lowercase();
+        list.retain(|o| o.name.to_lowercase().contains(&query));
+        if list.is_empty() && !query.is_empty() {
+            list.push(Offer {
+                group: "Open".into(),
+                icon: "$".into(),
+                name: words.clone(),
+                note: "Run it in a terminal".into(),
+                opens: Opens::Shell { command: words },
+            });
+        }
+        Ok(list)
+    }
+
+    pub fn open_offer(&self, checkout: &str, opens: Opens) -> Result<Tab> {
+        let dir = self.checkout_dir(checkout)?;
+        let program = match opens {
+            Opens::Tab { tab } => return Ok(tab),
+            Opens::Agent { provider } => {
+                if !crate::agents::AGENTS.contains(&provider.as_str()) {
+                    return Err("Choose a known agent.".into());
+                }
+                return Ok(Tab::Begin {
+                    id: crate::local_http::key()?,
+                    project: Some(checkout.into()),
+                    provider: Some(provider),
+                });
+            }
+            Opens::Run { argv } => argv,
+            Opens::Shell { command } => {
+                if command.trim().is_empty() {
+                    return Err("Type a command.".into());
+                }
+                let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    r#""$1" -ic "$2"; exec "$1" -i"#.into(),
+                    "mallee".into(),
+                    shell,
+                    command,
+                ]
+            }
+        };
+        Ok(Tab::Terminal {
+            tab: terminal::launch(&dir, &program)?.id,
+        })
+    }
+}
