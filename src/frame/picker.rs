@@ -35,7 +35,7 @@ impl App {
             index: 0,
             error: None,
         });
-        self.request_frame(Request::List(right, tx));
+        self.request_frame(Request::List(if right { OfferSide::Right } else { OfferSide::Left }, tx));
     }
 
     pub(super) fn poll_tabs(&mut self) {

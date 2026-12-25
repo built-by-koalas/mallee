@@ -1,6 +1,8 @@
 //! The opt-in terminal frame. Only focus, the sidebar cursor and hit targets live here.
 mod begin;
 mod picker;
+mod focus;
+use mallee::api::{actions::Focus, offers::PaneSide as OfferSide};
 use mallee::api::offers::{Offer, Opens};
 use crate::{App, Overlay, pages, view};
 use mallee::api::{
@@ -24,7 +26,7 @@ enum Request {
     Mode(String),
     Place(bool, u16, u16),
     Shell,
-    List(bool, mpsc::Sender<Result<Vec<Offer>, String>>),
+    List(OfferSide, mpsc::Sender<Result<Vec<Offer>, String>>),
     Launch(Opens),
     End(String, bool),
     Restart(String),
@@ -67,13 +69,11 @@ impl Worker {
             let mut local: Option<Panes> = None;
             let mut request = Request::Refresh;
             loop {
-                while let Request::List(to_right, tx) = request {
-                    use mallee::api::offers::PaneSide::{Left, Right};
+                while let Request::List(side, tx) = request {
                     let thread = local.as_ref().and_then(|p| match current(&p.left) {
                         Some(Tab::Thread(t)) => Some(t.clone()),
                         _ => None,
                     });
-                    let side = if to_right { Right } else { Left };
                     let _ = tx.send(backend.offers(&root, thread, side, String::new()));
                     request = match requests.recv_timeout(Duration::from_secs(2)) {
                         Ok(r) => r,
@@ -208,6 +208,10 @@ impl Worker {
 }
 #[derive(Clone)]
 enum Target {
+    Focus,
+    ChooseFocus(Focus),
+    File(usize),
+    Strip(bool),
     Search,
     Inbox,
     Koala,
@@ -227,6 +231,7 @@ enum Target {
 pub(super) struct Window {
     worker: Option<Worker>,
     data: Option<Snapshot>,
+    focus: focus::State,
     hidden: bool,
     opening: Option<String>,
     begun: Option<(String, mallee::api::ThreadKey)>,
@@ -352,6 +357,7 @@ impl App {
             let data = match reply {
                 Ok(d) => d,
                 Err(e) => {
+                    if self.frame.pending_shell { self.frame.focus.mode = None; }
                     self.frame.pending_shell = false;
                     self.frame.opening = None;
                     self.frame.pending_thread = None;
@@ -409,7 +415,7 @@ impl App {
             if changed && !tools_changed {
                 self.frame.zoom = false;
             }
-            if (tools_changed
+            if self.frame.focus.menu.is_none() && (tools_changed
                 || (self.frame.right
                     && self.tabs.typing.is_none()
                     && !self.frame.pending_shell
@@ -489,8 +495,13 @@ impl App {
             } else {
                 self.frame.other_page = None
             }
+            if self.frame.focus.code() && !self.frame.pending_shell
+                && (!data.panes.right_open || !matches!(current(&data.panes.right), Some(Tab::Terminal { .. }))) {
+                self.frame.focus.mode = None;
+            }
             self.frame.data = Some(data);
         }
+        self.poll_review();
         self.poll_tabs();
         self.begin_tick();
     }
@@ -570,7 +581,7 @@ impl App {
         false
     }
     fn frame_choose(&mut self, target: Target) {
-        if !matches!(target, Target::Pick(_)) {
+        if !matches!(target, Target::Pick(_) | Target::Focus) {
             self.frame.picker = None;
         }
         if let Target::Close(Tab::Terminal { tab }) = target {
@@ -584,6 +595,10 @@ impl App {
         self.frame.zoom = false;
         self.tabs.typing = None;
         match target {
+            Target::Focus => self.toggle_focus(),
+            Target::ChooseFocus(mode) => self.set_frame_focus(mode),
+            Target::File(i) => self.review_file(i),
+            Target::Strip(strip) => self.focus_strip(strip),
             Target::Model(id, i) => {
                 if let Some(d) = self.frame.drafts.get_mut(&id) {
                     d.pick(i)
@@ -598,6 +613,7 @@ impl App {
                 self.prefix = true;
             }
             Target::Back => {
+                self.frame.focus.mode = None;
                 self.frame.right = false;
                 self.frame.picker = None;
             }
@@ -694,7 +710,7 @@ impl App {
     }
     pub(super) fn frame_waiting(&self) -> bool {
         self.uses_frame()
-            && (self.frame.pending_shell
+            && (self.frame.focus.menu.is_some() || self.frame.pending_shell
                 || self.frame.pending_thread.is_some()
                 || self.frame.data.as_ref().is_some_and(|d| {
                     if self.frame.right {
@@ -742,6 +758,7 @@ impl App {
         if !self.uses_frame() || self.frame.data.is_none() {
             return false;
         }
+        if !self.prefix && !self.leader && self.focus_key(key) { return true; }
         if !self.prefix && !self.leader && self.frame.picker.is_some() && self.frame.cursor.is_none() {
             return self.picker_key(key);
         }
@@ -771,6 +788,10 @@ impl App {
                 }
             } else {
                 key.code
+            };
+            let code = match code {
+                Char(c @ ('J' | 'K')) if self.prefix && self.frame.focus.code() => Char(c.to_ascii_lowercase()),
+                code => code,
             };
             let name = mallee::keys::label((code, key.modifiers - KeyModifiers::SHIFT));
             let number = if self.prefix { name.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) } else { None };
@@ -891,7 +912,12 @@ impl App {
             return;
         }
         let side = if self.frame.right { &data.panes.right } else { &data.panes.left };
+        if self.frame.focus.mode.is_some() && !matches!(a.id.as_str(), "pane.focus" | "workspace.focus" | "pane.down" | "pane.up" | "workspace.mode") {
+            self.frame.focus.mode = None;
+        }
         match a.id.as_str() {
+            "pane.focus" | "workspace.focus" => self.toggle_focus(),
+            "pane.down" | "pane.up" if self.frame.focus.code() => self.focus_strip(a.id == "pane.down"),
             "pane.sidebar" | "workspace.sidebar" => {
                 self.frame_sidebar(self.frame.hidden);
                 self.frame.cursor = None;
@@ -1034,6 +1060,14 @@ impl App {
             || self.leader
         {
             return false;
+        }
+        if self.frame.focus.menu.is_some() {
+            if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                let hit = self.frame.targets.iter().find(|(r, _)| r.contains((event.column, event.row).into()));
+                if let Some((_, Target::ChooseFocus(mode))) = hit { self.set_frame_focus(*mode); }
+                else { self.toggle_focus(); }
+            }
+            return true;
         }
         if let Some((area, mouse)) = self.frame.input_area
             && self.tabs.typing.is_some()
@@ -1241,6 +1275,11 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
         line(f, at - 1, y + 1, w.saturating_sub(1), "━━━━━━━━━━━", view::home_key());
         return;
     }
+    let w = if !right && front && !window.zoom && w >= 32 {
+        line(f, x+w-6, y, 5, "Focus", view::HOME_META);
+        window.targets.push((Rect::new(x+w-6,y,5,1), Target::Focus));
+        w-7
+    } else { w };
     if let Some(p) = pane {
         let available = w.saturating_sub(if window.zoom { 16 } else { 8 });
         let span = (available / p.tabs.len().max(1) as u16).clamp(12, 38).min(available);
@@ -1447,7 +1486,8 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
         // The legacy strip's actions use its single active terminal, not this pane.
         app.hits.borrow_mut().truncate(start);
         let target = Tab::Terminal { tab: tab.clone() };
-        app.frame.targets.push((Rect::new(x, y + 2, w, h - 3), Target::Open(target.clone())));
+        let click = if app.frame.focus.code() { Target::Strip(false) } else { Target::Open(target.clone()) };
+        app.frame.targets.push((Rect::new(x, y + 2, w, h - 3), click));
         app.frame.targets.push((Rect::new(x + w - 1, y + 2, 1, 1), Target::Close(target)));
         if front && app.frame.right {
             app.frame.targets.push((Rect::new(x + w - 10, y + 2, 6, 1), Target::Back));
@@ -1460,6 +1500,7 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
             let code = if status == 0 { String::new() } else { format!(": {status}") };
             format!("{} ended{code}.  Enter Run again", t.title)
         } else {
+            if app.frame.focus.code() { return; }
             "⌃Q H to the agent  ⌃Q panes  every other key goes to the program".to_owned()
         };
         line(f, x + 1, y + h - 1, w - 2, &hint, view::HOME_META);
@@ -1494,6 +1535,10 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
     if w < 60 || h < 18 {
         return line(f, 0, 0, w, "Make the window at least 60 by 18.", view::HOME_META);
     }
+    app.frame.right_x = None;
+    app.frame.side_width = 0;
+    if app.frame.focus.menu.is_some() { return focus::menu(&mut app.frame, f); }
+    if app.frame.focus.mode.is_some() { return focus::draw(app, f); }
     let zoom = app.frame.zoom;
     let Some(data) = &app.frame.data else { return line(f, 2, 2, w - 4, "Opening…", view::HOME_META) };
     let panes = data.panes.clone();

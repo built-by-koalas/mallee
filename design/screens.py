@@ -881,6 +881,24 @@ def frame_terminal():
 
 
 @scene
+def frame_focus():
+    s = new_frame()
+    s.keys("C-q", "F")
+    s.wait("Only the conversation", secs=8)
+    s.shot("frame-focus")
+    s.keys("Down", "Enter")
+    s.wait("Everything", secs=8)
+    s.shot("frame-prompt")
+    s.keys("C-q", "F", "C-q", "F", "Up", "Enter")
+    s.wait("About src/search.js", secs=15)
+    s.shot("frame-review")
+    s.keys("C-q", "F", "C-q", "F", "Down", "Down", "Enter")
+    s.wait("Write to the agent", secs=8)
+    s.shot("frame-code")
+    return s
+
+
+@scene
 def frame_tools():
     s = new_frame()
     s.keys("C-z", "i")

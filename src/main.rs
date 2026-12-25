@@ -3733,6 +3733,16 @@ impl App {
         }
         let commented = if command { None } else { self.plan_commented(text) };
         let planned = if command || commented.is_some() { text.to_string() } else { self.session.planned(text.to_string()) };
+        let planned = if !command && commented.is_none() && let Some(place) = self.focus_about() {
+            match mallee::api::composer::pack(planned, Some(place), vec![]) {
+                Ok(message) => message,
+                Err(error) => {
+                    if self.outgoing.is_some() { self.return_draft(); } else { self.input.set(text.to_string()); }
+                    self.session.note = error;
+                    return;
+                }
+            }
+        } else { planned };
         let text = planned.as_str();
         // a handoff's agent waves once it runs
         self.wave_next |= self.session.hand_next.is_some();

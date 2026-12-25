@@ -148,6 +148,18 @@ struct Context {
     comments: Vec<Comment>,
 }
 
+/// The same context suffix for the embedded composer and remote clients.
+pub fn pack(mut text: String, about: Option<About>, comments: Vec<Comment>) -> Result<String> {
+    if about.is_some() || !comments.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n")
+        }
+        text.push_str(CONTEXT);
+        text.push_str(&serde_json::to_string(&Context { about, comments }).map_err(super::err)?);
+    }
+    Ok(text)
+}
+
 pub(super) fn unpack(text: &str) -> (&str, Option<About>, Vec<Comment>) {
     let (words, last) = text.rsplit_once("\n\n").unwrap_or(("", text));
     if let Some(ctx) = last
@@ -184,20 +196,7 @@ impl Say {
         {
             return Err("The agent changed. Nothing was sent.".into());
         }
-        let mut text = self.text;
-        if self.about.is_some() || !self.comments.is_empty() {
-            if !text.is_empty() {
-                text.push_str("\n\n")
-            }
-            text.push_str(CONTEXT);
-            text.push_str(
-                &serde_json::to_string(&Context {
-                    about: self.about,
-                    comments: self.comments,
-                })
-                .map_err(super::err)?,
-            );
-        }
+        let text = pack(self.text, self.about, self.comments)?;
         let mut params = json!({"thread":format!("{}:{}",self.thread.agent,self.thread.id),"text":text,"files":self.pictures,
             "target":self.target,"from":self.from,"with":self.model,"steer":self.how==How::Steer,
             "never_asks":self.never_asks,"ends_programs":self.ends_programs,"goes_on":self.goes_on,"again":self.again,
