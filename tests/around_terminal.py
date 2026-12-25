@@ -90,6 +90,28 @@ def tasks(s):
     print("Tasks",ui.COLS)
 
 
+def usage(s):
+    if "--agent" in sys.argv:
+        s.keys("C-p")
+        s.keys("u")
+    else:
+        s.keys("C-z","%")
+    s.wait("Used here",secs=10)
+    s.wait("Not asked yet",secs=8)
+    s.shot("usage")
+    report=ui.run_api(op="usage",days=1,by=["agent"])
+    for _ in report["askable"]:
+        s.keys("Down",pause=.1)
+    for name in ("Project","Model","Day","Thread","Agent"):
+        s.keys("Right")
+        s.wait("‹ "+name+" ›",secs=9)
+    s.keys("Down","Right")
+    s.wait("7 days",secs=9)
+    s.keys("Enter")
+    s.wait("30 days",secs=9)
+    print("Usage",ui.COLS)
+
+
 def play():
     ui.COLS=int(sys.argv[2])
     ui.ROWS=50 if ui.COLS==200 else 30
@@ -99,6 +121,8 @@ def play():
     try:
         if "--project" in sys.argv:
             return project(s)
+        if "--usage" in sys.argv:
+            return usage(s)
         if "--tasks" in sys.argv:
             return tasks(s)
         if "--game" in sys.argv:

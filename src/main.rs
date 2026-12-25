@@ -6836,6 +6836,10 @@ impl App {
             (Overlay::Palette, KeyCode::Char('k')) if key.modifiers.contains(KeyModifiers::CONTROL) => self.close_filter(),
             (Overlay::Ribbon, KeyCode::Char('p' | 'k')) if key.modifiers.contains(KeyModifiers::CONTROL) => self.close_filter(),
             (Overlay::Palette | Overlay::Ribbon, k @ (KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End)) if !self.input.text.is_empty() => self.input.field_key(k),
+            (Overlay::Ribbon, KeyCode::Char('u')) if self.layout.new_layout && self.input.text.is_empty() && key.modifiers.is_empty() => {
+                self.close_filter();
+                self.show_usage();
+            }
             (Overlay::Palette | Overlay::Ribbon, k @ (KeyCode::Backspace | KeyCode::Delete | KeyCode::Char(_))) => {
                 match k {
                     KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => self.input.clear(),

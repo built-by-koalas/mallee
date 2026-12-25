@@ -3,6 +3,7 @@ mod begin;
 mod around;
 mod program;
 mod tasks;
+mod usage;
 mod picker;
 mod focus;
 mod decision;
@@ -308,6 +309,7 @@ pub(super) struct Window {
     around: around::Local,
     program: program::Local,
     tasks: tasks::Local,
+    usage: usage::Local,
     worker: Option<Worker>,
     data: Option<Snapshot>,
     focus: focus::State,
@@ -355,7 +357,7 @@ fn page_kind(t: &Tab) -> Option<pages::Kind> {
         Tab::Page { page } => match page {
             Page::Machines => K::Machines,
 
-            Page::Usage => K::Usage,
+
             _ => return None,
         },
         _ => return None,
@@ -391,6 +393,8 @@ fn label(tab: &Tab, rows: &[Row]) -> String {
         Tab::Step { step, .. } => step.clone(),
         Tab::Setup { app } => app.clone(),
         Tab::Run { run } => format!("▦ {run}"),
+        Tab::Page { page: Page::Tasks } => "○ Tasks".into(),
+        Tab::Page { page: Page::Usage } => "▤ Usage".into(),
         Tab::Page { page: Page::Inbox } => "⌸ Inbox".into(),
         Tab::Page { page: Page::Apps } => "▦ Apps".into(),
         Tab::Page { page: Page::App(id) } => format!("▦ {id}"),
@@ -587,6 +591,7 @@ impl App {
 
         }
         if self.frame.around.expired(){self.session.dirty=true;}
+        self.usage_tick();
         self.task_tick();
         self.program_tick();
         self.builder_tick();
@@ -907,7 +912,7 @@ impl App {
                 self.frame.right=true;
                 return true;
             }
-            if self.tasks_key(key) || self.inbox_key(key) || self.builder_key(key) || self.run_key(key) || self.decision_key(key) || self.frame_doc_key(key) || self.changes_key(key) { return true; }
+            if self.usage_key(key) || self.tasks_key(key) || self.inbox_key(key) || self.builder_key(key) || self.run_key(key) || self.decision_key(key) || self.frame_doc_key(key) || self.changes_key(key) { return true; }
         }
         if !self.prefix && !self.leader && self.focus_key(key) { return true; }
         if !self.prefix && !self.leader && self.frame.picker.is_some() && self.frame.cursor.is_none() {
@@ -1696,6 +1701,7 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
     if matches!(tab, Some(Tab::Page { page: Page::Changes })) {
         return changes::draw(app, f, area, front);
     }
+    if matches!(tab, Some(Tab::Page { page: Page::Usage })) {return usage::draw(app,f,area,front)}
     if matches!(tab, Some(Tab::Page { page: Page::Tasks })) {return tasks::draw(app,f,area,front)}
     if matches!(tab, Some(Tab::Page { page: Page::Inbox })) {return around::inbox(app,f,area,front)}
     if matches!(tab, Some(Tab::Page { page: Page::Jobs })) {
