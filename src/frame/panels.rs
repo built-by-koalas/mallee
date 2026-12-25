@@ -30,6 +30,7 @@ pub(super) struct Panel {
     area: Rect,
     hits: Vec<(u16, usize)>,
     tabs: Vec<Rect>,
+    buttons: Vec<(Rect, KeyCode)>,
 }
 
 impl Panel {
@@ -333,8 +334,11 @@ impl App {
             MouseEventKind::ScrollUp => KeyCode::Up,
             MouseEventKind::ScrollDown => KeyCode::Down,
             MouseEventKind::Down(MouseButton::Left) => {
-                if !p.area.contains((event.column, event.row).into()) {
+                let point = (event.column, event.row).into();
+                if !p.area.contains(point) {
                     KeyCode::Esc
+                } else if let Some((_, code)) = p.buttons.iter().find(|(rect, _)| rect.contains(point)) {
+                    *code
                 } else if let Some(i) = p
                     .tabs
                     .iter()
@@ -378,6 +382,7 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
         return;
     }
     let Some(p) = &mut window.panel else { return };
+    p.buttons.clear();
     let area = f.area();
     let w = 76.min(area.width.saturating_sub(2));
     let h = area
@@ -390,6 +395,7 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
     let x = (area.width - w) / 2;
     let y = (area.height - h) / 2;
     p.area = Rect::new(x, y, w, h);
+    p.buttons.push((Rect::new(x + w - 6, y, 5, 1), KeyCode::Esc));
     f.render_widget(Clear, p.area);
     f.render_widget(
         Block::bordered()
@@ -536,6 +542,18 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
         "↑↓ choose  Enter open  Esc close"
     };
     let reason = p.results.get(p.index).and_then(|r| r.blocked.as_deref());
+    if reason.is_none() {
+        let mut at = x + 2;
+        for label in hint.split("  ") {
+            let width = Line::from(label).width() as u16;
+            if at + width > x + w - 2 { break; }
+            if label.starts_with("Esc ") || label.starts_with("Enter ") {
+                let key = if label.starts_with("Esc ") { KeyCode::Esc } else { KeyCode::Enter };
+                p.buttons.push((Rect::new(at, bottom + 1, width, 1), key));
+            }
+            at += width + 2;
+        }
+    }
     line(
         f,
         x + 2,

@@ -310,7 +310,10 @@ esac
         assert enabled()==before
         s.shot("save-failed")
         backup.rmdir()
-        s.keys("Enter")
+        if "--mouse" in sys.argv:
+            click("Try again")
+        else:
+            s.keys("Enter")
         s.wait("‹ off ›" if before=="true" else "‹ on ›",gone="Couldn't save:",secs=5)
         assert enabled()!=before
         s.shot("notices")
@@ -318,9 +321,14 @@ esac
         s.wait("‹ on ›" if before=="true" else "‹ off ›",secs=1)
         s.keys("C-u")
         s.wait("Sidebar side",secs=5)
-        s.keys("Escape","C-k","lit:Machines")
+        if "--mouse" in sys.argv:
+            click("Esc close")
+            s.wait("Keep this draft",gone="Sidebar side",secs=4)
+        else:
+            s.keys("Escape")
+        s.keys("C-k","lit:Machines")
         s.wait("Page",secs=6)
-        click("Page")
+        click("Enter open" if "--mouse" in sys.argv else "Page")
         s.wait("This Mac",secs=6)
         s.keys("Enter")
         s.wait("Add a project",secs=5)
