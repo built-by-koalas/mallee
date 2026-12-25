@@ -20,67 +20,7 @@ use crate::grid::{MARGIN, RULE};
 use mallee::filetree::{self, Entry};
 pub use mallee_review::{File, Row, folds, pairs};
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Finding {
-    pub id: String,
-    pub file: String,
-    pub line: u64,
-    /// open, addressed, resolved or wontfix: how it stands, its line there or not
-    pub state: String,
-    /// its line has changed since, and reads so no more: what it was
-    pub outdated: Option<String>,
-    pub kind: String,
-    pub first: String,
-    /// who said it first
-    pub by: String,
-    /// what was said after it: (who, words)
-    pub replies: Vec<(String, String)>,
-    /// the lines it suggests in place of its own
-    pub suggest: String,
-    pub severity: String,
-    /// who it is for, as the review keeps it ("" everyone, "me", an agent): what a new one is filed with
-    pub for_who: String,
-    /// on GitHub too (the review keeps where): posted, or pulled from it
-    pub remote: bool,
-    /// who it is from and for as you say it, and where it sits for you: the review's sender, to and tray
-    pub sender: String,
-    pub to: String,
-    pub tray: String,
-    /// a claimed fix whose diff the review kept
-    pub has_evidence: bool,
-}
-
-impl From<&mallee_review::Thread> for Finding {
-    fn from(t: &mallee_review::Thread) -> Finding {
-        Finding {
-            id: t.id.clone(),
-            file: t.file.clone(),
-            line: t.line,
-            state: t.standing.clone(),
-            outdated: (t.state == "detached").then(|| t.anchor_text.clone()),
-            kind: t.kind.clone(),
-            first: t.first.clone(),
-            by: t.posts.first().map(|p| p.author.clone()).unwrap_or_default(),
-            replies: t.posts.iter().skip(1).map(|p| (p.author.clone(), p.body.clone())).collect(),
-            suggest: t.suggest.clone(),
-            severity: t.severity.clone(),
-            for_who: t.for_.clone(),
-            remote: t.on_github(),
-            sender: t.sender.clone(),
-            to: t.to.clone(),
-            tray: t.tray.clone(),
-            has_evidence: t.has_evidence,
-        }
-    }
-}
-
-impl Finding {
-    /// Its tray's place in the issues panel: waiting for you, going out, just you, done.
-    pub fn tray_at(&self) -> usize {
-        ["for_you", "going_out", "just_you", "done"].iter().position(|t| *t == self.tray).unwrap_or(if self.state == "open" { 1 } else { 3 })
-    }
-}
-
+pub use mallee::api::review::Finding;
 
 /// What a line of the diff side is: a row of the file, or a finding under one.
 #[derive(Clone, Debug, PartialEq)]
