@@ -22,19 +22,25 @@ impl Drop for Host {
 }
 impl Host {
     fn new(flag: &str) -> Self {
+        Self::start(flag, false)
+    }
+    fn start(flag: &str, live: bool) -> Self {
         let dir = tempfile::Builder::new()
             .prefix("ms-")
             .tempdir_in("/tmp")
             .unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mallee"))
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mallee"));
+        if !live {
+            cmd.env("HOME", &root)
+                .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
+                .env("CODEX_HOME", root.join(".codex"));
+        }
+        let mut child = cmd
             .args(["api", flag])
             .current_dir(&root)
-            .env("HOME", &root)
             .env("XDG_CONFIG_HOME", &root)
             .env("XDG_DATA_HOME", &root)
-            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
-            .env("CODEX_HOME", root.join(".codex"))
             .env("TMUX_TMPDIR", &root)
             .env("MALLEE_MUX_TMUX_SOCKET", root.join("mux"))
             .env_remove("TMUX")
@@ -223,4 +229,101 @@ fn authenticated_clients_replay_and_recover() {
         update = c.next()["params"].clone();
     }
     panic!("missing change");
+}
+
+#[test]
+#[ignore = "runs two paid provider turns with the signed-in Claude and Codex CLIs"]
+fn live_gatherly_reconnect() {
+    let h = Host::start("--ws", true);
+    let info = h.next();
+    let mut driver = Peer::open(&info);
+    let toml = include_str!("../examples/apps/gatherly/mallee.toml")
+        .replace("\"claude\"]", "\"claude\", \"codex\"]")
+        .replace(
+            "owner = \"Editor\", action = \"claude\"",
+            "owner = \"Editor\", action = \"codex\"",
+        );
+    assert!(toml.contains("action = \"codex\""));
+    driver.call(
+        "call",
+        json!({"op":"edit","revision":0,"edit":{"op":"save","source":toml}}),
+    );
+    driver.call(
+        "call",
+        json!({"op":"edit","revision":1,"edit":{"op":"install"}}),
+    );
+    let act = |action: Value| json!({"op":"act","app":"gatherly","action":action});
+    driver.call("call",act(json!({"op":"create","id":"books","title":"Book Exchange","fields":{"facts":"Saturday at the library. Bring a book.","audience":"Neighbours"}})));
+    let stamp = driver.call(
+        "call",
+        json!({"op":"preview","app":"gatherly","record":"books","factory":"announce"}),
+    );
+    let mut a = Peer::open(&info);
+    let mut b = Peer::open(&info);
+    let first = a.sub("workflows", Value::Null);
+    assert_eq!(first, b.sub("workflows", Value::Null));
+    for client in [&a, &b] {
+        client
+            .0
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(325)))
+            .unwrap();
+    }
+    driver.call("call",act(json!({"op":"start","id":"books","factory":"announce","request":"one","stamp":stamp["stamp"]})));
+    let mut position = first["position"].clone();
+    let mut frames = [0, 0];
+    let mut reconnected = false;
+    loop {
+        let update = a.next()["params"].clone();
+        assert_eq!(update["reset"], false);
+        let app = &update["updates"][0]["data"][0];
+        let job = &app["state"]["records"][0]["runs"][0];
+        let run = &job["run"];
+        let step = run["at"].as_str().unwrap_or("");
+        let preview = app["streams"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !preview.is_empty() && matches!(step, "draft" | "edit") {
+            frames[usize::from(step == "edit")] += 1;
+            if !reconnected {
+                drop(b);
+                b = Peer::open(&info);
+                b.0.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(325)))
+                    .unwrap();
+                assert_eq!(b.sub("workflows", position), update);
+                reconnected = true;
+            } else {
+                assert_eq!(b.next()["params"], update)
+            }
+        } else {
+            assert_eq!(b.next()["params"], update)
+        }
+        position = update["position"].clone();
+        eprintln!(
+            "step {step}, preview {} bytes, state {}",
+            preview.len(),
+            run["state"]
+        );
+        assert_eq!(
+            run["state"]["kind"] != "stopped",
+            true,
+            "{:?}",
+            job["events"]
+        );
+        if !run["ask"].is_null() {
+            assert_eq!(step, "approve", "{:?}", job["events"]);
+            assert!(reconnected && frames.iter().all(|n| *n > 0), "{frames:?}");
+            assert!(job["artifacts"].to_string().contains("Book Exchange"));
+            let mut notices = Peer::open(&info);
+            let n = notices.sub("notifications", Value::Null);
+            assert_eq!(n["updates"][0]["data"][0]["key"], run["ask"]["key"]);
+            eprintln!("matching preview frames {frames:?}, decision confirmed");
+            break;
+        }
+    }
 }
