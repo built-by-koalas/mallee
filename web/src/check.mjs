@@ -212,7 +212,22 @@ if (process.env.FRAME_URL) {
         await ask.waitFor();
         const enabled=()=>call({op:"settings",words:"Notices"}).pages[0].rows.find(r=>r.id==="notices.asks").value;
         const before=enabled();
+        let full=true;
+        await p.route("**/api/do",async route=>{
+          const request=route.request().postDataJSON();
+          if(full&&request.method==="set"&&request.params.id==="notices.asks"){
+            full=false;
+            return route.fulfill({json:{error:"No space left on device",kind:"full",undo:"Nothing was lost so far."}});
+          }
+          return route.continue();
+        });
         await filter.press("ArrowRight");
+        await settings.getByText(/The disk is full. Nothing was lost so far./).waitFor();
+        await shot("full");
+        assert.equal(enabled(),before);
+        assert.equal(await filter.inputValue(),"Notices");
+        await settings.getByRole("button",{name:"Try again"}).click();
+        await settings.getByRole("alert").waitFor({state:"hidden"});
         await p.waitForFunction(value=>document.querySelector('[aria-label="Questions"][role=switch]')?.getAttribute("aria-checked")===value,before==="true"?"false":"true");
         assert.notEqual(enabled(),before);
         await shot("notices");
