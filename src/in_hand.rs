@@ -269,7 +269,7 @@ fn back_from_a_sub_that_ended_is_the_main_agent() {
             tmux(&["kill-pane", "-t", &subs[1]]);
             let epoch = app.session.target().epoch;
             for what in heard.split_whitespace() {
-                crate::plan_comments::hear(&mut app, &tx, if what == "ended" { Msg::Ended(epoch, String::new()) } else { Msg::Tabs(vec![], vec![]) });
+                crate::plan_comments::hear(&mut app, &tx, if what == "ended" { Msg::Ended(epoch, String::new(), None) } else { Msg::Tabs(vec![], vec![]) });
             }
             app.step_tab(-1);
             let back = app.session.pane();

@@ -883,9 +883,16 @@ pub fn capture(pane: &str) -> String {
 /// What an ended terminal's program said last, "" for nothing. tmux writes under it that the pane is dead, and moves the screen up
 /// a row for that: the only line of a program that ended at once stands above what is shown.
 pub(crate) fn last_said(pane: &str) -> String {
-    if wired::is(pane) { return wired::screen(pane).lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string(); }
-    let said = if under() == Mux::Tmux { tmux::run(&["capture-pane", "-p", "-J", "-S", "-1", "-t", pane]).unwrap_or_default() } else { capture(pane) };
-    said.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("").to_string()
+    last_line(&final_screen(pane)).to_owned()
+}
+
+pub(crate) fn final_screen(pane: &str) -> String {
+    if wired::is(pane) { return wired::screen(pane); }
+    if under() == Mux::Tmux { tmux::run(&["capture-pane", "-p", "-J", "-S", "-1", "-t", pane]).unwrap_or_default() } else { capture(pane) }
+}
+
+pub(crate) fn last_line(screen: &str) -> &str {
+    screen.lines().rev().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("Pane is dead")).unwrap_or("")
 }
 
 /// Whether a key of mallee's may go to this agent: none into agy's menu at its limit, where Enter buys.

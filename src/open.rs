@@ -95,6 +95,10 @@ impl Opened {
         }
         state["cwd"] = json!(tilde(folder));
         if self.t.head.gone { state["folder_gone"] = json!(true); }
+        if s.new_layout_web && self.elsewhere().is_none() && let Some((last, screen)) = s.ended_early() {
+            state["ended"] = json!(last);
+            state["final_screen"] = json!(screen);
+        }
         state["helpers"] = json!(self.helpers);
         let modes = self.modes(s);
         if !modes.is_empty() {
@@ -1439,6 +1443,31 @@ mod tests {
     }
 
     #[test]
+    fn exit_snapshot_is_local_to_the_active_turn_and_new_web_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        for (busy, stopped, enabled) in [(true,false,true),(false,false,true),(true,true,true),(true,false,false)] {
+            let (mut home, mut s) = (Home::new("/project".into()), session());
+            (home.watched, home.read, home.reads) = (true, true, 1);
+            home.threads = vec![at_rest("a", dir.path())];
+            ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
+            s.new_layout_web = enabled;
+            s.target.lock().unwrap().pane = "%999999".into();
+            s.busy = busy;
+            s.stopped = stopped.then(Instant::now);
+            let screen = "working\nconnection closed\nPane is dead";
+            s.take(Msg::Ended(s.target().epoch, "connection closed".into(), Some(screen.into())));
+            let state = crate::serve::state(&s);
+            assert_eq!(state["interrupted"], true);
+            if busy && !stopped && enabled {
+                assert_eq!(state["ended"], "connection closed");
+                assert_eq!(state["final_screen"], screen);
+            } else {
+                assert!(state.get("ended").is_none() && state.get("final_screen").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn an_open_threads_state_says_that_its_agent_failed_as_it_stops_working() {
         let dir = tempfile::tempdir().unwrap();
         let (mut home, mut s) = (Home::new("/project".into()), session());
@@ -1511,7 +1540,7 @@ mod tests {
         let error = |home: &mut Home, s: &mut Session| ask(home, s, 3, "say", says.clone())[0]["error"].clone();
         assert_eq!(error(&mut home, &mut s), crate::switching::GOING);
         let epoch = s.target().epoch;
-        s.take(Msg::Ended(epoch, String::new()));
+        s.take(Msg::Ended(epoch, String::new(), None));
         assert_eq!(error(&mut home, &mut s), "There is no thread to resume.");
         // Stop on either of them, and on no third
         s.cut = Some(("s1".into(), [side("%1", 7), side("%2", 8)]));
