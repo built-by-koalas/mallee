@@ -149,6 +149,42 @@ def play():
             screen.keys("Escape")
             subprocess.run(play,env=env,timeout=90,check=True)
             assert elapsed<100,elapsed
+        elif env["BUILD_MODE"]=="all-settings":
+            screen.keys("C-z",",")
+            screen.wait("Sidebar side",secs=8)
+            rows=[r for page in ui.run_api(op="settings")["pages"] for r in page["rows"] if r["id"]!="new-layout"]
+            (root/"rows.json").write_text(json.dumps(rows))
+            with subprocess.Popen(play,env=env) as browser:
+                try:
+                    for i,r in enumerate(rows):
+                        key=r["id"]
+                        choices=dict(r["choices"])
+                        pos=list(choices).index(r["value"])
+                        old,new=choices[r["value"]],list(choices.values())[(pos+1)%len(choices)]
+                        ui.tmux("send-keys","-t",screen.name,"-l",r["name"] if key=="width" else key)
+                        def seen(value):
+                            return any(r["name"] in line and f"‹ {value} ›" in line for line in screen.text().splitlines())
+                        deadline=time.monotonic()+5
+                        while not seen(old):
+                            assert time.monotonic()<deadline,(key,screen.text())
+                            time.sleep(.02)
+                        (root/f"ready-{i}").touch()
+                        deadline=time.monotonic()+(25 if i==0 else 6)
+                        while not seen(new):
+                            assert browser.poll() is None and time.monotonic()<deadline,(key,screen.text())
+                            time.sleep(.01)
+                        elapsed=time.time_ns()//1_000_000-int((root/f"browser-{i}").read_text())
+                        print(key,"Chrome to terminal",elapsed,flush=True)
+                        assert elapsed<1000,(key,elapsed)
+                        (root/f"terminal-{i}").write_text(str(time.time_ns()//1_000_000))
+                        # Clear the search in the same input burst as the write.
+                        ui.tmux("send-keys","-t",screen.name,"Left","C-u")
+                        while not (root/f"done-{i}").exists():
+                            assert browser.poll() is None and time.monotonic()<deadline,key
+                            time.sleep(.02)
+                    assert browser.wait(timeout=10)==0
+                finally:
+                    if browser.poll() is None: browser.terminate()
         elif env["BUILD_MODE"]=="paired-settings":
             screen.keys("C-z",",")
             screen.wait("Sidebar side",secs=8)
