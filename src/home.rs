@@ -162,6 +162,7 @@ pub enum Reach { Ok, Connecting, Offline, Old }
 pub struct Link {
     pub name: String,
     pub state: Reach,
+    pub(crate) offline_since: Option<i64>,
     pub said: String,
     /// what it calls itself, in its own rows
     pub(crate) calls: String,
@@ -175,7 +176,7 @@ pub struct Link {
 
 impl Link {
     pub(crate) fn new(name: String) -> Self {
-        Self { name, state: Reach::Connecting, said: String::new(), calls: String::new(), rows: vec![], more: 0, send: None, places: None }
+        Self { name, state: Reach::Connecting, offline_since: None, said: String::new(), calls: String::new(), rows: vec![], more: 0, send: None, places: None }
     }
 
     /// Its thread ids are its own: here they say whose they are.
@@ -265,9 +266,15 @@ impl Home {
                 match word {
                     Word::Up(send, calls) => {
                         (link.state, link.send, link.calls) = (Reach::Ok, Some(send), calls);
+                        link.offline_since = None;
                         link.said.clear();
                     }
                     Word::Down(state, said) => {
+                        if state == Reach::Offline {
+                            link.offline_since.get_or_insert_with(session::now);
+                        } else {
+                            link.offline_since = None;
+                        }
                         (link.state, link.said, link.send) = (state, said, None);
                         if state == Reach::Old { (link.rows, link.more) = (vec![], 0); }
                     }
@@ -848,6 +855,11 @@ mod tests {
         let away = home.changed().unwrap();
         assert_eq!((away["threads"].as_array().unwrap().len(), away["machines"][1]["state"].as_str(), away["machines"][1]["said"].as_str()), (3, Some("offline"), Some("box: no route")));
         assert!(home.mark_read("@box/claude:c1").unwrap().is_err());
+        let since = home.links[0].offline_since.unwrap();
+        home.hear(News::There("box".into(), Word::Down(Reach::Offline, "retry".into())));
+        assert_eq!(home.links[0].offline_since, Some(since));
+        home.hear(News::There("box".into(), Word::Up(channel().0, "fedora".into())));
+        assert_eq!(home.links[0].offline_since, None);
     }
 
     #[test]
