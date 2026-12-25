@@ -380,8 +380,10 @@ if (process.env.FRAME_URL) {
         const before=enabled();
         let full=true,breakPane=false;
         const pending=Promise.withResolvers();
+        const reading=Promise.withResolvers();
         await p.route("**/api/do",async route=>{
           const request=route.request().postDataJSON();
+          if(request.method==="checkout_diff")await reading.promise;
           if(breakPane&&request.method==="places"){
             breakPane=false;
             await pending.promise;
@@ -431,6 +433,16 @@ if (process.env.FRAME_URL) {
         unlinkSync(board);
         await sheet.getByRole("button",{name:"Try again"}).click();
         await sheet.getByText("No tasks yet").waitFor();
+        await p.keyboard.press("Control+k");
+        await field.fill("Changes");
+        await search.getByRole("button",{name:/Changes.*Page/}).first().click();
+        const opening=p.getByText("Reading the changes…",{exact:true});
+        try{
+          await p.locator("aside").waitFor();
+          await opening.waitFor();
+          await shot("reading-changes");
+        }finally{reading.resolve()}
+        await opening.waitFor({state:"hidden"});
         await p.keyboard.press("Control+k");
         await field.fill("Machines");
         breakPane=true;

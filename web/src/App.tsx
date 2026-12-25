@@ -1,3 +1,4 @@
+import { Opening } from "./ui/Pane.tsx";
 import {Machines} from "./ui/Machines.tsx";
 import type { VNode } from "preact";
 import { Added } from "./Added.tsx";
@@ -271,7 +272,7 @@ function SecondConversation({parent,thread,now,source}:{source:ThreadKey;parent:
     return ()=>{desk.flush();controller.abort()};
   },[parent,thread]);
   if(error)return <p role="alert">{error}</p>;
-  if(!view?.world.open)return <p role="status">Opening conversation…</p>;
+  if(!view?.world.open)return <Opening key={thread} text="Opening the thread…"/>;
   return <Page {...view} source={source} now={now} thread={thread}/>;
 }
 

@@ -1,3 +1,4 @@
+import { Opening } from "../ui/Pane.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Logo, Icon } from "../Marks.tsx";
@@ -321,7 +322,7 @@ export function Diff({ask,checkout,thread,up,run,multiple,mark,to,edit,files,cou
     {run?.ask&&(answer?<FocusQuestion question={run.ask} ask={ask} up={up} project={run.project}/>:
       <button class="diff-question" onClick={()=>show(true)}>◆ Keep this change?<span>Answer</span></button>)}
     {(error||waiting.error)&&<p role="alert">{error||waiting.error} <button onClick={()=>{fail("");again(n=>n+1)}}>Retry</button></p>}
-    {!data&&!error&&<p role="status">{up?"Reading changes…":"Offline"}</p>}
+    {!data&&!error&&(up?<Opening text="Reading the changes…"/>:<p role="status">Offline</p>)}
     {data&&!data.git?<div class="diff-empty"><strong>Changes need git</strong><p>Without it, Mallee can’t tell what was there before.</p><button onClick={files}>Open Files</button></div>:
       data&&!data.files.length&&<div class="diff-empty"><strong>No changes yet</strong><p>Files show up here once an agent edits them.</p></div>}
     {content}

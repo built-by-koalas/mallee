@@ -1,3 +1,4 @@
+import { Opening } from "../ui/Pane.tsx";
 import { createContext } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { Link } from "../link.ts";
@@ -40,7 +41,7 @@ function Index({page,place}:{page:"docs"|"notes"|"designs";place:Place}){
     return ()=>{done=true;clearTimeout(timer)};
   },[checkout,thread?.agent,thread?.id,page,ask]);
   return <div class="docs-index">
-    {error?<p role="alert">{error}</p>:!items?<p>Opening documents…</p>:!items.length?
+    {error?<p role="alert">{error}</p>:!items?<Opening text="Opening documents…"/>:!items.length?
       <div class="docs-empty"><strong>No notes or designs yet</strong><p>Ask an agent to write or draw one.</p></div>:
       [true,false].map(here=>{
         const list=items.filter(i=>i.here===here);
