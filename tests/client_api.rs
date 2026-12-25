@@ -641,3 +641,40 @@ fn every_web_method_decodes_as_a_desk_request() {
     }
     assert_eq!(count, 58);
 }
+
+#[test]
+fn all_driver_providers_get_a_named_standalone_tab() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::Builder::new()
+        .prefix("ma-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut c = Client::new(&root);
+    for &provider in mallee::agents::AGENTS {
+        let script = root.join(provider);
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"$0 $* $OPENCODE_CONFIG_CONTENT\"\nexec /bin/sleep 15\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tab = c.call(json!({"op":"agent","provider":provider,"model":"test-model"}));
+        let mut screen = String::new();
+        for _ in 0..40 {
+            screen = c.term(json!({"op":"screen","tab":tab["id"]})).to_string();
+            if screen.contains("test-model") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        c.term(json!({"op":"terminate","tab":tab["id"]}));
+        assert_eq!(tab["provider"], provider);
+        assert!(screen.contains("test-model"), "{provider}: {screen}");
+    }
+    assert!(
+        c.request(json!({"op":"agent","provider":"unlisted"}))
+            .get("error")
+            .is_some()
+    );
+}

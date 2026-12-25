@@ -551,19 +551,19 @@ impl Backend {
                 model,
                 resume,
             } => {
-                if !matches!(provider.as_str(), "claude" | "codex" | "pi") {
+                if !crate::agents::AGENTS.contains(&provider.as_str()) {
                     return Err("Unsupported standalone provider".into());
                 }
                 let mut argv = if let Some(id) = resume {
                     let cwd = self.root.to_str().ok_or("Invalid directory")?;
-                    let c = readers::list_all(&[cwd.into()])
+                    let c = readers::list(&provider, &[cwd.into()])
                         .into_iter()
                         .find(|c| c.agent == provider && c.id == id && c.cwd == cwd)
                         .ok_or("Unknown local conversation")?;
                     crate::mux::can_resume(&c, &crate::mux::panes(cwd))?;
                     readers::resume(&c)
                 } else {
-                    vec![provider]
+                    vec![provider.clone()]
                 };
                 if let Some(model) = model {
                     if model.is_empty()
@@ -573,9 +573,17 @@ impl Backend {
                     {
                         return Err("Invalid model".into());
                     }
-                    argv.extend(["--model".to_owned(), model]);
+                    crate::models::allow_with(&crate::models::load()?, &provider, &model)?;
+                    if provider == "opencode" {
+                        argv = crate::agents::opencode_as(argv, &model, "");
+                    } else {
+                        argv.extend(["--model".to_owned(), model]);
+                    }
                 }
-                Reply::Terminal(terminal::launch(&self.root, &argv)?)
+                if provider == "opencode" {
+                    crate::agents::opencode_ask_allowed(&self.root, &[])?;
+                }
+                Reply::Terminal(terminal::launch_as(&self.root, &argv, Some(&provider))?)
             }
             Command::Terminal { action } => match action {
                 Terminal::Screen { tab } => Reply::Screen(terminal::screen(&self.root, &tab)?),
