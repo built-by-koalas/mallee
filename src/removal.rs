@@ -193,6 +193,11 @@ pub fn remove(root: &str, target: &str, stamp: Option<&str>, ignored: bool) -> R
         return Err(format!("{} stays: {}. Review mallee worktree preview first, then use --confirm <stamp> --include-ignored", p.name, p.ignored_note()));
     }
     let repo = mallee_branches::Repo::open(Path::new(root))?;
+    let file = crate::api::panes::file(&p.path);
+    let _turn = if file.exists() || crate::api::side::enabled() { Some(crate::files::turn(&file)?) } else { None };
     let record = repo.remove(&p.path, false)?;
+    if let Err(e) = std::fs::remove_file(&file) && e.kind() != std::io::ErrorKind::NotFound {
+        return Err(format!("Removed the worktree but could not forget its tabs: {e}"));
+    }
     if p.branch.is_some() { Ok(format!("removed {}; its branch stays", record.name)) } else { Ok(format!("removed {} (detached)", record.name)) }
 }

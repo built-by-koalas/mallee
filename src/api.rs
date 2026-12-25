@@ -12,6 +12,7 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 pub mod documents;
+pub mod panes;
 pub mod review;
 pub mod rpc;
 pub mod side;
@@ -24,6 +25,8 @@ pub const VERSION: u32 = 1;
 const MAX: u64 = 28 * 1024 * 1024;
 const METHODS: &[&str] = &[
     "hello",
+    "panes",
+    "save_panes",
     "side",
     "side_set",
     "desk",
@@ -58,6 +61,14 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Panes {
+        checkout: String,
+    },
+    SavePanes {
+        checkout: String,
+        expect: u64,
+        panes: panes::Panes,
+    },
     Hello,
     Side {
         group: Option<side::Group>,
@@ -301,6 +312,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Panes { panes: panes::Panes, stale: bool },
     Side(Vec<side::Row>),
     Hello { methods: Vec<String>, version: u32 },
     Desk(serde_json::Value),
@@ -476,6 +488,18 @@ impl Backend {
     }
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Panes { checkout } => {
+                let (panes, stale) = self.panes(&checkout, None)?;
+                Reply::Panes { panes, stale }
+            }
+            Command::SavePanes {
+                checkout,
+                expect,
+                panes,
+            } => {
+                let (panes, stale) = self.panes(&checkout, Some((expect, panes)))?;
+                Reply::Panes { panes, stale }
+            }
             Command::Side { group } => Reply::Side(self.side(group.unwrap_or_else(side::group))?),
             Command::SideSet { group, fold } => {
                 side::set(group, fold)?;
@@ -496,7 +520,10 @@ impl Backend {
             Command::Hello => Reply::Hello {
                 methods: METHODS
                     .iter()
-                    .filter(|s| !matches!(**s, "side" | "side_set") || side::enabled())
+                    .filter(|s| {
+                        !matches!(**s, "side" | "side_set" | "panes" | "save_panes")
+                            || side::enabled()
+                    })
                     .map(|s| s.to_string())
                     .collect(),
                 version: VERSION,

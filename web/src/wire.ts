@@ -8,6 +8,21 @@ import type { Halt, StopCalls } from "./stop/calls.ts";
 export type ThreadId = string;
 export type AgentName = "claude" | "codex" | "agy" | "grok" | "opencode" | "pi" | (string & {});
 export type ThreadKey = { agent: string; id: string; cwd: string };
+export type PanePage = "new" | "changes" | "tasks" | "docs" | "files" | "usage" | "machines" | "inbox" | "apps" | {app:string} | "notes" | "designs" | "agents" | "jobs" | "worktrees";
+export type PaneTab =
+  | ({kind:"thread"} & ThreadKey)
+  | {kind:"begin"; id:string; project:string|null}
+  | {kind:"step"; run:string; step:string; kept:boolean}
+  | {kind:"setup"; app:string}
+  | {kind:"run"; run:string}
+  | {kind:"design"|"note"; name:string}
+  | {kind:"terminal"; tab:string}
+  | {kind:"file"; path:string}
+  | {kind:"page"; page:PanePage};
+export type Pane = { tabs:PaneTab[]; current:number };
+export type PaneSide = { panes:Pane[]; split:"beside"|"below"; front:number };
+export type Panes = { revision:number; left:PaneSide; right:PaneSide; right_open:boolean };
+export type PaneReply = { panes:Panes; stale:boolean };
 export type SideGroup = "project" | "state";
 export type SideState = "asks" | "working" | "failed" | "stopped" | "done" | "idle";
 export type SideRow = {
@@ -459,6 +474,8 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  panes: { params: {checkout:string}; result: PaneReply };
+  save_panes: { params: {checkout:string; expect:number; panes:Panes}; result: PaneReply };
   side: { params: { group?: SideGroup }; result: SideRow[] };
   side_set: { params: { group?: SideGroup; fold?: [string, boolean] }; result: true };
   terminals: { params: { thread: ThreadId; op: "list" }; result: TerminalTab[] };

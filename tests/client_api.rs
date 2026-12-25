@@ -857,7 +857,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 60);
+    assert_eq!(count, 62);
 }
 
 #[test]
@@ -1062,6 +1062,30 @@ fn frame_sidebar_matches_both_clients_and_tracks_workflow_decisions() {
         .call(json!({"op":"preview","app":"brief","record":"topic","factory":"summarize"}))["stamp"]
         .clone();
     let run=c.call(act(json!({"op":"start","id":"topic","factory":"summarize","stamp":stamp,"request":"one","origin_thread":origin})))["records"][0]["runs"][0]["run"].clone();
+    let pane = |tab: Value| json!({"current":0,"tabs":[tab]});
+    let tab = c.term(json!({"op":"create"}))["id"].clone();
+    let mut panes = json!({"revision":0,"right_open":true,
+        "left":{"panes":[pane(json!({"kind":"thread","agent":"claude","id":"story","cwd":root}))],"front":0,"split":"beside"},
+        "right":{"panes":[pane(json!({"kind":"run","run":run["id"]})),pane(json!({"kind":"terminal","tab":tab}))],"front":1,"split":"below"}});
+    let save =
+        |p: &Value| json!({"op":"save_panes","checkout":root,"expect":p["revision"],"panes":p});
+    let saved = c.call(save(&panes));
+    panes["revision"] = json!(1);
+    assert_eq!(saved["panes"], panes);
+    let read = json!({"op":"panes","checkout":root});
+    assert_eq!(other.call(read.clone()), saved);
+    c.term(json!({"op":"terminate","tab":tab}));
+    let mut second = other.call(read.clone())["panes"].clone();
+    assert_eq!(second["right"]["panes"].as_array().unwrap().len(), 1);
+    assert_eq!(second["right"]["front"], 0);
+    second["left"]["panes"].as_array_mut().unwrap().push(pane(
+        json!({"kind":"step","run":run["id"],"step":run["steps"][0]["id"],"kept":true}),
+    ));
+    second["left"]["front"] = json!(1);
+    second["right_open"] = json!(false);
+    c.call(save(&second));
+    second["revision"] = json!(2);
+    assert_eq!(other.call(read)["panes"], second);
     let before = other.call(json!({"op":"sync"}));
     let ask=c.call(act(json!({"op":"submit","id":"topic","run":run["id"],"revision":run["revision"],"output":"Source: example"})))["records"][0]["runs"][0]["run"]["ask"].clone();
     let waiting = other.call(side("state"));
@@ -1078,4 +1102,76 @@ fn frame_sidebar_matches_both_clients_and_tracks_workflow_decisions() {
     assert!(!serde_json::from_value::<Old>(t.clone()).unwrap().running);
     c.call(json!({"op":"decide","app":"brief","key":ask["key"],"pick":"approve"}));
     assert_eq!(other.call(side("state"))[0]["name"], "Idle");
+}
+
+#[test]
+fn panes_conflict_retry_crash_and_removal() {
+    use std::fs;
+    let (_tmp, root) = project();
+    let home = root.parent().unwrap();
+    let mut a = Client::at(&root, home);
+    let mut b = Client::at(&root, home);
+    let ws = |action: Value| json!({"op":"workspace","action":action});
+    let checkout = a.call(ws(json!({"op":"new","branch":"feature"})));
+    let read = json!({"op":"panes","checkout":checkout});
+    assert!(a.request(read.clone()).get("error").is_some());
+    a.call(ws(
+        json!({"op":"save_layout","settings":{"new-layout":"true"}}),
+    ));
+    let blank = a.call(read.clone())["panes"].clone();
+    assert_eq!(blank["left"]["panes"], json!([]));
+    assert_eq!(blank["right_open"], false);
+    let save =
+        |v: Value| json!({"op":"save_panes","checkout":checkout,"expect":v["revision"],"panes":v});
+    let add = |mut v: Value, name: &str| {
+        v["right_open"] = json!(true);
+        v["right"]["panes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"tabs":[{"kind":"page","page":name}],"current":0}));
+        v
+    };
+    let first = save(add(blank.clone(), "changes"));
+    let second = save(add(blank.clone(), "inbox"));
+    let (one, two) = std::thread::scope(|s| {
+        let f = s.spawn(|| a.call(first));
+        let g = b.call(second);
+        (f.join().unwrap(), g)
+    });
+    assert_ne!(one["stale"], two["stale"]);
+    assert_eq!(one["panes"], two["panes"]);
+    let next = if one["stale"] == true {
+        "changes"
+    } else {
+        "inbox"
+    };
+    let saved = b.call(save(add(two["panes"].clone(), next)));
+    assert_eq!(saved["stale"], false);
+    assert_eq!(saved["panes"]["revision"], 2);
+    let dir = home.join("mallee/panes");
+    fs::write(dir.join(".interrupted"), "{").unwrap();
+    assert_eq!(a.call(read.clone()), saved);
+    for wrong in ["duplicate", "side", "index", "front", "third"] {
+        let mut v = saved["panes"].clone();
+        match wrong {
+            "duplicate" => v["right"]["panes"][1] = v["right"]["panes"][0].clone(),
+            "side" => v["right"]["panes"][0]["tabs"][0] = json!({"kind":"begin","id":"x"}),
+            "index" => v["right"]["panes"][0]["current"] = json!(1),
+            "front" => v["right"]["front"] = json!(2),
+            _ => v = add(v, "apps"),
+        }
+        assert!(a.request(save(v)).get("error").is_some(), "{wrong}");
+    }
+    assert_eq!(b.call(read), saved);
+    let preview = a.call(ws(json!({"op":"removal","target":checkout})));
+    a.call(ws(
+        json!({"op":"remove","target":checkout,"stamp":preview["stamp"]}),
+    ));
+    assert!(!fs::read_dir(dir).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .path()
+            .extension()
+            .is_some_and(|x| x == "json")
+    }));
 }

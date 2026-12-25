@@ -110,3 +110,34 @@ A start action under `act` or `repository` accepts `origin_thread` with that
 identity. An open decision takes precedence over its parent's other states.
 An older run or a start without an origin stays independent. Answer using
 the existing decision key, then refresh on the next workspace update.
+
+### Checkout tabs (#281)
+
+With New layout enabled, send `{"op":"panes","checkout":"/work/shop"}`
+or use the matching browser method. The special checkout `koala` addresses
+Koala. Both reads and saves return `{panes, stale}` inside the normal reply.
+A fresh checkout starts with the newest conversation on the left, or an
+empty side if no thread exists. The right starts empty and closed.
+
+A save for a checkout with no conversations can look like this.
+
+```json
+{"op":"save_panes","checkout":"/work/shop","expect":0,"panes":{
+  "revision":0,
+  "left":{"panes":[],"split":"beside","front":0},
+  "right":{"panes":[{"tabs":[{"kind":"page","page":"changes"}],"current":0}],"split":"below","front":0},
+  "right_open":true
+}}
+```
+
+A side has up to two panes. Indices start at zero, with front zero for an
+empty side. Each pane has at least one tab. Left accepts thread, begin,
+step and setup. Right accepts run, design, note, terminal, file and page.
+A thread tab holds agent, id and cwd alongside kind. IDs, paths, split
+direction and current tabs survive restart. Zoom, focus, drafts and scroll
+positions stay out of this file. Closed terminals and missing files disappear
+from replies, along with panes left empty by their removal.
+
+Use the returned revision for the next expect. A stale save changes nothing.
+Reapply the user's one change to the returned panes and retry once. Save
+structural changes immediately. Coalesce selection-only saves to one a second.
