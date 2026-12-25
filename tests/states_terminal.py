@@ -6,6 +6,21 @@ from frame_terminal import ui
 def play():
     ui.COLS=int(sys.argv[2])
     ui.ROWS=50 if ui.COLS==200 else 30
+    if "--no-agents" in sys.argv:
+        from runs_web import empty_home
+        empty_home(no_agents=True)
+        s=ui.Screen(ui.HOME,start="koala")
+        try:
+            s.wait("No agents here yet",secs=10)
+            s.shot("no-agent")
+            s.keys("Enter")
+            s.wait("Get an agent",secs=5)
+            s.shot("install")
+            s.keys("Escape")
+            s.wait("No agents here yet",secs=5)
+        finally:
+            s.close()
+        return
     if "--first" in sys.argv:
         from runs_web import empty_home
         empty_home()
