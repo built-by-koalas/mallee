@@ -1448,9 +1448,9 @@ mod tests {
         for (busy, stopped, enabled) in [(true,false,true),(false,false,true),(true,true,true),(true,false,false)] {
             let (mut home, mut s) = (Home::new("/project".into()), session());
             (home.watched, home.read, home.reads) = (true, true, 1);
+            s.new_layout_web = enabled;
             home.threads = vec![at_rest("a", dir.path())];
             ask(&mut home, &mut s, 1, "open", json!({"thread": "claude:a"}));
-            s.new_layout_web = enabled;
             s.target.lock().unwrap().pane = "%999999".into();
             s.busy = busy;
             s.stopped = stopped.then(Instant::now);
