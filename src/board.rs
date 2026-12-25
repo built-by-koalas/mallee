@@ -68,7 +68,17 @@ pub fn file(root: &str) -> PathBuf {
 }
 
 pub fn read(file: &Path) -> Vec<Task> {
-    std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    checked(file).unwrap_or_default()
+}
+
+/// Only a missing board is empty. Never replace unreadable tasks on an add.
+pub(crate) fn checked(file: &Path) -> Result<Vec<Task>, String> {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !file.is_symlink() => return Ok(vec![]),
+        Err(e) => return Err(format!("Couldn't read tasks: {e}. Nothing was changed.")),
+    };
+    serde_json::from_slice(&bytes).map_err(|e| format!("Couldn't read tasks: {e}. Nothing was changed."))
 }
 
 fn write(file: &Path, tasks: &[Task]) -> Result<(), String> {
@@ -106,7 +116,7 @@ pub fn said(tasks: &[Task], panes: &[Pane]) -> String {
 
 /// Adds a task; its number.
 pub fn add(file: &Path, what: &str) -> Result<u32, String> {
-    let mut tasks = read(file);
+    let mut tasks = checked(file)?;
     let n = tasks.iter().map(|t| t.n).max().unwrap_or(0) + 1;
     tasks.push(Task { n, what: what.to_string(), ..Task::default() });
     write(file, &tasks)?;
@@ -115,7 +125,7 @@ pub fn add(file: &Path, what: &str) -> Result<u32, String> {
 
 /// Gives task n (the first to do, with none) to a sub; the task.
 pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Task, String> {
-    let mut tasks = read(file);
+    let mut tasks = checked(file)?;
     let t = match n {
         Some(n) => tasks.iter_mut().find(|t| t.n == n).ok_or(format!("no task {n} on the board"))?,
         None => tasks.iter_mut().find(|t| t.by.is_empty() && !t.done).ok_or("nothing on the board waits to be taken")?,
@@ -142,7 +152,7 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Tas
 /// As it was before `take`, for a task that was neither sent to its sub nor kept for it. Not where it changed since: done, or
 /// handed on with its sub.
 pub(crate) fn put_back(file: &Path, was: Task, taken: &Task) -> Result<(), String> {
-    let mut tasks = read(file);
+    let mut tasks = checked(file)?;
     let Some(t) = tasks.iter_mut().find(|t| **t == *taken) else { return Ok(()) };
     *t = was;
     write(file, &tasks)
@@ -179,7 +189,7 @@ pub(crate) fn handoff(files: &[PathBuf], old: &Pane, new: &Pane) -> Result<(), S
 
 /// Marks task n done, with what it came to.
 pub fn done(file: &Path, n: u32, came_to: &str) -> Result<Task, String> {
-    let mut tasks = read(file);
+    let mut tasks = checked(file)?;
     let t = tasks.iter_mut().find(|t| t.n == n).ok_or(format!("no task {n} on the board"))?;
     t.end(crate::session::now());
     (t.done, t.came_to) = (true, came_to.to_string());
@@ -190,7 +200,7 @@ pub fn done(file: &Path, n: u32, came_to: &str) -> Result<Task, String> {
 
 /// Return a completed task to the unassigned list without erasing its history.
 pub(crate) fn reopen(file: &Path, n: u32) -> Result<Task, String> {
-    let mut tasks = read(file);
+    let mut tasks = checked(file)?;
     let t = tasks.iter_mut().find(|t|t.n == n && t.done).ok_or("That task is no longer done.")?;
     *t = Task { n, what: std::mem::take(&mut t.what), attempts: std::mem::take(&mut t.attempts), ..Default::default() };
     let task = t.clone();

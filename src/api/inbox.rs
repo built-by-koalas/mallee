@@ -147,7 +147,7 @@ impl Backend {
     pub fn tasks(&mut self, checkout: &str) -> Result<Vec<Task>> {
         let dir = self.checkout_dir(checkout)?;
         let tasks =
-            crate::board::read(&crate::board::file(dir.to_str().ok_or("Invalid checkout")?));
+            crate::board::checked(&crate::board::file(dir.to_str().ok_or("Invalid checkout")?))?;
         if tasks.is_empty() {
             return Ok(vec![]);
         }
