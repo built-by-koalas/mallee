@@ -1,5 +1,7 @@
 //! The opt-in terminal frame. Only focus, the sidebar cursor and hit targets live here.
 mod begin;
+mod picker;
+use mallee::api::offers::{Offer, Opens};
 use crate::{App, Overlay, pages, view};
 use mallee::api::{
     Backend, Command, Reply, Terminal,
@@ -22,6 +24,8 @@ enum Request {
     Mode(String),
     Place(bool, u16, u16),
     Shell,
+    List(bool, mpsc::Sender<Result<Vec<Offer>, String>>),
+    Launch(Opens),
     End(String, bool),
     Restart(String),
     Change(Action),
@@ -36,6 +40,7 @@ struct Snapshot {
     shells: Vec<mallee::terminal::Shared>,
     editors: std::collections::HashMap<String, mallee::terminal::Editor>,
     busy: Option<(String, String)>,
+    launched: bool,
     conversations: Vec<(mallee::api::ThreadKey, Vec<Item>)>,
 }
 struct Worker {
@@ -62,10 +67,29 @@ impl Worker {
             let mut local: Option<Panes> = None;
             let mut request = Request::Refresh;
             loop {
+                while let Request::List(to_right, tx) = request {
+                    use mallee::api::offers::PaneSide::{Left, Right};
+                    let thread = local.as_ref().and_then(|p| match current(&p.left) {
+                        Some(Tab::Thread(t)) => Some(t.clone()),
+                        _ => None,
+                    });
+                    let side = if to_right { Right } else { Left };
+                    let _ = tx.send(backend.offers(&root, thread, side, String::new()));
+                    request = match requests.recv_timeout(Duration::from_secs(2)) {
+                        Ok(r) => r,
+                        Err(mpsc::RecvTimeoutError::Timeout) => Request::Refresh,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    };
+                }
+                let launched = matches!(request, Request::Launch(_));
                 let result = (|| {
                     let mut mode = None;
                     let mut busy = None;
                     let panes = match request {
+                        Request::Launch(opens) => {
+                            let tab = backend.open_offer(&root, opens)?;
+                            backend.pane_action(&root, Action::Open { tab })?
+                        }
                         Request::Shell => {
                             let Reply::Terminal(t) = backend.execute(Command::Terminal { action: Terminal::Create })? else {
                                 return Err("Expected a shell.".into());
@@ -161,7 +185,7 @@ impl Worker {
                             }
                         }
                     }
-                    Ok(Snapshot { mode, rows, panes, actions, shells, conversations, editors, busy })
+                    Ok(Snapshot { mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
                 let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty()) {
                     Duration::from_millis(500)
@@ -195,6 +219,7 @@ enum Target {
     Open(Tab),
     Close(Tab),
     Add(bool),
+    Pick(usize),
     BeginKey(KeyCode),
     Model(String, usize),
 }
@@ -209,7 +234,7 @@ pub(super) struct Window {
     cursor: Option<usize>,
     offset: usize,
     right: bool,
-    picker: Option<usize>,
+    picker: Option<picker::List>,
     targets: Vec<(Rect, Target)>,
     side_width: u16,
     right_x: Option<u16>,
@@ -249,7 +274,6 @@ fn page_kind(t: &Tab) -> Option<pages::Kind> {
         _ => return None,
     })
 }
-const TOOLS: [Page; 6] = [Page::Inbox, Page::Notes, Page::Apps, Page::Designs, Page::Machines, Page::Usage];
 fn mark(state: Option<State>) -> &'static str {
     match state {
         Some(State::Asks) => "◆ ",
@@ -337,6 +361,7 @@ impl App {
             if let Some((tab, message)) = &data.busy {
                 self.frame.warned = Some((tab.clone(), message.clone(), std::time::Instant::now()));
             }
+            if data.launched { self.frame.pending_shell = false; }
             if data.mode != self.layout.mode {
                 self.apply_layout(crate::tui::Layout { mode: data.mode, ..self.layout.clone() });
                 self.session.note = match data.mode {
@@ -435,7 +460,9 @@ impl App {
                         self.frame.right = true
                     }
                 } else {
-                    self.frame.picker.get_or_insert(0);
+                    if self.frame.picker.is_none() && matches!(current(&data.panes.right), None | Some(Tab::Page { page: Page::New })) {
+                        self.list_tabs(true);
+                    }
                     self.frame.right = true;
                 }
             }
@@ -463,6 +490,7 @@ impl App {
             }
             self.frame.data = Some(data);
         }
+        self.poll_tabs();
         self.begin_tick();
     }
     pub(super) fn frame_mode(&self) {
@@ -541,6 +569,9 @@ impl App {
         false
     }
     fn frame_choose(&mut self, target: Target) {
+        if !matches!(target, Target::Pick(_)) {
+            self.frame.picker = None;
+        }
         if let Target::Close(Tab::Terminal { tab }) = target {
             let sure = self.frame.warned.take().is_some_and(|(id, _, when)| id == tab && when.elapsed() < Duration::from_secs(5));
             self.request_frame(Request::End(tab, sure));
@@ -623,12 +654,17 @@ impl App {
                 }
                 send(self, Action::Open { tab })
             }
-            Target::Add(false) => self.new_conversation(self.checkout().to_string_lossy().into_owned(), false),
+            Target::Pick(i) => self.pick_tab(i),
+            Target::Add(false) => {
+                if self.leave_page() {
+                    self.list_tabs(false);
+                }
+            }
             Target::Add(true) => {
                 if !self.leave_page() {
                     return;
                 }
-                self.frame.picker = Some(0);
+                self.list_tabs(true);
                 self.frame.right = true;
                 send(self, Action::Right { open: true })
             }
@@ -704,6 +740,9 @@ impl App {
         use KeyCode::*;
         if !self.uses_frame() || self.frame.data.is_none() {
             return false;
+        }
+        if !self.prefix && !self.leader && self.frame.picker.is_some() && self.frame.cursor.is_none() {
+            return self.picker_key(key);
         }
         if !self.prefix && !self.leader && self.begin_key(key) {
             return true;
@@ -826,15 +865,6 @@ impl App {
             if let Some(t) = current(&data.panes.right) {
                 self.frame_choose(Target::Close(t.clone()))
             }
-        } else if let Some(i) = self.frame.picker {
-            match key.code {
-                Up | Char('k') => self.frame.picker = Some(i.saturating_sub(1)),
-                Down | Char('j') => self.frame.picker = Some((i + 1).min(TOOLS.len() - 1)),
-                Enter => self.frame_choose(Target::Tool(TOOLS[i].clone())),
-                _ => {
-                    return !key.modifiers.contains(ratatui::crossterm::event::KeyModifiers::CONTROL);
-                }
-            }
         } else {
             return false;
         }
@@ -940,6 +970,7 @@ impl App {
             "workspace.right_sidebar" => {
                 let open = !self.frame.right;
                 let kind = current(&data.panes.right).and_then(page_kind);
+                let terminal = matches!(current(&data.panes.right), Some(Tab::Terminal { .. }));
                 if !open && !self.leave_page() {
                     return;
                 }
@@ -948,8 +979,8 @@ impl App {
                         if !self.open_page(&k) {
                             return;
                         }
-                    } else {
-                        self.frame.picker = Some(0)
+                    } else if !terminal {
+                        self.list_tabs(true);
                     }
                 } else {
                     self.frame.picker = None
@@ -1187,6 +1218,12 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
     let Some(data) = &window.data else { return };
     line(f, x, y + 1, w, &"─".repeat(w as usize), RULE);
     let mut at = x + 2;
+    if front && window.picker.as_ref().is_some_and(|p| p.right == right) {
+        let name = "+ New tab";
+        line(f, at, y, w.saturating_sub(2), name, view::HOME_TEXT.bold());
+        line(f, at - 1, y + 1, w.saturating_sub(1), "━━━━━━━━━━━", view::home_key());
+        return;
+    }
     if let Some(p) = pane {
         let available = w.saturating_sub(if window.zoom { 16 } else { 8 });
         let span = (available / p.tabs.len().max(1) as u16).clamp(12, 38).min(available);
@@ -1288,7 +1325,9 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
 
 fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: bool) {
     let Rect { x, y, width: w, height: h } = area;
-    if let Some(Tab::Begin { id, .. }) = tab {
+    if front && app.frame.picker.as_ref().is_some_and(|p| !p.right) {
+        picker::draw(&mut app.frame, f, area);
+    } else if let Some(Tab::Begin { id, .. }) = tab {
         begin::draw(app, f, area, id, front);
     } else if matches!(tab, Some(Tab::Chooser)) {
         if let Some(data) = &app.frame.data {
@@ -1379,6 +1418,9 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
 
 fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: bool) {
     let Rect { x, y, width: w, height: h } = area;
+    if front && app.frame.picker.as_ref().is_some_and(|p| p.right) {
+        return picker::draw(&mut app.frame, f, area);
+    }
     let body = Rect::new(x + 2, y + 3, w - 4, h - 4);
     if let Some(Tab::Terminal { tab }) = tab
         && let Some((&n, _)) = app.tabs.strip.shared.iter().find(|(_, t)| t.id == *tab)
@@ -1406,20 +1448,8 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
         line(f, x + 1, y + h - 1, w - 2, &hint, view::HOME_META);
         return;
     }
-    if (front && app.frame.picker.is_some()) || matches!(tab, None | Some(Tab::Page { page: Page::New })) {
-        for (n, page) in TOOLS.iter().enumerate() {
-            let name = label(&Tab::Page { page: page.clone() }, &[]);
-            let py = y + 3 + n as u16;
-            line(
-                f,
-                x + 2,
-                py,
-                w - 4,
-                &name,
-                if front && app.frame.picker == Some(n) { view::home_key().bold() } else { view::HOME_TEXT },
-            );
-            app.frame.targets.push((Rect::new(x, py, w, 1), Target::Tool(page.clone())));
-        }
+    if matches!(tab, None | Some(Tab::Page { page: Page::New })) {
+        line(f, x + 2, y + 3, w - 4, "Open something, or run a command", view::HOME_META);
     } else if front && app.page.is_some() {
         pages::draw(app, f, body)
     } else if front && let Some(mut held) = app.frame.held_page.take() {

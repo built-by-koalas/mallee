@@ -16,7 +16,7 @@ pub enum PaneSide {
     Review,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Offer {
     pub group: String,
     pub icon: String,
@@ -25,7 +25,7 @@ pub struct Offer {
     pub opens: Opens,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Opens {
     Tab { tab: Tab },
@@ -293,18 +293,7 @@ impl Backend {
                 Opens::Run { argv },
             );
         }
-        let query = words.trim().to_lowercase();
-        list.retain(|o| o.name.to_lowercase().contains(&query));
-        if list.is_empty() && !query.is_empty() {
-            list.push(Offer {
-                group: "Open".into(),
-                icon: "$".into(),
-                name: words.clone(),
-                note: "Run it in a terminal".into(),
-                opens: Opens::Shell { command: words },
-            });
-        }
-        Ok(list)
+        Ok(filter(list, words))
     }
 
     pub fn open_offer(&self, checkout: &str, opens: Opens) -> Result<Tab> {
@@ -341,4 +330,20 @@ impl Backend {
             tab: terminal::launch(&dir, &program)?.id,
         })
     }
+}
+
+/// Filter a snapshot while typing. An unmatched command stays inert until OpenOffer.
+pub fn filter(mut list: Vec<Offer>, words: String) -> Vec<Offer> {
+    let query = words.trim().to_lowercase();
+    list.retain(|o| o.name.to_lowercase().contains(&query));
+    if list.is_empty() && !query.is_empty() {
+        list.push(Offer {
+            group: "Open".into(),
+            icon: "$".into(),
+            name: words.clone(),
+            note: "Run it in a terminal".into(),
+            opens: Opens::Shell { command: words },
+        });
+    }
+    list
 }

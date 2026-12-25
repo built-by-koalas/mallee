@@ -562,7 +562,7 @@ impl App {
         }
     }
 
-    fn select_right(&mut self, section: Section) {
+    pub(super) fn select_right(&mut self, section: Section) {
         let Some(panel) = &self.right else { return };
         self.on_agent = false;
         if panel.section == section { return; }

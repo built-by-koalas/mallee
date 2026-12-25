@@ -855,6 +855,9 @@ def frame_conversation():
     s.wait("Check Unicode", secs=6)
     s.shot("frame-chat")
     s.keys("C-n", "C-q", "c")
+    s.wait("Another agent", secs=8)
+    s.shot("frame-agents")
+    s.keys("lit:claude", "Enter")
     s.wait("In the folder itself", secs=8)
     s.shot("frame-new")
     return s
