@@ -267,6 +267,22 @@ pub fn source() -> Result<String, String> {
     }
 }
 
+// Read-only views share the last valid opt-in layout while a file is being edited.
+// Writers and the Settings diagnostic always use the actual file.
+pub(crate) fn display_source() -> Result<String, String> {
+    static LAST: std::sync::Mutex<Option<(std::path::PathBuf, String)>> = std::sync::Mutex::new(None);
+    let path = config_file("tui.toml");
+    let mut last = LAST.lock().unwrap();
+    let text = source()?;
+    let good = last.as_ref().filter(|(file, _)| file == &path).map(|(_, s)| s);
+    if good == Some(&text) { return Ok(text); }
+    match parse(&text) {
+        Ok(layout) => *last = layout.new_layout.then(|| (path, text.clone())),
+        Err(_) => if let Some(good) = good { return Ok(good.clone()); },
+    }
+    Ok(text)
+}
+
 const GONE: &[&str] = &["toolbar", "home-buttons", "thread-buttons"];
 
 pub fn parse(text: &str) -> Result<Layout, String> {
