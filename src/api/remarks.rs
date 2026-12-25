@@ -254,3 +254,27 @@ impl Backend {
         })
     }
 }
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CheckoutDiff {
+    pub git: bool,
+    pub files: Vec<DiffFile>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffFile {
+    pub file: String,
+    pub change: Option<String>,
+    pub from: Option<String>,
+    pub blob: Option<String>,
+    pub was: Option<String>,
+    pub size: Option<u64>,
+    pub old_size: Option<u64>,
+    pub added: u64,
+    pub removed: u64,
+    pub rows: Vec<mallee_review::Row>,
+    pub folds: Vec<(usize, usize)>,
+    pub folded: bool,
+    pub cut: bool,
+}

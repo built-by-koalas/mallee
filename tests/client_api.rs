@@ -862,7 +862,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 73);
+    assert_eq!(count, 75);
 }
 
 #[test]
@@ -954,6 +954,35 @@ fn open_story(a: &mut Client) {
 }
 
 #[test]
+fn checkout_diff_groups_renames_and_folds_large_files() {
+    let (_tmp, root) = project();
+    story_fixture(&root);
+    let mut client = Client::at(&root, root.parent().unwrap());
+    let git = |args:&[&str]| assert!(Command::new("git").args(args).current_dir(&root).status().unwrap().success());
+    std::fs::write(root.join("old.txt"),"Keep this\n").unwrap();
+    git(&["add","old.txt"]);
+    git(&["-c","user.name=t","-c","user.email=t@t","commit","-qm","base"]);
+    git(&["mv","old.txt","renamed.txt"]);
+    for i in 0..20 {
+        std::fs::write(root.join(format!("new{i}.txt")), "no trailing newline").unwrap();
+    }
+    std::fs::write(root.join("huge.txt"),"hello\n".repeat(1001)).unwrap();
+    std::fs::write(root.join("picture.bin"),[0;512]).unwrap();
+    std::fs::write(root.join(".env"),"kept shut").unwrap();
+    let diff = client.call(json!({"op":"checkout_diff","checkout":root}));
+    assert_eq!(diff["git"],true);
+    let files = diff["files"].as_array().unwrap();
+    let file = |name:&str| files.iter().find(|f|f["file"]==name).unwrap();
+    assert_eq!(file("renamed.txt")["from"],"old.txt");
+    assert!(!files.iter().any(|f|f["file"]=="old.txt"));
+    assert_eq!(file("new19.txt")["rows"][0]["text"],"no trailing newline");
+    assert_eq!(file("new19.txt")["rows"][0]["kind"],"add");
+    assert_eq!(file("huge.txt")["folded"],true);
+    assert_eq!(file("picture.bin")["size"],512);
+    assert!(!diff.to_string().contains("kept shut"));
+}
+
+#[test]
 fn waiting_fix_uses_the_checkout_review() {
     let (_tmp, root) = project();
     story_fixture(&root);
@@ -975,7 +1004,12 @@ fn waiting_fix_uses_the_checkout_review() {
     assert_eq!(waiting[0]["was"], "Hello");
     assert_eq!(waiting[0]["finding"], *id);
     assert_eq!(a.call(fix), waiting);
-    a.call(review(json!({"op":"resolve","id":id})));
+    b.call(json!({"op":"desk","action":{"op":"connect"}}));
+    let diff = b.call(json!({"op":"desk","action":{"op":"request","method":"checkout_diff","params":{"checkout":root}}}));
+    assert_eq!(diff["result"]["files"][0]["rows"][0]["text"], "Hello", "{diff}");
+    let closed = b.call(json!({"op":"desk","action":{"op":"request","method":"resolve_finding","params":{"checkout":root,"id":id}}}));
+    assert_eq!(closed["result"][0]["state"], "resolved", "{closed}");
+    b.call(json!({"op":"desk","action":{"op":"close"}}));
     assert_eq!(b.call(edits)[0]["findings"],0);
 }
 

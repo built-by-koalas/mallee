@@ -228,6 +228,8 @@ Places lists a name, explanation and optional blocking reason for each choice. U
 
 ### Comments waiting for a message
 
+Use `checkout_diff` with `checkout` to read a whole Changes tab, also before opening a thread. A folder without Git returns `git: false`. Each file includes its rows, zero-based half-open fold ranges, and `folded` for an initially closed file. If `cut` is true, some content was omitted. Use `resolve_finding` with `checkout` and `id` to apply the review resolve action to an open finding and read the updated list.
+
 Use `findings` with `checkout` to read the current review. Resolve through the existing review action. With New layout on, workspace `edits` includes the open finding count per file.
 
 Use `remarks` with the full thread key to read waiting comments. Send `remark` with the same thread and one action. Each reply lists the comments in file and line order. For example, send the following to add a comment.

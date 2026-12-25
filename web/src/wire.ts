@@ -32,12 +32,17 @@ export type ActionWhere = {checkout:string; thread?:ThreadKey;tab?:PaneTab;sides
 export type FocusChoice = {mode:"everything"|"prompt"|"code"|"review";name:string;note:string};
 export type FrameAction = {choices?:FocusChoice[];id:string;name:string;group:string;menu:"space"|"q"|"none";key:string;leader:string;aliases:string[];blocked:string|null;screen:boolean;target:string|null};
 export type SideGroup = "project" | "state";
+export type DiffFile = {
+  file:string; change?:string; from?:string; blob?:string; was?:string;
+  size?:number; old_size?:number; added:number; removed:number; folded:boolean; cut:boolean;
+  folds:[number,number][]; rows:{kind:string;new?:number;old?:number;text:string;threads:string[]}[];
+};
 export type CheckoutFinding = {
-  id:string; file:string; line:number; state:string; outdated:string|null; kind:string; first:string; by:string;
+  id:string; file:string; line:number; state:string; outdated?:string; kind:string; first:string; by:string;
   replies:[string,string][]; suggest:string; severity:string; for_who:string; remote:boolean;
   sender:string; to:string; tray:string; has_evidence:boolean;
 };
-export type Remark = StoryComment & {id:string;finding:string|null;outdated:boolean};
+export type Remark = StoryComment & {id:string;finding?:string;outdated:boolean};
 export type RemarkAction =
   | {op:"add";key:string;file:string;line:number;text:string}
   | {op:"edit";id:string;text:string}
@@ -519,6 +524,8 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  checkout_diff: {params:{checkout:string};result:{git:boolean;files:DiffFile[]}};
+  resolve_finding: {params:{checkout:string;id:string};result:CheckoutFinding[]};
   findings: {params:{checkout:string}; result:CheckoutFinding[]};
   remarks: {params:{thread:ThreadKey}; result:Remark[]};
   remark: {params:{thread:ThreadKey; action:RemarkAction}; result:Remark[]};

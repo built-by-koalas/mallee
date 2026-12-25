@@ -80,7 +80,7 @@ fn load_one(i: usize, path: String, (added, removed): (u64, u64), at: &Path, onl
     }
 }
 
-fn load_git_changes(root: &Path, tree: &crate::places::Worktree, only: Option<&[&str]>) -> Result<LoadedChanges, String> {
+fn load_git_changes(root: &Path, tree: &crate::places::Worktree, only: Option<&[&str]>, full: bool) -> Result<LoadedChanges, String> {
     let mut files = BTreeMap::new();
     for f in alone::checkout_changes(tree)?.into_iter().chain(alone::checkout_edits(root)?) {
         files.insert(f.path.to_string_lossy().into_owned(), (f.added, f.deleted));
@@ -88,21 +88,35 @@ fn load_git_changes(root: &Path, tree: &crate::places::Worktree, only: Option<&[
     // a renamed file as the review tells it once it is kept, one gone and one new: by its old name it can be one kept shut
     let gone = alone::checkout_gone(tree)?;
     for path in &gone { files.entry(path.clone()).or_insert((0, 0)); }
+    let base = base_of(root, tree.main);
+    // For a batch of new files, check the base once instead of opening Git for every line set.
+    let original = if full && files.len() > 16 && !base.starts_with('-') {
+        git(root, &["ls-tree","-rz","--name-only",&base])?.map(|names|
+            names.split(|c|*c==0).map(|n|String::from_utf8_lossy(n).into_owned()).collect::<HashSet<_>>())
+    } else { None };
     // the main checkout has its uncommitted edits only, also before its first commit
     let rows = |path: &str| {
+        if original.as_ref().is_some_and(|names|!names.contains(path))
+            && let Ok((mut file, len, _)) = open_checked(root,path)
+        {
+            let mut rows = alone::read_opened_file(&mut file,len,path)?;
+            for row in &mut rows {
+                if row.new.is_some() { row.kind = "add".into(); row.old = None; }
+            }
+            return Ok(rows);
+        }
         let all = if tree.main { alone::uncommitted_diff(root, path) } else { alone::checkout_diff(root, path) };
         // (made in this branch and renamed since: its base has nothing of it)
         if !tree.main && gone.iter().any(|g| g == path) && !all.as_ref().is_ok_and(|rows| rows.iter().any(|r| r.kind == "del")) { alone::uncommitted_diff(root, path) } else { all }
     };
     let mut files: Vec<File> = files.into_iter().enumerate().map(|(i, (path, n))| load_one(i, path, n, root, only, &rows)).collect();
     let hidden = keep_shut(&mut files, &mut []);
-    let base = base_of(root, tree.main);
     Ok(LoadedChanges { files, hidden, path: Vec::new(), threads: Vec::new(), at: root.to_path_buf(), base, head: None })
 }
 
-fn load_changes(root: &Path, tree: &crate::places::Worktree) -> Result<LoadedChanges, String> {
+fn load_changes(root: &Path, tree: &crate::places::Worktree, full: bool) -> Result<LoadedChanges, String> {
     let Some(state) = Reviews::at(root).checkout_state().map_err(|e| e.to_string())? else {
-        return load_git_changes(root, tree, None);
+        return load_git_changes(root, tree, None, full);
     };
     let reviews = Reviews::at(root).on(&state.slug);
     let mut path = if state.path.is_empty() { reviews.propose_path().unwrap_or_default() } else { state.path };
@@ -125,10 +139,60 @@ pub(crate) fn kept(folder: &str) -> bool {
     Reviews::at(folder).checkout_state().is_ok_and(|s| s.is_some())
 }
 
+/// One row set per file, including folded lines for the native and browser find commands.
+pub(crate) fn checkout_diff(root: &Path) -> Result<crate::api::remarks::CheckoutDiff, String> {
+    use crate::api::remarks::{CheckoutDiff, DiffFile};
+    let folder = root.to_string_lossy();
+    let Some(tree) = alone::checkout_status(&folder, &folder) else {
+        return Ok(CheckoutDiff { git: false, files: vec![] });
+    };
+    let loaded = load_changes(root, &tree, true)?;
+    let mut metadata = json!({"stops":loaded.files.iter().map(|f|json!({"file":f.path})).collect::<Vec<_>>()});
+    says(&mut metadata, &loaded.at, &loaded.base, loaded.head.as_deref());
+    let mut files = Vec::new();
+    let mut remaining = 50_000usize;
+    let mut bytes = 12usize << 20;
+    for (i, f) in loaded.files.into_iter().enumerate() {
+        let mut file: DiffFile = serde_json::from_value(metadata["stops"][i].take()).map_err(|e|e.to_string())?;
+        file.added = f.added;
+        file.removed = f.removed;
+        file.folded = f.added + f.removed > 1000;
+        file.cut = f.rows.is_none();
+        for row in f.rows.into_iter().flatten() {
+            if remaining == 0 || row.text.len() > bytes {
+                file.cut = true;
+                break;
+            }
+            remaining -= 1;
+            bytes -= row.text.len();
+            file.rows.push(row);
+        }
+        if file.rows.len() > 40 {
+            file.folds = folds(&file.rows, &HashSet::new(), false);
+        }
+        if file.rows.first().is_some_and(|r|r.text.starts_with("binary:") && r.new.is_none()) && !pictured(&file.file) {
+            let size = |rev: &str, path: &str| {
+                if rev.starts_with('-') || shut(path) { return None; }
+                let bytes = git(&loaded.at, &["cat-file","-s",&format!("{rev}:{path}")]).ok()??;
+                String::from_utf8_lossy(&bytes).trim().parse::<u64>().ok()
+            };
+            file.old_size = size(&loaded.base, file.from.as_deref().unwrap_or(&file.file));
+            file.size = match &loaded.head {
+                Some(head) => size(head, &file.file),
+                None => open_checked(&loaded.at, &file.file).ok().map(|(_,n,_)|n),
+            };
+        }
+        files.push(file);
+    }
+    let renamed: HashSet<_> = files.iter().filter_map(|f| f.from.clone()).collect();
+    files.retain(|f| f.change.as_deref()!=Some("deleted") || !renamed.contains(&f.file));
+    Ok(CheckoutDiff { git: true, files })
+}
+
 pub(crate) fn read(folder: &str) -> Result<Value, String> {
     let tree = alone::checkout_status(folder, folder).ok_or("This thread's folder is not a git checkout.")?;
     let root = PathBuf::from(&tree.path);
-    let loaded = load_changes(&root, &tree)?;
+    let loaded = load_changes(&root, &tree, false)?;
     let mut all = told(&loaded.files, &loaded.path, &loaded.threads);
     says(&mut all, &loaded.at, &loaded.base, loaded.head.as_deref());
     Ok(all)
@@ -306,7 +370,7 @@ pub(crate) fn checked_file(folder: &str, path: &str) -> Result<(std::fs::File, u
     }
     if let Some(tree) = tree.as_ref() {
         let targets = [path, &rel];
-        let live = load_git_changes(&root, tree, Some(&targets))?;
+        let live = load_git_changes(&root, tree, Some(&targets), false)?;
         if live.hidden.contains(path) || (rel != path && live.hidden.contains(&rel)) {
             return Err(NOT.into());
         }

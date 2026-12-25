@@ -76,6 +76,8 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    CheckoutDiff { checkout: String },
+    ResolveFinding { checkout: String, id: String },
     Findings { checkout: String },
     Remarks { thread: ThreadKey },
     Remark { thread: ThreadKey, action: remarks::RemarkAction },
@@ -369,6 +371,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    CheckoutDiff(remarks::CheckoutDiff),
     Findings(Vec<review::Finding>),
     Remarks(Vec<remarks::Remark>),
     Offers(Vec<offers::Offer>),
@@ -573,6 +576,15 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::CheckoutDiff { checkout } => Reply::CheckoutDiff(crate::phone_review::checkout_diff(&self.checkout_dir(&checkout)?)?),
+            Command::ResolveFinding { checkout, id } => {
+                let root = self.checkout_dir(&checkout)?;
+                let state = mallee_review::Reviews::at(&root).checkout_state().map_err(err)?
+                    .filter(|s| s.threads.iter().any(|t| t.id == id && t.state == "open"))
+                    .ok_or("That finding is no longer open.")?;
+                review::Action::Resolve { id }.execute(&root, Some(state.slug)).map_err(err)?;
+                Reply::Findings(remarks::findings(&root)?)
+            }
             Command::Findings { checkout } => Reply::Findings(remarks::findings(&self.checkout_dir(&checkout)?)?),
             Command::Remarks { thread } => Reply::Remarks(self.remarks(&thread, None)?),
             Command::Remark { thread, action } => Reply::Remarks(self.remarks(&thread, Some(action))?),

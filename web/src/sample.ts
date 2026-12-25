@@ -897,15 +897,24 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "checkout_diff") {
+      const lines = ["import { products } from './products.js';", "", "export function search(query) {",
+        "  const q = query.trim().toLowerCase();", "  if (!q) return [];", "  return products.filter(p => p.name.toLowerCase().includes(q));", "}"];
+      const result:Calls["checkout_diff"]["result"]={git:true,files:[{file:"src/search.js",change:"changed",
+        added:3,removed:0,folds:[],folded:false,cut:false,
+        rows:lines.map((text,i)=>({kind:i>=3&&i<6?"add":"context",...((i<3||i>=6)&&{old:i+1}),new:i+1,text,threads:[]}))}]};
+      return {result} as Told<M>;
+    }
+    if (method === "resolve_finding") return {result:[]} as Told<M>;
     if (method === "findings") {
-      const result:Calls["findings"]["result"]=[{id:"f1",file:"src/search.js",line:6,state:"open",outdated:null,kind:"issue",
+      const result:Calls["findings"]["result"]=[{id:"f1",file:"src/search.js",line:6,state:"open",kind:"issue",
         first:"A product without a name would throw here.",by:"codex",replies:[],suggest:"",severity:"minor",
         for_who:"",remote:false,sender:"codex",to:"me",tray:"for_you",has_evidence:false}];
       return {result} as Told<M>;
     }
     if (method === "remarks" || method === "remark") {
       const result:Calls["remarks"]["result"]=[{id:"r1",file:"src/search.js",line:4,was:"const q = query.trim().toLowerCase();",
-        text:"Can we keep the capital letters in the result?",finding:null,outdated:false}];
+        text:"Can we keep the capital letters in the result?",outdated:false}];
       return {result} as Told<M>;
     }
     if (method === "offers") return {result:[{group:"Open",icon:"$",name:"Terminal",note:"A shell in sydney",opens:{kind:"run",argv:[]}}]} as Told<M>;
