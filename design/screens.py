@@ -853,6 +853,18 @@ def frame_tools():
     return s
 
 
+@scene
+def frame_keys():
+    s = new_frame()
+    s.keys("C-z")
+    s.wait("Esc close", secs=6)
+    s.shot("frame-keys")
+    s.keys("Escape", "C-q")
+    s.wait("Split beside", secs=6)
+    s.shot("frame-panes")
+    return s
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     make_home()

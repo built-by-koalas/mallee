@@ -2,6 +2,7 @@
 use crate::{App, Overlay, pages, view};
 use mallee::api::{
     Backend, Command, Reply,
+    actions::{Action as Shortcut, Menu as KeyMenu, Where},
     panes::{Action, Page, PaneSide, Panes, Tab},
     side::{Group, Kind, Row, State},
 };
@@ -16,6 +17,7 @@ use std::{sync::mpsc, time::Duration};
 
 enum Request {
     Refresh,
+    Place(bool, u8),
     Change(Action),
     Group(Group),
     Fold(String, bool),
@@ -23,6 +25,7 @@ enum Request {
 struct Snapshot {
     rows: Vec<Row>,
     panes: Panes,
+    actions: Vec<Shortcut>,
 }
 struct Worker {
     checkout: String,
@@ -42,6 +45,7 @@ impl Worker {
                     return;
                 }
             };
+            let (mut right, mut sides) = (false, 1);
             let mut request = Request::Refresh;
             loop {
                 let result = (|| {
@@ -49,6 +53,10 @@ impl Worker {
                         Request::Change(action) => backend.pane_action(&root, action)?,
                         other => {
                             match other {
+                                Request::Place(r, n) => {
+                                    right = r;
+                                    sides = n;
+                                }
                                 Request::Group(g) => {
                                     backend.execute(Command::SideSet { group: Some(g), fold: None })?;
                                 }
@@ -63,7 +71,13 @@ impl Worker {
                     let Reply::Side(rows) = backend.execute(Command::Side { group: None })? else {
                         return Err("Expected sidebar rows.".into());
                     };
-                    Ok(Snapshot { rows, panes })
+                    let thread = match current(&panes.left) {
+                        Some(Tab::Thread(t)) => Some(t.clone()),
+                        _ => None,
+                    };
+                    let tab = current(if right && panes.right_open { &panes.right } else { &panes.left }).cloned();
+                    let actions = backend.actions(&Where { checkout: root.clone(), thread, tab, sides })?;
+                    Ok(Snapshot { rows, panes, actions })
                 })();
                 if updates.send(result).is_err() {
                     break;
@@ -103,6 +117,11 @@ pub(super) struct Window {
     targets: Vec<(Rect, Target)>,
     side_width: u16,
     right_x: Option<u16>,
+    place: (bool, u8),
+    left_insert: Option<(std::time::Instant, String)>,
+    menu_offset: usize,
+    menu_end: usize,
+    buttons: Vec<(Rect, usize)>,
 }
 fn current(side: &PaneSide) -> Option<&Tab> {
     let pane = side.panes.get(side.front as usize)?;
@@ -216,6 +235,12 @@ impl App {
             }
             self.frame.data = Some(data);
         }
+        let (side, left) = dimensions(self.cols, self.layout.sidebar_width, self.frame.hidden, true);
+        let place = (self.frame.right, if left + side < self.cols { 2 } else { 1 });
+        if self.frame.place != place {
+            self.frame.place = place;
+            self.request_frame(Request::Place(place.0, place.1));
+        }
     }
     fn request_frame(&self, r: Request) {
         if let Some(worker) = &self.frame.worker {
@@ -319,6 +344,39 @@ impl App {
             }
         }
     }
+    pub(super) fn frame_read(&mut self) {
+        self.enter_nav();
+        self.frame.left_insert = Some((std::time::Instant::now(), self.session.pane()));
+    }
+    fn frame_read_key(&mut self, key: KeyEvent) -> bool {
+        use KeyCode::*;
+        if !self.layout.vim_keys || self.nav.as_ref().is_none_or(|n| n.finding.is_some() || n.anchor.is_some()) {
+            return false;
+        }
+        let second = self.frame.left_insert.take();
+        if !key.modifiers.is_empty() {
+            return false;
+        }
+        match key.code {
+            Esc if second.is_some_and(|(at, pane)| at.elapsed() < Duration::from_secs(1) && pane == self.session.pane())
+                && (self.session.working() || self.session.passing()) =>
+            {
+                self.session.interrupt();
+            }
+            Char(' ') => self.leader = true,
+            Char('?') => self.leader_key('?'),
+            Char('/') => self.open_palette(),
+            Char('q') => {
+                if let Some(t) = self.frame.data.as_ref().and_then(|d| current(&d.panes.left)) {
+                    self.frame_choose(Target::Close(t.clone()))
+                }
+            }
+            Char('j') | Down if self.nav.as_ref().is_some_and(|n| n.at + 1 >= self.shown.len()) => {}
+            _ => return false,
+        }
+        self.session.dirty = true;
+        true
+    }
     pub(super) fn frame_key(&mut self, key: KeyEvent) -> bool {
         use KeyCode::*;
         if !self.uses_frame() || self.frame.data.is_none() {
@@ -326,51 +384,55 @@ impl App {
         }
         let data = self.frame.data.as_ref().unwrap();
         if self.prefix || self.leader {
-            match key.code {
-                Char('b') => {
-                    self.frame_sidebar(self.frame.hidden);
-                    self.frame.cursor = None;
-                }
-                Char('e') => {
-                    self.frame_sidebar(true);
-                    self.frame.cursor = Some(0);
-                }
-                Char('l' | 'p') if self.leader => {
-                    self.frame_sidebar(true);
-                    self.request_frame(Request::Group(if key.code == Char('l') { Group::State } else { Group::Project }));
-                }
-                Char('n' | 'p') if self.prefix => {
-                    let side = if self.frame.right { &data.panes.right } else { &data.panes.left };
-                    if let Some(p) = side.panes.get(side.front as usize) {
-                        let by = if key.code == Char('n') { 1 } else { p.tabs.len() - 1 };
-                        self.frame_choose(Target::Open(p.tabs[(p.current as usize + by) % p.tabs.len()].clone()));
-                    }
-                }
-                Char('i') if self.leader => {
-                    let open = !self.frame.right;
-                    let kind = current(&data.panes.right).and_then(page_kind);
-                    if !open && self.frame.right && !self.leave_page() {
-                        return true;
-                    }
-                    // Route the very next key before the worker confirms the pane save.
-                    if open {
-                        if let Some(k) = kind {
-                            if !self.open_page(&k) {
-                                return true;
-                            }
-                        } else {
-                            self.frame.picker = Some(0);
-                        }
-                    } else {
-                        self.frame.picker = None
-                    }
-                    self.frame.right = open;
-                    self.request_frame(Request::Change(Action::Right { open }));
-                }
-                _ => return false,
+            use ratatui::crossterm::event::KeyModifiers;
+            if matches!(key.code, Up | Down) && self.frame.menu_end > 0 {
+                self.frame.menu_offset = if key.code == Up {
+                    self.frame.menu_offset.saturating_sub(1)
+                } else {
+                    (self.frame.menu_offset + 1).min(self.frame.menu_end)
+                };
+                self.session.dirty = true;
+                return true;
             }
-            self.prefix = false;
-            self.leader = false;
+            let menu = if self.prefix { KeyMenu::Q } else { KeyMenu::Space };
+            let code = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                match key.code {
+                    Char('5') => Char('%'),
+                    Char(';') => Char(':'),
+                    Char('\\') => Char('|'),
+                    Char(c) => Char(c.to_ascii_uppercase()),
+                    k => k,
+                }
+            } else {
+                key.code
+            };
+            let name = mallee::keys::label((code, key.modifiers - KeyModifiers::SHIFT));
+            let number = if self.prefix { name.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) } else { None };
+            let hit = data.actions.iter().position(|a| {
+                let key = if a.menu == KeyMenu::None {
+                    if a.id.starts_with("pane.") != self.prefix {
+                        return false;
+                    }
+                    format!("{} {name}", a.leader)
+                } else if a.menu != menu {
+                    return false;
+                } else if number.is_some() {
+                    "1–9".to_owned()
+                } else {
+                    name.clone()
+                };
+                a.key == key || a.aliases.contains(&key)
+            });
+            self.end_menu();
+            if code != Esc {
+                if let Some(i) = hit {
+                    self.run_shortcut(i, number)
+                } else {
+                    self.session.note = format!("Nothing on {name}. Ctrl+Z then ? lists the keys.")
+                }
+            }
+        } else if !self.frame.right && self.frame.cursor.is_none() && self.nav.is_some() {
+            return self.frame_read_key(key);
         } else if self.keys.starts_workspace(key) || self.keys.starts_panes(key) {
             return false;
         } else if key.code == Char('l') && key.modifiers.contains(ratatui::crossterm::event::KeyModifiers::CONTROL) {
@@ -431,7 +493,120 @@ impl App {
         self.session.dirty = true;
         true
     }
+    fn end_menu(&mut self) {
+        self.prefix = false;
+        self.leader = false;
+        self.frame.buttons.clear();
+        self.frame.menu_offset = 0;
+        self.frame.menu_end = 0;
+        self.session.dirty = true;
+    }
+    fn run_shortcut(&mut self, index: usize, number: Option<usize>) {
+        let Some(data) = self.frame.data.as_ref() else { return };
+        let Some(a) = data.actions.get(index) else { return };
+        if let Some(reason) = &a.blocked {
+            self.session.note = reason.clone();
+            return;
+        }
+        let side = if self.frame.right { &data.panes.right } else { &data.panes.left };
+        match a.id.as_str() {
+            "pane.sidebar" | "workspace.sidebar" => {
+                self.frame_sidebar(self.frame.hidden);
+                self.frame.cursor = None;
+            }
+            "pane.enter_sidebar" | "workspace.enter_sidebar" => {
+                self.frame_sidebar(true);
+                self.frame.cursor = Some(0);
+            }
+            "workspace.conversations" | "workspace.projects" => {
+                let group = if a.id == "workspace.projects" { Group::Project } else { Group::State };
+                self.frame_sidebar(true);
+                self.request_frame(Request::Group(group));
+            }
+            "workspace.inbox" => self.frame_choose(Target::Inbox),
+            "workspace.usage" => self.frame_choose(Target::Tool(Page::Usage)),
+            "workspace.find" | "pane.commands" => self.open_palette(),
+            "pane.all_documents" => self.frame_choose(Target::Add(true)),
+            "pane.new_tab" => self.frame_choose(Target::Add(self.frame.right)),
+            "pane.close_document" => {
+                if let Some(t) = current(side) {
+                    self.frame_choose(Target::Close(t.clone()))
+                }
+            }
+            "pane.next_tab" | "pane.previous_tab" | "pane.number" | "pane.last_tab" => {
+                let Some(p) = side.panes.get(side.front as usize) else {
+                    self.session.note = "Open a tab first.".into();
+                    return;
+                };
+                let count = p.tabs.len();
+                let next = match a.id.as_str() {
+                    "pane.number" => number.unwrap_or(1) - 1,
+                    "pane.last_tab" => count - 1,
+                    "pane.next_tab" => (p.current as usize + 1) % count,
+                    _ => (p.current as usize + count - 1) % count,
+                };
+                if let Some(t) = p.tabs.get(next) {
+                    self.frame_choose(Target::Open(t.clone()))
+                } else {
+                    self.session.note = "There’s no tab there.".into()
+                }
+            }
+            "workspace.right_sidebar" => {
+                let open = !self.frame.right;
+                let kind = current(&data.panes.right).and_then(page_kind);
+                if !open && !self.leave_page() {
+                    return;
+                }
+                if open {
+                    if let Some(k) = kind {
+                        if !self.open_page(&k) {
+                            return;
+                        }
+                    } else {
+                        self.frame.picker = Some(0)
+                    }
+                } else {
+                    self.frame.picker = None
+                }
+                self.frame.right = open;
+                self.request_frame(Request::Change(Action::Right { open }));
+            }
+            "pane.shortcuts" => self.leader_key('?'),
+            "pane.worktrees" => self.leader_key('w'),
+            "pane.focus_tree" => self.leader_key('f'),
+            "pane.terminal" => self.leader_key('o'),
+            "pane.read" => self.enter_nav(),
+            "pane.browse_files" => self.document_key('g'),
+            "pane.split_terminal" => self.terminal_key('T'),
+            "pane.new_shell" | "workspace.shell" => self.terminal_key('C'),
+            id => {
+                let name = id.trim_start_matches("workspace.").replace('_', "-");
+                if let Some(c) = mallee::keys::workspace_action(&name) {
+                    self.leader_key(c)
+                } else {
+                    self.session.note = format!("{} isn’t available in this view yet.", a.name)
+                }
+            }
+        }
+    }
     pub(super) fn frame_mouse(&mut self, event: MouseEvent) -> bool {
+        if self.uses_frame() && (self.prefix || self.leader) {
+            match event.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let hit =
+                        self.frame.buttons.iter().find(|(r, _)| r.contains((event.column, event.row).into())).map(|(_, i)| *i);
+                    self.end_menu();
+                    if let Some(i) = hit {
+                        self.run_shortcut(i, None)
+                    }
+                }
+                MouseEventKind::ScrollUp => self.frame.menu_offset = self.frame.menu_offset.saturating_sub(1),
+                MouseEventKind::ScrollDown => self.frame.menu_offset = (self.frame.menu_offset + 1).min(self.frame.menu_end),
+                _ => {}
+            }
+            self.session.dirty = true;
+            return true;
+        }
         if !self.uses_frame()
             || self.address.is_some()
             || self.stop.is_some()
@@ -727,4 +902,65 @@ fn frame_sizes() {
     assert_eq!(dimensions(80, 0, false, true), (0, 80));
     assert_eq!(dimensions(170, 0, false, true), (43, 50));
     assert_eq!(dimensions(120, 0, true, true), (0, 48));
+}
+
+pub(super) fn menu(app: &mut App, f: &mut Frame) {
+    let Rect { width, height, .. } = f.area();
+    if width < 60 || height < 18 {
+        return;
+    }
+    let window = &mut app.frame;
+    let Some(data) = window.data.as_ref() else { return };
+    let menu = if app.prefix { KeyMenu::Q } else { KeyMenu::Space };
+    let mut groups: Vec<(&str, Vec<(usize, &Shortcut)>)> = Vec::new();
+    for (index, a) in data.actions.iter().enumerate().filter(|(_, a)| a.menu == menu) {
+        if groups.last().is_none_or(|g| g.0 != a.group) {
+            groups.push((&a.group, Vec::new()))
+        }
+        groups.last_mut().unwrap().1.push((index, a));
+    }
+    if groups.is_empty() {
+        return;
+    }
+    let cols = groups.len().min((width / 30) as usize);
+    let col = width / cols as u16;
+    let rows = |chunk: &[(&str, Vec<(usize, &Shortcut)>)]| chunk.iter().map(|g| g.1.len()).max().unwrap_or(0) + 2;
+    let total = groups.chunks(cols).map(rows).sum::<usize>() - 1;
+    let room = total.min(height as usize * 2 / 3 - 2);
+    let y = height - room as u16 - 2;
+    window.menu_end = total - room;
+    window.menu_offset = window.menu_offset.min(window.menu_end);
+    window.buttons.clear();
+    let area = Rect::new(0, y, width, height - y);
+    f.render_widget(ratatui::widgets::Clear, area);
+    f.buffer_mut().set_style(area, Style::default().bg(view::MENU_BG));
+    line(f, 0, y, width, &"─".repeat(width as usize), RULE);
+    let mut top = 0;
+    for chunk in groups.chunks(cols) {
+        for (column, (name, items)) in chunk.iter().enumerate() {
+            let x = column as u16 * col + 2;
+            for row in 0..=items.len() {
+                let Some(at) = (top + row).checked_sub(window.menu_offset).filter(|n| *n < room) else {
+                    continue;
+                };
+                let py = y + 1 + at as u16;
+                if row == 0 {
+                    line(f, x, py, col - 2, name, view::HOME_META.bold());
+                    continue;
+                }
+                let (index, item) = items[row - 1];
+                let muted = item.blocked.is_some();
+                let key = match item.key.as_str() {
+                    "Space" => "␣",
+                    "Enter" => "⏎",
+                    other => other,
+                };
+                line(f, x, py, 5, key, if muted { view::HOME_META } else { view::home_key().bold() });
+                line(f, x + 5, py, col - 7, &item.name, if muted { view::HOME_META } else { view::HOME_TEXT });
+                window.buttons.push((Rect::new(x, py, col - 2, 1), index));
+            }
+        }
+        top += rows(chunk);
+    }
+    line(f, 2, height - 1, width - 2, if window.menu_end > 0 { "Esc close  ↑ ↓ scroll" } else { "Esc close" }, view::HOME_META);
 }

@@ -404,12 +404,23 @@ impl App {
         true
     }
 
-    /// A key for the shell that has them: F12, or ⌃\\ as in an agent's own screen, gives them back.
+    /// In the new layout only the pane leader can take a key from a running program.
     pub(super) fn shell_key(&mut self, key: KeyEvent) -> bool {
         if self.tabs.typing.is_none() { return false; }
-        if key.code == KeyCode::F(12) || key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('\\' | '4')) {
+        if self.layout.new_layout {
+            if self.keys.starts_panes(key) {
+                self.prefix = !self.prefix;
+                self.session.dirty = true;
+                if self.prefix { return true; }
+                // A repeated leader belongs to the program in this shell.
+            } else if self.prefix {
+                return false;
+            }
+        } else if key.code == KeyCode::F(12) || key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('\\' | '4')) {
             self.term_act(Act::Leave);
-        } else if let Some(name) = tmux_key(key) {
+            return true;
+        }
+        if let Some(name) = tmux_key(key) {
             self.to_shell(|target| tmux::run(&["send-keys", "-t", target].into_iter().chain(name.iter().map(String::as_str)).collect::<Vec<_>>()).map(|_| ()));
         }
         true
@@ -582,7 +593,7 @@ impl App {
         };
         button("×", Act::Hide);
         if stop { button("Stop", Act::Stop); }
-        if typing { button("‹ Back  F12", Act::Leave); }
+        if typing { button(if self.layout.new_layout { "‹ Back" } else { "‹ Back  F12" }, Act::Leave); }
         let head_w = right.saturating_sub(area.x);
         // a piece that has no room is left out whole, from the end
         let mut used = 0;
@@ -716,6 +727,17 @@ mod tests {
         let line = std::fs::read_to_string(home.join("line")).unwrap();
         assert!(line.contains("paste-buffer") && line.contains("-t =mallee-shell-one:") && !line.contains("kettle"), "{line}");
         assert_eq!(std::fs::read_to_string(home.join("input")).unwrap(), "kettle forty;");
+        app.layout.new_layout = true;
+        let q = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+        assert!(app.shell_key(q) && app.prefix);
+        assert!(!app.shell_key(KeyCode::Char('h').into()));
+        assert!(app.shell_key(q) && !app.prefix);
+        for c in ['z', 'w'] {
+            assert!(app.shell_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)));
+        }
+        let sent = std::fs::read_to_string(home.join("line")).unwrap();
+        assert_eq!(sent.matches("-- C-q").count(), 1, "{sent}");
+        assert!(sent.contains("-- C-z") && sent.contains("-- C-w"), "{sent}");
     }
 
     #[test]

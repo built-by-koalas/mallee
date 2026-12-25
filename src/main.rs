@@ -8146,6 +8146,7 @@ impl App {
             }
             KeyCode::Esc if self.recap_open => self.recap_open = false,
             KeyCode::Esc if self.takes_back_held() => self.recover_draft(),
+            KeyCode::Esc if self.uses_frame() && self.layout.vim_keys && !self.shown.is_empty() => self.frame_read(),
             KeyCode::Esc if self.session.working() || self.session.passing() => self.session.interrupt(),
             // at rest, with vim's keys on: esc reads the conversation as vim does, or edits the card's words so
             KeyCode::Esc if self.layout.vim_keys && self.input.text.is_empty() && !self.shown.is_empty() => self.enter_nav(),
@@ -9594,7 +9595,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 _ => app.tabs.typing = None,
             }
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
-            if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
+            if app.uses_frame() && (app.prefix || app.leader) { frame::menu(app, f); }
+            else if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
             if let Some(help) = &mut app.help { view::help(help, &app.keys, app.layout.vim_keys, f); }
             if let Some(edit) = &app.layout_edit { view::layout_editor(app, edit, f); }
             if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
