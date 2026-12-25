@@ -62,3 +62,8 @@
 /* What the person chose, or the computer has: looks.ts. */
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
+
+[data-new-layout] {
+  --read: 15px; --read-l: 23px; --title: 19px; --code-size: 12.5px;
+  --row-radius: 6px; --button-radius: 7px; --card-radius: 9px; --menu-radius: 10px; --dialog-radius: 12px;
+}

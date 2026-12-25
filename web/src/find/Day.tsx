@@ -181,9 +181,9 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
 }
 
 /** Under Usage, in the list. */
-export function FindRow() {
+export function FindRow({label = "Find"}: {label?:string}) {
   const here = useContext(Here);
-  return here ? <button type="button" class="row" aria-haspopup="dialog" onClick={here.find}><Icon of="find" /><span class="name">Find</span><kbd class="count">{here.mac ? "⌘K" : "Ctrl K"}</kbd></button> : null;
+  return here ? <button type="button" class="row" aria-haspopup="dialog" onClick={here.find}><Icon of="find" /><span class="name">{label}</span><kbd class="count">{here.mac ? "⌘K" : "Ctrl K"}</kbd></button> : null;
 }
 
 /** At the foot of the list. */

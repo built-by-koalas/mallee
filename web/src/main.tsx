@@ -222,7 +222,7 @@ class Page implements Does {
     if (id !== undefined) {
       const thread = find(this.world.threads, id)?.thread ?? id;
       if (this.world.open?.thread !== thread || this.glanced !== (to.at === "inbox")) this.open(thread, false);
-    } else if (this.world.open) {
+    } else if (this.world.open && (!this.world.newLayout || to.at === "new")) {
       this.world = close(this.world);
       void this.link.ask("home", {});
     }

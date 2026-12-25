@@ -10,6 +10,7 @@ export type Route =
   | { at: "inbox"; thread?: ThreadId }
   | { at: "build"; thread?: ThreadId }
   | { at: "apps"; app?: string; page?: string }
+  | { at: "machines" }
   | { at: "usage" }
   | { at: "start" };
 
@@ -33,6 +34,7 @@ export function route(path: string): Route {
       return name ? { at: "inbox", thread: name } : { at: "inbox" };
     case "apps":
       return { at: "apps", ...(name && { app: name }), ...(second && { page: second }) };
+    case "machines":
     case "usage":
     case "start":
       return { at: kind };

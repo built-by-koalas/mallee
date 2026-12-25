@@ -1,0 +1,67 @@
+[data-new-layout] {
+  display:flex; height:100%; overflow:hidden; color:var(--t2);
+  font-size:var(--ui); line-height:var(--ui-l);
+}
+[data-new-layout] > .main { flex:1; container: pane / inline-size; overflow:hidden; }
+[data-new-layout] > .main[hidden], [data-new-layout] > main > .top { display:none }
+[data-new-layout] > aside { border-left:1px solid var(--line) }
+[data-new-layout][data-single=false]:has(aside) > main { flex:2; min-width:380px }
+[data-new-layout][data-single=false] > aside { flex:3 }
+[data-new-layout] :focus-visible { outline:2px solid var(--tint); outline-offset:-2px }
+.frame-side {
+  width:288px; flex:none; padding:8px; display:flex; flex-direction:column;
+  background:var(--side); border-right:1px solid var(--line);
+}
+.frame-side button, .frame-pages button, .frame-icon, .frame-new, .frame-tab button {
+  flex:none; height:32px; display:flex; align-items:center; gap:8px; padding:0 8px;
+  border-radius:var(--row-radius); min-width:0; color:inherit; cursor:pointer;
+}
+.frame-side button:hover, .frame-pages button:hover, .frame-icon:hover, .frame-new:hover, .frame-tab:hover {background:var(--hov)}
+.frame-side button[aria-current=true], .frame-tab:has([aria-selected=true]) {background:var(--sel); color:var(--t1)}
+.frame-side :is(.logo,.icon,.koala), .tab-bar :is(.logo,.icon) {flex:none;width:16px;height:16px}
+.frame-side .frame-search {display:flex;gap:4px;margin-bottom:8px}
+.frame-search .row {flex:1;background:var(--bg);border:1px solid var(--line);border-radius:var(--button-radius)}
+.frame-search kbd, .frame-count, .frame-heading button {margin-left:auto}
+.frame-tree {overflow:auto;flex:1;margin-bottom:8px;border-bottom:1px solid var(--line)}
+.frame-tree > button, .frame-pages button {width:100%}
+.frame-heading {display:flex;align-items:center;margin:16px 0 0;padding-left:8px}
+.frame-heading, .frame-side small, .frame-search kbd {font-size:var(--small);line-height:var(--small-l);color:var(--t3);font-weight:400}
+.frame-project, .frame-worktree, .frame-side [aria-current=true] {font-weight:600}
+.frame-side small, .frame-name {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.frame-mark {color:var(--t3)}
+.frame-mark.working {color:var(--tint-t)}
+.frame-count, .frame-mark.asks {color:var(--wait)}
+.frame-mark.failed {color:var(--fail)}
+.tab-bar, .tab-strip, .frame-tab {display:flex;align-items:center;gap:2px}
+.tab-bar {height:44px;padding:0 8px;flex:none}
+.tab-strip {flex:1;height:100%;overflow:auto hidden;scrollbar-width:none}
+.frame-icon {width:32px;justify-content:center}
+.frame-tab {position:relative; flex:none; border-radius:var(--row-radius); color:var(--t2)}
+.frame-tab button {height:28px;gap:6px;padding:0 0 0 10px}
+.frame-tab button+button {padding:0 6px 0 0;opacity:0}
+.frame-tab:is(:hover,:has([aria-selected=true])) button+button {opacity:1}
+.frame-tab .frame-name {max-width:220px}
+.frame-tab:has([aria-selected=true])::after {content:"";position:absolute;inset:auto 0 -8px;height:2px;background:var(--line)}
+[data-focus=left] main, [data-focus=right] aside {
+  & .frame-tab:has([aria-selected=true])::after {background:var(--tint)}
+}
+.frame-new {margin:auto}
+.frame-pages {padding:12px;overflow:auto}
+.frame-error {position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--pop);box-shadow:var(--float);padding:12px;border-radius:var(--menu-radius)}
+[data-new-layout] main :is(.column,.dock) {--pad:32px;max-width:calc(var(--talk) + 2 * var(--pad));padding-inline:var(--pad)}
+@container pane (width < 600px) {
+  [data-new-layout] main :is(.column,.dock) {--pad:20px}
+}
+@container pane (width < 520px) {
+  .frame-tab .frame-name {max-width:118px}
+}
+@media (max-width:720px) {
+  .frame-side {width:100%;border:0}
+  .frame-side button, .frame-pages button {height:44px}
+  .frame-tab button, .tab-bar .frame-icon {height:36px}
+  .frame-tab .frame-name {max-width:104px}
+  .frame-tab:has([aria-selected=true])::after {bottom:-4px}
+  [data-new-layout] main :is(.column,.dock) {--pad:16px}
+}
+[data-new-layout] > aside > .top:has(h1):not(:has(.sign)) {display:none}
+[data-new-layout] .frame-tree {scroll-padding:4px}

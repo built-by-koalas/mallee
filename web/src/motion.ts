@@ -4,15 +4,30 @@
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
-const OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
+export const OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
 export const IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)";
 
 const less = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : undefined;
 const still = (): boolean => less?.matches === true;
 
-/** From there to where it stands. Nothing with reduced motion. */
-export function move(el: Element | null | undefined, from: Keyframe | Keyframe[], duration: number, easing = OUT): Animation | undefined {
-  if (!el || still()) return undefined;
+const moving = new WeakMap<Element, Animation>();
+/** Only the new frame opts into reversible, pointer-initiated transitions. */
+export function move(el: Element | null | undefined, from: Keyframe | Keyframe[], duration: number, easing = OUT, opening?: boolean): Animation | undefined {
+  if (!el) return undefined;
+  if (opening !== undefined) {
+    const prior=moving.get(el);
+    const rate=opening ? 1 : -1.25;
+    if(prior?.playState==="running"){
+      prior.updatePlaybackRate(rate);
+      return prior;
+    }
+    const frames=still()?[{opacity:0}]:Array.isArray(from)?from:[from];
+    const anim=el.animate([...frames,{}],{duration,easing});
+    if(!opening){anim.currentTime=duration;anim.playbackRate=rate}
+    moving.set(el,anim);
+    return anim;
+  }
+  if(still())return undefined;
   return el.animate([...(Array.isArray(from) ? from : [from]), {}], { duration, easing });
 }
 

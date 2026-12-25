@@ -297,7 +297,7 @@ export interface OpenState {
 }
 
 export interface Look { tools: "folded" | "expanded" | "hidden"; thoughts: "folded" | "expanded" | "hidden"; turn_stats: boolean }
-export interface LayoutTold { mode: "canvas" | "chat"; canvas: Look; chat: Look }
+export interface LayoutTold { new_layout?: boolean; mode: "canvas" | "chat"; canvas: Look; chat: Look }
 
 /** One line of the stream. An event with another name is passed over. */
 export type FromServer =

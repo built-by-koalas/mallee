@@ -30,6 +30,7 @@ export interface Open {
 }
 
 export interface World {
+  newLayout?: boolean;
   /** How many times a thread was asked for: only the last one's answer counts. */
   asks?: number;
   host?: string;
@@ -44,8 +45,10 @@ export interface World {
 
 export function apply(world: World, line: FromServer): World {
   switch (line.event) {
-    case "hello":
-      return { ...world, os: line.os };
+    case "hello": {
+      const { newLayout: _, ...rest } = world;
+      return { ...rest, os: line.os, ...(line.layout?.new_layout && { newLayout: true }) };
+    }
     case "home": {
       const { machines: _, stopped: __, ...rest } = world;
       return {

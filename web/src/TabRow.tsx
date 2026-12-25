@@ -1,0 +1,59 @@
+import { useLayoutEffect, useRef } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { Icon, Logo } from "./Marks.tsx";
+import type { Pane, PaneTab, SideRow, SideState } from "./wire.ts";
+
+export function Mark({state}:{state:SideState|null|undefined}) {
+  if (!state || state==="idle") return null;
+  const [sign,label] = {asks:["◆","Waiting on you"], working:["●","Working"], done:["✓","Done"], failed:["✕","Failed"], stopped:["■","Stopped"]}[state];
+  return <span class={"frame-mark "+state} role="img" aria-label={label}>{sign}</span>;
+}
+
+export function owner(tab:PaneTab|undefined, rows:SideRow[]) {
+  if (tab?.kind==="thread") return rows.find(r=>r.thread?.id===tab.id && r.thread.agent===tab.agent && r.thread.cwd===tab.cwd);
+}
+
+export function title(tab:PaneTab|undefined, rows:SideRow[]):string {
+  switch(tab?.kind){
+    case "thread": return owner(tab,rows)?.name || tab.id;
+    case "begin": return "New thread";
+    case "page": return typeof tab.page==="string" ? tab.page==="new" ? "New tab" : tab.page[0]!.toUpperCase()+tab.page.slice(1) : tab.page.app;
+    case "terminal": return "Terminal";
+    case "setup": return tab.app;
+    case "step": return tab.step;
+    case "file": return tab.path;
+    case "run": return rows.find(r=>r.id==="run:"+tab.run)?.name ?? tab.run;
+    case "note": case "design": return tab.name;
+    default: return "New tab";
+  }
+}
+
+export function TabRow({pane,rows,first,last,choose,close,add,label}:{
+  pane:Pane|undefined;rows:SideRow[];first?:ComponentChildren;last?:ComponentChildren;
+  choose:(t:PaneTab)=>void;close:(t:PaneTab)=>void;add:()=>void;label:string;
+}) {
+  const list=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({inline:"nearest",block:"nearest"})},[pane?.current,pane?.tabs.length]);
+  return <div class="tab-bar">{first}
+    <div class="tab-strip" ref={list} role="tablist" aria-label={label}>
+      {pane?.tabs.map((tab,i)=>{
+        const name=title(tab,rows), active=i===pane.current;
+        return <div class="frame-tab" key={JSON.stringify(tab)}>
+          <button role="tab" title={name} aria-selected={active} tabIndex={active?0:-1} onClick={()=>choose(tab)}
+            onKeyDown={e=>{
+              if(e.key==="Delete"){e.preventDefault();close(tab);return}
+              if(e.key!=="ArrowLeft" && e.key!=="ArrowRight")return;
+              e.preventDefault();
+              const n=pane.tabs.length;
+              list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[(i+(e.key==="ArrowLeft"?-1:1)+n)%n]?.focus();
+            }}>
+            {tab.kind==="thread"?<Logo agent={tab.agent}/>:<Icon of={tab.kind==="page" && tab.page==="inbox"?"inbox":tab.kind==="page"&&tab.page==="changes"?"changes":tab.kind==="terminal"?"command":"box"}/>}
+            <span class="frame-name">{name}</span><Mark state={owner(tab,rows)?.state}/>
+          </button>
+          <button aria-label={"Close "+name} tabIndex={-1} onClick={()=>close(tab)}><Icon of="close"/></button>
+        </div>
+      })}
+      <button class="frame-icon" aria-label={"Add to "+label} onClick={add}><Icon of="plus"/></button>
+    </div>{last}
+  </div>
+}

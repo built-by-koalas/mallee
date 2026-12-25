@@ -1525,7 +1525,11 @@ fn layout_told(source: &str, write: &str) -> Value {
         };
         json!({"tools": detail("tools"), "thoughts": detail("thoughts"), "turn_stats": t.and_then(|t| t.get("turn-stats")).and_then(|v| v.as_bool()).unwrap_or(true)})
     };
-    json!({"mode": mode, "canvas": look("canvas"), "chat": look("chat")})
+    let mut layout = json!({"mode": mode, "canvas": look("canvas"), "chat": look("chat")});
+    if file.get("new-layout").and_then(toml::Value::as_bool) == Some(true) {
+        layout["new_layout"] = true.into();
+    }
+    layout
 }
 
 /// All the child says, until it ends or nobody takes it.
@@ -2458,6 +2462,7 @@ mod told_tests {
         let plain = json!({"tools": "folded", "thoughts": "folded", "turn_stats": true});
         // nobody chose: Canvas, also where what there is can't be read
         assert_eq!(layout_told("", ""), json!({"mode": "canvas", "canvas": plain, "chat": plain}));
+        assert_eq!(layout_told("new-layout = true", "")["new_layout"], true);
         assert_eq!(layout_told("not toml [", "?")["mode"], "canvas");
         // a choice stays, wherever it was written
         assert_eq!(layout_told("", "chat\n")["mode"], "chat");

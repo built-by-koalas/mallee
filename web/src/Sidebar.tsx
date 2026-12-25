@@ -197,3 +197,41 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
     </>
   );
 }
+
+import type { SideRow, SideGroup } from "./wire.ts";
+import { Mark } from "./TabRow.tsx";
+
+export function Projects({rows,active,group,groupBy,select,fold,visit,hide}:{
+  rows:SideRow[];active:string|undefined;group:SideGroup;groupBy:(group:SideGroup)=>void;
+  select:(row:SideRow)=>void;fold:(row:SideRow)=>void;visit:(name:string)=>void;hide:(()=>void)|undefined;
+}) {
+  const waiting=rows.filter(r=>r.kind==="thread"&&r.state==="asks").length;
+  return <nav class="frame-side" aria-label="Projects" onKeyDown={e=>{
+    const buttons=[...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+    const i=buttons.indexOf(e.target as HTMLButtonElement);
+    const next=({j:i+1,k:i-1,ArrowDown:i+1,ArrowUp:i-1,g:0,G:buttons.length-1} as Record<string,number>)[e.key];
+    if(next!==undefined){e.preventDefault();buttons[next]?.focus()}
+    if(e.key==="l"){e.preventDefault();buttons[i]?.click()}
+  }}>
+    <div class="frame-search"><FindRow label="Search"/>{hide && <button class="frame-icon" aria-label="Hide sidebar" onClick={hide}><Icon of="close"/></button>}</div>
+    <button onClick={()=>visit("inbox")}><Icon of="inbox"/>Inbox{waiting>0 && <span class="frame-count"><Mark state="asks"/> {waiting}</span>}</button>
+    <button onClick={()=>visit("koala")}><Koala thinks={false}/>koala</button>
+    <div class="frame-tree">
+      <div class="frame-heading">{group==="project"?"Projects":"Threads"}
+        <button class="frame-icon" aria-label={group==="project"?"Group by state":"Group by project"} onClick={()=>groupBy(group==="project"?"state":"project")}><Icon of="updown"/></button>
+      </div>
+      {rows.filter(r=>!r.hidden).map(r=>{
+        const branch=["project","worktree","heading","more"].includes(r.kind);
+        return <button key={r.id} class={"frame-"+r.kind} style={{paddingInlineStart:8+12*r.depth}}
+          aria-current={!!active && active===r.address} title={r.name} aria-expanded={branch?!r.folded:undefined}
+          onClick={()=>branch?fold(r):select(r)} onKeyDown={e=>{if(e.key==="h"&&branch&&!r.folded)fold(r)}}>
+          {branch?<span aria-hidden="true">{r.folded?"▸":"▾"}</span>:r.agent?<Logo agent={r.agent}/>:<Icon of={r.kind==="new"?"plus":r.kind==="note"?"files":"box"}/>}
+          <Mark state={r.state}/><span class="frame-name">{r.name}</span>{r.note && <small>{r.note}</small>}
+        </button>
+      })}
+    </div>
+    {(["notes","apps","designs","machines","settings"] as const).map(page=><button key={page} onClick={()=>visit(page)}>
+      <Icon of={({notes:"files",apps:"box",designs:"canvas",machines:"laptop",settings:"sun"} as const)[page]}/>{page[0]!.toUpperCase()+page.slice(1)}
+    </button>)}
+  </nav>
+}

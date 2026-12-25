@@ -9,6 +9,7 @@ import { useFactories } from "./inbox/Factory.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { opensHere } from "./inbox/inbox.ts";
 import { Builder } from "./Builder.tsx";
+import { Frame } from "./Frame.tsx";
 import { Shell } from "./Shell.tsx";
 import { Apps } from "./Apps.tsx";
 import { Usage } from "./usage/Usage.tsx";
@@ -120,7 +121,18 @@ export function App({ world, status, route, projects, listed, came, now, does }:
     <Going.Provider value={does.go}>
       <Live.Provider value={up}>
       <Day ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
-      <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
+      {world.newLayout ? <>
+        <Frame {...{world, route, does, up, narrow}} conversation={id => <Page {...{world,now,does,up}} thread={id} />}
+          begin={project => <New project={project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />}
+          content={page => page === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.at === "inbox" ? route.thread : undefined} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
+            : page === "changes" && open ? <Work {...(onSay && {onSay})} thread={open.thread} title={row ? nameOf(row) : (open.state?.title ?? "")} ask={does.ask} up={up && !open.asked} mark={JSON.stringify(open.state?.files ?? [])} {...(route.at==="changes" && route.file !== undefined && {file:route.file})} />
+            : page === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
+            : page === "apps" ? <Apps route={route.at==="apps" ? route : {at:"apps"}} ask={does.ask} up={up} />
+            : page === "build" ? <Builder ask={does.ask} up={up} threads={(world.threads ?? []).map(t=>({id:t.thread,title:nameOf(t)}))} add={onSay} />
+            : page === "machines" ? world.machines?.map(m=><p key={m.name}>{m.name}</p>)
+            : page === "start" ? <Start {...(world.os && {os:world.os})} agents={world.agents} ask={does.ask} up={up} go={does.go} /> : undefined} />
+        <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />
+      </> : <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
         <Sidebar runs={runs} agents={world.agents} ask={does.ask} over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />
         <main class="main" tabIndex={-1}>
@@ -144,7 +156,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
         <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />
         <p class="hidden" role="status">{up && here && !here.refused ? hears(here, row) : ""}</p>
-      </div>
+      </div>}
       </Day>
       </Live.Provider>
     </Going.Provider>

@@ -6,7 +6,73 @@ import { inChat } from "./chat.mjs";
 
 const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
 const AT = process.env.AT ?? "http://127.0.0.1:5173";
-const browser = inChat(await pw[process.env.BROWSER ?? "chromium"].launch());
+const browser = inChat(await pw[process.env.BROWSER ?? "chromium"].launch({channel:process.env.CHANNEL}));
+
+// FRAME_URL is a fresh loopback address from an isolated mallee web --no-open
+// with New layout on, fixture histories and no waiting questions.
+if (process.env.FRAME_URL) {
+  const url = new URL(process.env.FRAME_URL);
+  assert.equal(url.hostname, "127.0.0.1");
+  assert.equal(process.env.CHANNEL,"chrome");
+  const p = await browser.fresh();
+  p.setDefaultTimeout(6000);
+  const errors=[];
+  p.on("pageerror", e=>errors.push(e.message));
+  p.on("console", m=>{ if (["error","warning"].includes(m.type())) errors.push(m.text()); });
+  const button = name => p.getByRole("button", {name,exact:true});
+  const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
+  const side = p.locator("nav.frame-side");
+  const tools = p.locator("aside[aria-label]");
+  try {
+    await p.setViewportSize({width:1440,height:900});
+    await p.goto(url.href);
+    await p.locator("main [role=tab]").first().waitFor();
+    await chord("b"); await side.waitFor({state:"hidden"});
+    await chord("e"); await side.waitFor();
+    await chord("l"); await button("Group by project").waitFor();
+    await chord("p"); await button("Group by state").waitFor();
+    await chord("i"); await tools.waitFor();
+    await chord("i"); await tools.waitFor({state:"hidden"});
+    await button("Hide sidebar").click();
+    await button("Show sidebar").click();
+    await button("Group by state").click();
+    await button("Group by project").click();
+    for(const name of ["Inbox","Apps","Machines"]) {
+      await button(name).click();
+      await tools.getByRole("tab",{name,selected:true}).waitFor();
+    }
+    await button("Close the right side").click();
+    await tools.waitFor({state:"hidden"});
+    await button("Open the right side").click();
+    await tools.getByRole("tab",{name:"Machines",selected:true}).waitFor();
+    for(const [width,height] of [[1440,900],[1180,760],[390,844]]) {
+      await p.setViewportSize({width,height});
+      if(width===390)await side.getByRole("button",{name:"Hide sidebar"}).click();
+      for(const colorScheme of ["light","dark"]) {
+        await p.emulateMedia({colorScheme});
+        await p.evaluate(()=>document.fonts.ready);
+        assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+        if(width===390) {
+          const tabs=tools.getByRole("tablist");
+          assert(await tabs.evaluate(el=>el.scrollWidth>el.clientWidth));
+          await button("Back to the agent").click();
+          await p.locator("main [role=tab]").first().waitFor();
+          await button("Open the right side").click();
+          await tools.waitFor();
+        }
+      }
+    }
+    await tools.getByRole("tab",{name:"Machines"}).focus();
+    await p.keyboard.press("ArrowLeft");
+    await p.keyboard.press("Enter");
+    await tools.getByRole("tab",{name:"Apps",selected:true}).waitFor();
+    await p.keyboard.press("Delete");
+    await tools.getByRole("tab",{name:"Apps"}).waitFor({state:"detached"});
+    assert.deepEqual(errors,[]);
+    console.log("ok     Frame");
+  } finally { await browser.close(); }
+  process.exit(0);
+}
 
 async function open(path) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
