@@ -73,6 +73,7 @@ impl Home {
         machines.extend(self.links.iter().map(|l| {
             let mut m = l.places.clone().unwrap_or_else(|| json!({"projects": [], "agents": []}));
             (m["name"], m["state"]) = (json!(l.name), json!(l.state));
+            if let Some(at) = l.offline_since && crate::api::side::enabled() { m["offline_since"] = json!(at); }
             serve::say_missing(&mut m["agents"], &l.name);
             m
         }));
