@@ -38,6 +38,12 @@ pub enum Kind {
     New,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RemotePane {
+    pub target: String,
+    pub pane: String,
+    pub offline: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Row {
     pub kind: Kind,
     pub depth: u8,
@@ -47,6 +53,8 @@ pub struct Row {
     pub agent: Option<String>,
     pub thread: Option<ThreadKey>,
     pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemotePane>,
     pub pinned: bool,
     pub state: Option<State>,
     pub folded: bool,
@@ -67,6 +75,7 @@ impl Row {
             agent: None,
             thread: None,
             machine: None,
+            remote: None,
             pinned: false,
             state: None,
             folded: false,
@@ -331,6 +340,11 @@ impl Backend {
                             w.name.clone(),
                         );
                         row.machine = Some(m.name.clone());
+                        row.remote = Some(RemotePane {
+                            target: format!("{}@{}", tree.name, m.name),
+                            pane: w.pane.clone(),
+                            offline: tree.unreachable || m.answers != Some(true),
+                        });
                         row.agent = Some(w.agent.clone());
                         row.thread = Some(ThreadKey {
                             agent: w.agent.clone(),
