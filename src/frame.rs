@@ -33,6 +33,7 @@ enum Request {
     Refresh,
     Answer(Box<Command>),
     Preview(String, bool, mpsc::Sender<Vec<Line<'static>>>),
+    Import(String, u64, mpsc::Sender<Result<Reply, String>>),
     Execute(Box<Command>, mpsc::Sender<Result<Reply, String>>),
     Mode(String),
     Place(bool, u16, u16),
@@ -113,6 +114,13 @@ impl Worker {
                         }
                         Request::Preview(path, before, tx) => {
                             let _ = tx.send(changes::preview(&root, &path, before));
+                            backend.panes(&root, None)?.0
+                        }
+                        Request::Import(folder, revision, tx) => {
+                            let path = std::path::Path::new(&root).join(folder);
+                            let result = mallee::apps::Edit::from_folder(&path)
+                                .and_then(|edit| backend.execute(Command::Edit { revision, edit }));
+                            let _ = tx.send(result);
                             backend.panes(&root, None)?.0
                         }
                         Request::Execute(command, tx) => {

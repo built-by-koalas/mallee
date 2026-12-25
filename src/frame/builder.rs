@@ -49,6 +49,7 @@ impl View {
 }
 #[derive(Clone)]
 enum Input {
+    Folder,
     Describe,
     Task(String),
     Field(String, String, Field),
@@ -57,6 +58,7 @@ enum Input {
 impl Input {
     fn label(&self) -> &str {
         match self {
+            Self::Folder => "Folder containing mallee.toml",
             Self::Describe => "Describe a change",
             Self::Task(_) => "What should it do?",
             Self::Source => "App text",
@@ -307,6 +309,18 @@ impl App {
                     }
                     let text = l.text.text.clone();
                     match what {
+                        Input::Folder => {
+                            if text.trim().is_empty() {
+                                l.note = "Enter the app folder.".into();
+                                return true;
+                            }
+                            let (tx, rx) = mpsc::channel();
+                            l.waiting = Some(rx);
+                            l.open = true;
+                            let revision = l.revision;
+                            self.request_frame(Request::Import(text, revision, tx));
+                            return true;
+                        }
                         Input::Describe => Command::Suggest { revision: l.revision, words: text },
                         Input::Field(factory, step, field) => Command::Edit {
                             revision: l.revision,
@@ -415,6 +429,7 @@ impl App {
             match key.code {
                 Up | Char('k') => l.index = l.index.saturating_sub(1),
                 Down | Char('j') => l.index = (l.index + 1).min(n),
+                Char('f') => l.write(Input::Folder, "", revision),
                 Char('r') if l.index < n => l.write(Input::Task(d.apps[l.index].manifest.id.clone()), "", revision),
                 Enter | Char('n' | 'e') => {
                     l.open = true;
@@ -582,7 +597,8 @@ fn popup(f: &mut Frame, r: Rect, l: &Local) {
                 rows.push(format!("May use   {}", summary.may_use.join(", ")))
             }
             if !summary.new_permissions.is_empty() {
-                rows.push(format!("New permissions   {:?}", summary.new_permissions))
+                let names = summary.new_permissions.iter().map(|p| format!("{p:?}").to_ascii_lowercase()).collect::<Vec<_>>();
+                rows.push(format!("New permissions   {}", names.join(", ")))
             }
             rows.push("New runs use this version.".into());
             if summary.running > 0 {
@@ -754,7 +770,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, page: &Page) {
                 if active { view::home_key() } else { view::HOME_TEXT },
             )
         }
-        hint = "↑↓ app  Enter edit  n New app  r Run  Esc back to the agent";
+        hint = "↑↓ app  Enter edit  n New app  f Add from a folder  r Run  Esc back";
     } else if let Page::App(id) = page {
         if *id != d.manifest.id {
             line(f, x, y, w, &format!("Enter to open {id} for editing"), view::HOME_TEXT);

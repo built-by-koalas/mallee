@@ -1,5 +1,6 @@
 """Drive the opt-in app builder from a private, fictional terminal."""
 import json
+from pathlib import Path
 import sys
 from frame_terminal import ui
 
@@ -31,6 +32,30 @@ def play():
             return s.wait(text,gone,secs=7)
         s.keys("C-z","e","G","Up","Up","Up","Enter")
         wait("No apps yet")
+        if "--import" in sys.argv:
+            folder = ui.HOME/"code/sydney/example"
+            folder.mkdir()
+            source = (Path(__file__).resolve().parents[1]/"examples/apps/brief/mallee.toml").read_text()
+            manifest = folder/"mallee.toml"
+            manifest.write_text(source)
+            s.keys("f")
+            wait("Folder containing mallee.toml")
+            s.keys("lit:example","Enter")
+            wait("Not installed")
+            s.keys("I")
+            wait("New permissions")
+            assert "records" in s.text() and "factories" in s.text()
+            s.keys("Enter")
+            wait("Not installed","Install these changes?")
+            assert not ui.run_api(op="sync")["apps"]
+            s.keys("I")
+            wait("Install these changes?")
+            s.keys("Right","Enter")
+            wait("Installed. Nothing started.")
+            assert ui.run_api(op="sync")["apps"][0]["manifest"]["id"]=="brief"
+            assert manifest.read_text()==source
+            print("Imported a local folder after reviewing permissions",ui.COLS)
+            return
         s.keys("n")
         wait("Not installed")
         initial=ui.run_api(op="draft")["source"]
