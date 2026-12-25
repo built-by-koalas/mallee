@@ -2658,6 +2658,9 @@ fn machine_snapshots_do_not_wait_for_a_hanging_peer() {
     fs::write(dir.join("projects"),format!("{}\n",root.display())).unwrap();
     fs::write(dir.join("tui.toml"),"new-layout = true\n").unwrap();
     fs::write(dir.join("runtimes.json"),r#"[{"name":"fast","ssh":"fast.invalid"},{"name":"slow","ssh":"slow.invalid"}]"#).unwrap();
+    let linked = root.parent().unwrap().join("linked");
+    assert!(Command::new("git").current_dir(&root).args(["worktree","add","-q","-b","demo"])
+        .arg(&linked).status().unwrap().success());
     let ssh=root.join("ssh");
     fs::write(&ssh,r#"#!/bin/sh
 case "$*" in
@@ -2690,6 +2693,10 @@ esac
         std::thread::sleep(Duration::from_millis(5));
     }
     let side=c.call(json!({"op":"side","group":"project"}));
+    let trees: Vec<_> = side.as_array().unwrap().iter()
+        .filter(|r| r["kind"]=="worktree" && r["machine"].is_null())
+        .map(|r| r["note"].as_str().unwrap()).collect();
+    assert_eq!(trees, ["main", "demo"]);
     let sample=side.as_array().unwrap().iter().find(|r| r["name"]=="Sample").unwrap();
     assert_eq!(sample["remote"],json!({"target":"@fast","pane":"%1","offline":false}));
     let mut snapshot=||c.call(json!({"op":"sync"}))["workspace"]["machines"].clone();
