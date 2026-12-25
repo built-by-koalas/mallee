@@ -276,6 +276,7 @@ impl Worker {
 }
 #[derive(Clone)]
 enum Target {
+    OpenFolder,
     Build(String),
     Run(runs::Hit),
     Focus,
@@ -711,6 +712,7 @@ impl App {
         self.frame.zoom = false;
         self.tabs.typing = None;
         match target {
+            Target::OpenFolder => self.pending_projects = Some(crate::projects::Start::Folder),
             Target::Build(id) => self.builder_click(id),
             Target::Run(hit) => self.run_click(hit),
             Target::Focus => self.toggle_focus(),
@@ -904,6 +906,11 @@ impl App {
         self.session.dirty = true;
         true
     }
+    fn first_folder(&self) -> bool {
+        self.opened_in.is_some() && self.is_koala() && self.welcome() && self.input.text.is_empty()
+            && self.frame.data.as_ref().is_some_and(|d| d.panes.left.panes.is_empty()
+                && d.machines.first().is_some_and(|m| m.projects.is_empty()))
+    }
     pub(super) fn frame_key(&mut self, key: KeyEvent) -> bool {
         use KeyCode::*;
         if !self.uses_frame() || self.frame.data.is_none() {
@@ -919,6 +926,10 @@ impl App {
             return true;
         }
         if !self.prefix && !self.leader && self.frame.picker.is_none() && self.frame.cursor.is_none() && self.frame.focus.mode.is_none() {
+            if !self.frame.right && self.first_folder() && key.code == Enter {
+                self.frame_choose(Target::OpenFolder);
+                return true;
+            }
             if !self.frame.right && self.frame.docs.selected && key.code==Esc && self.input.text.is_empty() {
                 self.frame.right=true;
                 return true;
@@ -1600,6 +1611,15 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
     let Rect { x, y, width: w, height: h } = area;
     if front && app.frame.picker.as_ref().is_some_and(|p| !p.right) {
         picker::draw(&mut app.frame, f, area);
+    } else if tab.is_none() && front && app.first_folder() {
+        line(f,x+5,y+3,w-6,"No projects yet",view::HOME_TEXT.bold());
+        let words="A project is a folder your agents work in. It doesn't need git.";
+        f.render_widget(ratatui::widgets::Paragraph::new(words).style(view::HOME_META)
+            .wrap(ratatui::widgets::Wrap { trim: true }),Rect::new(x+5,y+5,w-6,3));
+        let button=Rect::new(x+5,y+8,19,1);
+        line(f,button.x,button.y,button.width,"Enter Open a folder",view::home_key());
+        app.frame.targets.push((button,Target::OpenFolder));
+        line(f,x+2,y+h-1,w-3,"Enter open a folder  ⌃C quit",view::HOME_META);
     } else if let Some(Tab::Setup {app:id}) = tab {
         builder::settings(app,f,area,id);
     } else if let Some(Tab::Step {run,step,..}) = tab {

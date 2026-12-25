@@ -6,6 +6,33 @@ from frame_terminal import ui
 def play():
     ui.COLS=int(sys.argv[2])
     ui.ROWS=50 if ui.COLS==200 else 30
+    if "--first" in sys.argv:
+        from runs_web import empty_home
+        empty_home()
+        s=ui.Screen(ui.HOME,start="koala")
+        try:
+            s.wait("No projects yet",secs=12)
+            s.shot("no-projects")
+            if "--mouse" in sys.argv:
+                y,line=next((n,line) for n,line in enumerate(s.text().splitlines(),1) if "Enter Open a folder" in line)
+                x=line.index("Open a folder")+2
+                s.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+            else:
+                s.keys("Enter")
+            s.wait("Open folder",secs=6)
+            s.keys("lit:~/Library demo","Enter")
+            s.wait("What should claude work on?",secs=12)
+            s.shot("first-thread")
+            s.keys("lit:Describe the library","Enter")
+            s.wait("Done: Describe the library",secs=18)
+            s.shot("first-answer")
+            import json
+            messages=(ui.HOME/"told").read_text().splitlines()
+            assert [json.loads(m)[1] for m in messages]==["Describe the library"]
+            print("First folder and exactly one reply",ui.COLS)
+        finally:
+            s.close()
+        return
     ui.make_home()
     s=ui.new_frame(outside="--outside" in sys.argv)
     try:

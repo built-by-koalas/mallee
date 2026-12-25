@@ -9074,11 +9074,18 @@ fn run() -> Result<(), String> {
     let watch = Arc::new(Mutex::new((args.dash || opened.home(), String::new(), Vec::new(), Vec::new())));
     // the repository's worktrees and mallee's agents in them, as mallee finds them every few seconds
     let project = opened_in.as_ref().map_or(root.clone(), |p| p.to_string_lossy().into_owned());
+    let launcher = opened_in.is_some() && mallee::api::side::enabled();
     let (wtx, wroot, local_watch) = (tx.clone(), project.clone(), watch.clone());
     thread::spawn(move || {
         // this folder's project is put first among those mallee keeps, off the screen's way (it reads
         // git); the others are places to go
-        let here = alone::opened(&config_file("projects"), &wroot);
+        let cwd = Path::new(&wroot);
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let here = if launcher && alone::app_projects(cwd, vec![], &home, Vec::new).is_empty() {
+            String::new()
+        } else {
+            alone::opened(&config_file("projects"), &wroot)
+        };
         let (mut list, mut listed, mut asked) = (vec![], None::<Instant>, false);
         loop {
             let others: Vec<String> = alone::projects(&config_file("projects")).into_iter().filter(|p| *p != here).collect();
