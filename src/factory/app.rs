@@ -70,6 +70,40 @@ pub struct Route {
 }
 
 impl Factory {
+    pub(crate) fn workflow(&self) -> Workflow {
+        let steps: Vec<_> = self
+            .steps
+            .iter()
+            .map(|s| Step {
+                id: s.id.clone(),
+                title: s.title.clone(),
+                owner: if s.action == Action::Review {
+                    STARTER.into()
+                } else {
+                    s.owner.clone()
+                },
+                done: s.text.clone(),
+                optional: false,
+                gate: (s.action == Action::Review).then_some(Gate::Person),
+                on_fail: s.back.clone(),
+            })
+            .collect();
+        Workflow {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            origin: Origin::Reviewed,
+            machine: "local".into(),
+            limits: Limits {
+                automatic_returns: self.retries,
+                active_minutes: 1,
+            },
+            start: None,
+            steps,
+            roles: BTreeMap::new(),
+            checks: BTreeMap::new(),
+        }
+    }
+
     pub(crate) fn validate_routes(&self, version: u32) -> Result<(), String> {
         let mut ancestors = BTreeMap::<&str, std::collections::BTreeSet<&str>>::new();
         for (i, t) in self.steps.iter().enumerate() {
@@ -163,37 +197,7 @@ impl Job {
         stamp: String,
         request: String,
     ) -> Result<Self, String> {
-        let steps: Vec<_> = factory
-            .steps
-            .iter()
-            .map(|s| Step {
-                id: s.id.clone(),
-                title: s.title.clone(),
-                owner: if s.action == Action::Review {
-                    STARTER.into()
-                } else {
-                    s.owner.clone()
-                },
-                done: s.text.clone(),
-                optional: false,
-                gate: (s.action == Action::Review).then_some(Gate::Person),
-                on_fail: s.back.clone(),
-            })
-            .collect();
-        let workflow = Workflow {
-            id: factory.id.clone(),
-            title: factory.title.clone(),
-            origin: Origin::Reviewed,
-            machine: "local".into(),
-            limits: Limits {
-                automatic_returns: factory.retries,
-                active_minutes: 1,
-            },
-            start: None,
-            steps,
-            roles: BTreeMap::new(),
-            checks: BTreeMap::new(),
-        };
+        let workflow = factory.workflow();
         let steps = workflow
             .steps
             .iter()
