@@ -147,6 +147,12 @@ if (process.env.FRAME_URL) {
         const elapsed=Date.now()-Number(readFileSync(process.env.PROJECT+"/terminal-time","utf8"));
         console.log("Terminal to Chrome",elapsed,"ms");
         assert(elapsed<1000);
+        const problem=settings.getByText(/Line 2 of tui.toml/);
+        await problem.waitFor();
+        assert.equal(await ask.getAttribute("aria-checked"),"true");
+        await shot("malformed");
+        writeFileSync(process.env.PROJECT+"/seen-error","yes");
+        await problem.waitFor({state:"hidden"});
         await shot("paired");
         assert.deepEqual(errors,[]);
         await browser.close();

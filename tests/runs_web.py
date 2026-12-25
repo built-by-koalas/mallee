@@ -136,6 +136,20 @@ def play():
                     (root/"terminal-time").write_text(str(time.time_ns()//1_000_000))
                     screen.keys("Right",pause=0)
                     screen.wait("‹ on ›",secs=4)
+                    layout=ui.HOME/"config/mallee/tui.toml"
+                    good=layout.read_text()
+                    try:
+                        layout.write_text("# unfinished edit\ntheme = ]\n")
+                        screen.wait("Line 2 of tui.toml",secs=5)
+                        assert "‹ on ›" in screen.text()
+                        screen.shot("terminal-malformed")
+                        until=time.monotonic()+8
+                        while not (root/"seen-error").exists():
+                            assert browser.poll() is None and time.monotonic()<until
+                            time.sleep(.05)
+                    finally:
+                        layout.write_text(good)
+                    screen.wait("‹ on ›",gone="Line 2 of tui.toml",secs=5)
                     assert browser.wait(timeout=15)==0
                 finally:
                     if browser.poll() is None:
