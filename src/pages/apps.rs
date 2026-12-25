@@ -88,11 +88,14 @@ impl Apps {
         match Registry::open().and_then(|mut reg| reg.view(m, action)) {
             Ok(view) => {
                 let changed = view.revision != self.view.revision
-                    || view
-                        .rows
-                        .iter()
-                        .zip(&self.view.rows)
-                        .any(|(a, b)| a.work != b.work || a.unavailable != b.unavailable);
+                    || view.rows.iter().zip(&self.view.rows).any(|(a, b)| {
+                        a.work != b.work
+                            || a.unavailable != b.unavailable
+                            || a.history
+                                .iter()
+                                .zip(&b.history)
+                                .any(|(x, y)| x.live != y.live)
+                    });
                 self.view = view;
                 if acted {
                     self.pending = None;
@@ -316,6 +319,13 @@ impl Apps {
                 for h in &r.history {
                     lines.push(Line::default());
                     lines.push(Line::from(format!("{}  ·  {}", h.title, h.status)).bold());
+                    if let Some(text) = &h.live {
+                        lines.push(Line::from(format!("● Live · {}", h.status)).cyan().bold());
+                        lines.extend(text.lines().map(Line::from));
+                        if text.is_empty() {
+                            lines.push(Line::from("Waiting for first words…").dark_gray());
+                        }
+                    }
                     if let Some(question) = &h.question {
                         lines.push(
                             Line::from(if sample {
@@ -688,9 +698,20 @@ impl Page for Apps {
             self.seek(0);
         }
     }
+    fn streaming(&self) -> bool {
+        self.view
+            .rows
+            .iter()
+            .any(|r| r.history.iter().any(|h| h.live.is_some()))
+    }
     fn tick(&mut self, _: &mut App) -> (bool, Did) {
+        let interval = if self.streaming() {
+            Duration::from_millis(60)
+        } else {
+            Duration::from_secs(2)
+        };
         (
-            self.last.elapsed() >= Duration::from_secs(2) && self.refresh(None),
+            self.last.elapsed() >= interval && self.refresh(None),
             Did::Kept,
         )
     }

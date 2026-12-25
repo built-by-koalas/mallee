@@ -440,6 +440,7 @@ export type AppWork = {id:string; title:string; state:string; branch:string; che
 export type AppRow = { work:AppWork[]; unavailable:string[]; id: string; version: number; title: string; fields: Record<string,string>; status: string; previews: Record<string,string>;
   history: AppHistory[] };
 export type AppHistory = {
+  live: string | null;
   id: string; title: string; active: boolean; status: string; question: string | null;
   stages: {title: string; owner: string; provider: string | null; attempts: number; passed: boolean; current: boolean}[];
   producers: Record<number,string>; events: string[]; artifacts: string[]; decisions: string[];

@@ -53,6 +53,8 @@ In TOML use `claude`, `codex` or `pi` as the action and include each chosen prov
 
 Each automatic agent step runs a fresh CLI turn in a temporary directory. Starting a run authorizes sending the step instructions, record title and fields, previous artifact, recent events and latest reviewer feedback to the agent assigned to that step. Calls and revisions consume your account allowance. Installation and simulation make no calls. Use the repository factory for tasks requiring a checkout or test commands.
 
+During a Claude or Codex step, open the same record in Apps in either client. The live draft shows assistant text as it arrives, grouping partial tokens into words and catching up on bursts. Codex uses an ephemeral read-only app-server turn over stdio. Claude uses streaming JSON with partial messages. Only a successful final response becomes a version or goes to the next step. Stop clears the preview. A crashed driver can leave an unlocked preview file in the local Mallee config directory, which clients ignore.
+
 The host saves the run before launching a background process. Results advance the run only while the step revision and permissions still match. Stop cancels the active turn. On failure or interruption, inspect `mallee apps read APP` and use `mallee apps resume APP RUN` to retry the current step. A second driver cannot run the same revision concurrently. A retry after a process crash can repeat a provider call. Each turn times out after five minutes.
 
 ## Shared pages

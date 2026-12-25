@@ -22,7 +22,7 @@ def provider(m: Mallee, name: str, live: bool) -> None:
         program = shutil.which(name)
         assert program
         guard = ('[ "$1" = -p ] && [ "$2" = --safe-mode ] && [ "$3" = --tools ] && [ -z "$4" ]'
-                 if name == "claude" else '[ "$1" = exec ] && [ "$2" = --ignore-user-config ]')
+                 if name == "claude" else '[ "$1" = app-server ] && [ "$3" = stdio:// ]')
         script.write_text(f"""#!/bin/sh
 {guard} || exit 1
 export HOME={shlex.quote(str(Path.home()))}
@@ -34,20 +34,47 @@ exec {shlex.quote(program)} "$@"
 """)
     else:
         script.write_text('''#!/usr/bin/env python3
-import json, sys
-codex = sys.argv[1] == "exec"
+import json, sys, time
+from pathlib import Path
+def emit(**event):
+    print(json.dumps(event), flush=True)
+codex = sys.argv[1] == "app-server"
 if codex:
-    assert sys.argv[5:7] == ["--sandbox", "read-only"] and "shell_tool" in sys.argv
+    assert "shell_tool" in sys.argv
+    assert json.loads(input())["method"] == "initialize"
+    emit(id=1, result={})
+    assert json.loads(input())["method"] == "initialized"
+    thread = json.loads(input())["params"]
+    assert thread["sandbox"] == "read-only" and thread["ephemeral"]
+    emit(id=2, result={"thread":{"id":"sample"}})
+    prompt = json.loads(input())["params"]["input"][0]["text"]
 else:
     assert sys.argv[1:5] == ["-p", "--safe-mode", "--tools", ""]
-prompt = sys.stdin.read()
+    assert "--include-partial-messages" in sys.argv
+    prompt = sys.stdin.read()
 data = json.loads(prompt.splitlines()[-1])
 if prompt.startswith("Act as Editor"):
     assert data["previous"].startswith("Event:")
 text = "Event: " + data["title"] + " — " + data["input"].splitlines()[-1]
 if data["feedback"]:
     text += " Join us at the garden!"
-print(text if codex else json.dumps(dict(is_error=False, result=text)))
+if data["title"] == "Lantern Walk":
+    word = "Editing" if codex else "Writing"
+    if codex:
+        emit(method="item/started", params={"item":{"type":"agentMessage","id":"m"}})
+        emit(method="item/agentMessage/delta", params={"itemId":"m","delta":word+" live "})
+    else:
+        emit(type="stream_event", event={"delta":{"type":"thinking_delta","thinking":"PRIVATE"}})
+        emit(type="stream_event", event={"delta":{"type":"text_delta","text":word+" live "}})
+    for _ in range(180):
+        if (Path.home()/word).exists(): break
+        time.sleep(.1)
+    else: sys.exit(1)
+if codex:
+    emit(method="item/completed", params={"item":{"type":"agentMessage","id":"m","text":text}})
+    emit(method="turn/completed", params={"turn":{"status":"completed"}})
+else:
+    emit(type="result",is_error=False,result=text)
 ''')
     script.chmod(0o755)
 
@@ -113,7 +140,16 @@ def gatherly(browser: Browser, m: Mallee, mixed: bool = False) -> None:
         t.keys("1")
         t.expect("Sends input")
         t.keys("Enter")
+        if mixed and not live:
+            for i, word in enumerate(("Writing", "Editing")):
+                preview = page.locator(".app-live")
+                expect(preview).to_contain_text(word + " live", timeout=10000)
+                expect(preview).not_to_contain_text("PRIVATE")
+                t.expect(word + " live", absent="PRIVATE")
+                assert len(cli("read", "gatherly")["records"][0]["runs"][0]["artifacts"]) == i
+                (m.home / word).touch()
         first = ready(title, 2)
+        expect(page.locator(".app-live")).to_have_count(0, timeout=6000)
         page.get_by_role("button", name=title + " Needs you").click()
         article = page.get_by_role("article")
         expect(article).to_contain_text("Fern Hall")

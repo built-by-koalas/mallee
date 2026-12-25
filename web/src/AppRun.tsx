@@ -15,6 +15,10 @@ export function AppRun({ run, layout, children }: Props) {
     {run.question && <p class="app-question">{run.question}</p>}
     <div class="app-result">
       <div>
+        {run.live != null && <div class="app-live">
+          <div class="app-caption">● Live · {run.status}</div>
+          <p class="app-copy">{run.live || "Waiting for first words…"}<span aria-hidden="true">▍</span></p>
+        </div>}
         {layout !== "timeline" && latest >= 0 && <>
           <div class="app-caption">Latest output · v{latest + 1} {run.producers[latest] && " · " + run.producers[latest]}</div>
           <p class="app-copy">{run.artifacts[latest]}</p>

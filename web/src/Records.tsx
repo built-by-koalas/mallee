@@ -31,7 +31,8 @@ export function Records({ app, page, up, ask }: Props) {
       if (gone) return;
       if ("result" in reply) accept(reply.result);
       else tell(reply.error);
-      timer = window.setTimeout(refresh, 2000);
+      const live = "result" in reply && reply.result.rows.some(r => r.history.some(h => h.live != null));
+      timer = window.setTimeout(refresh, live ? 75 : 2000);
     }
     void refresh();
     return () => { gone = true; clearTimeout(timer); };

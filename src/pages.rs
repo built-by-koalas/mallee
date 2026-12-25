@@ -114,6 +114,7 @@ pub trait Page {
     /// Once a turn of the screen's loop while it is shown: what its own threads have read since. Whether to draw
     /// again, and where it leads now. That is followed only while the page has the keys, so it says it again each time.
     fn tick(&mut self, _app: &mut App) -> (bool, Did) { (false, Did::Kept) }
+    fn streaming(&self) -> bool { false }
     /// Words here that are not yet kept anywhere: mallee does not end by itself meanwhile.
     fn unsaved(&self) -> bool { false }
     /// Before it goes: its words are kept (drafts::keep), so that they are there again. false, with a note that

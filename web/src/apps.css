@@ -70,3 +70,7 @@
 }
 .assignments { display:grid; gap:8px; padding-block:16px; border-block:1px solid var(--line); }
 .assignments label { grid-template-columns:minmax(0,1fr) minmax(120px,35%); align-items:center; }
+
+.app-live { border-left:2px solid currentColor; padding-left:14px; }
+.app-live .app-copy { white-space:pre-wrap; overflow-wrap:anywhere; }
+.app-live .app-caption,.app-live span { color:var(--tint-t); }
