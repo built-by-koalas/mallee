@@ -1,4 +1,5 @@
 """Conversations in Canvas and Chat on a private terminal with a pretend agent."""
+import base64
 import json
 import os
 import time
@@ -43,13 +44,48 @@ def begin(root):
     after = g.t.expect("Done: Grow more herbs")
     def at(screen):
         return next(i for i, row in enumerate(screen.splitlines()) if "Grow more herbs" in row and "❯" in row)
-    assert at(before) == at(after), after
+    if os.environ["MALLEE_TEST_LAYOUT"] == "canvas":
+        assert at(before) == at(after), after
+    else:
+        assert "Message claude" in "\n".join(after.splitlines()[-5:]), after
     assert g.told() == ["Plant the peas", "Grow more herbs"]
     sessions = [json.loads(line)[0] for line in (g.home / "told").read_text().splitlines()]
     assert sessions[0] != sessions[1], sessions
     g.t.keys("C-q", "1")
     g.t.expect("prior words")
     print("New tab, place, cancellation, double Enter, distinct recipients and prior draft passed")
+
+
+def picture(root):
+    g = Garden(root)
+    # Pretend Claude consumes an uploaded path and displays a picture chip.
+    agent = g.home / "bin/claude"
+    agent.write_text(CLAUDE.replace("paste = False\n        elif", """paste = False
+            if field.startswith("/") and field.endswith(".png"):
+                (home / "saw.png").write_bytes(Path(field).read_bytes())
+                field = "[Image #1] "
+        elif"""))
+    g.t.keys("C-q", "c")
+    g.t.expect("In the folder itself")
+    bad = root / "not-a-picture.png"
+    bad.write_text("text")
+    g.t.keys("-l", "Keep these words ")
+    g.t.paste(str(bad))
+    g.t.expect("[Image #1]")
+    g.t.keys("Enter")
+    assert "Keep these words" in g.t.expect("That isn't a picture Mallee can send.")
+    assert g.told() == ["Plant the peas"]
+    g.t.keys("C-u")
+    g.t.expect("What should we do in garden?")
+    png = root / "sample.png"
+    png.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDUcAAAAASUVORK5CYII="))
+    g.t.paste(str(png))
+    g.t.expect("[Image #1]")
+    g.t.keys("Enter")
+    g.t.expect("Done: [Image #1]")
+    assert (g.home / "saw.png").read_bytes() == png.read_bytes()
+    assert len(g.told()) == 2
+    print("Picture alone reached the new agent once, byte for byte")
 
 
 def own_copy(root):
@@ -144,7 +180,10 @@ if __name__ == "__main__":
             long_history()
             os.environ["MALLEE_TEST_FRAME"] = "1"
             isolated(delivery)
-            isolated(begin)
+            for mode in ("canvas", "chat"):
+                os.environ["MALLEE_TEST_LAYOUT"] = mode
+                isolated(begin)
+            isolated(picture)
             isolated(own_copy)
             isolated(folder)
         finally:

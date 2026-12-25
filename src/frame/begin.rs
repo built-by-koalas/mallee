@@ -44,13 +44,37 @@ fn places(project: String) -> Result<Choices, String> {
     Ok(places)
 }
 
-fn send(message: Begin) -> Result<String, String> {
+fn send(mut message: Begin, images: Vec<String>) -> Result<String, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Read;
     let mut backend = Backend::everywhere()?;
     backend.execute(Command::Desk { action: Desk::Connect })?;
     for _ in 0..40 {
         if let Reply::Desk(event) = backend.execute(Command::Desk { action: Desk::Next { wait_ms: 250 } })?
             && event["event"] == "home"
         {
+            for (i, path) in images.iter().enumerate() {
+                let tag = format!("[Image #{}]", i + 1);
+                if !message.text.contains(&tag) {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                file.take((20 << 20) + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                if bytes.len() > 20 << 20 {
+                    return Err("That picture is over 20 MB.".into());
+                }
+                let name = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let upload = Desk::Upload { thread: "new".into(), name, data: STANDARD.encode(bytes) };
+                let Reply::Desk(reply) = backend.execute(Command::Desk { action: upload })? else {
+                    return Err("No upload receipt.".into());
+                };
+                if !reply["result"]["type"].is_string() {
+                    return Err(reply["error"].as_str().unwrap_or("That isn't a picture Mallee can send.").into());
+                }
+                message.pictures.push(reply["result"]["id"].as_str().ok_or("No picture id.")?.to_owned());
+                message.text = message.text.replace(&tag, "");
+            }
             let Reply::Desk(reply) = backend.execute(Command::Begin(message))? else {
                 return Err("Could not confirm delivery.".into());
             };
@@ -68,12 +92,9 @@ pub(super) enum Update {
     Started(Result<String, String>),
 }
 
-fn process(id: String, message: Option<Begin>, project: String, out: mpsc::Sender<(String, Update)>) {
+fn fetch_places(id: String, project: String, out: mpsc::Sender<(String, Update)>) {
     std::thread::spawn(move || {
-        let update = match message {
-            Some(message) => Update::Started(send(message)),
-            None => Update::Places(project.clone(), places(project)),
-        };
+        let update = Update::Places(project.clone(), places(project));
         let _ = out.send((id, update));
     });
 }
@@ -118,7 +139,7 @@ impl App {
                 .map(|r| r.project.clone())
                 .unwrap_or_else(|| root.to_owned());
             d.agent = self.session.agent.clone();
-            process(id.clone(), None, d.project.clone(), worker.notify.clone());
+            fetch_places(id.clone(), d.project.clone(), worker.notify.clone());
         }
         while let Ok((tab, result)) = worker.started.try_recv() {
             let Some(d) = drafts.get_mut(&tab) else {
@@ -195,7 +216,11 @@ impl App {
         if let Some(d) = self.frame.drafts.get_mut(&id)
             && !d.sending
         {
-            d.input.paste(text);
+            if let Some(path) = crate::dropped_image(text) {
+                d.input.attach(path)
+            } else {
+                d.input.paste(text)
+            }
             d.key = None;
             self.session.dirty = true;
         }
@@ -234,6 +259,13 @@ impl App {
             return true;
         }
         match k.code {
+            Char('v') if ctrl => {
+                if let Some(path) = crate::nav::paste_image() {
+                    d.input.attach(path)
+                } else {
+                    d.message = "No image on the clipboard.".into()
+                }
+            }
             Char('n') if ctrl => {
                 self.frame_mode();
                 return true;
@@ -273,7 +305,11 @@ impl App {
                 };
                 d.sending = true;
                 d.message = "Starting…".into();
-                process(id, Some(message), String::new(), worker.notify.clone());
+                let images = d.input.images.clone();
+                let out = worker.notify.clone();
+                std::thread::spawn(move || {
+                    let _ = out.send((id, Update::Started(send(message, images))));
+                });
                 return true;
             }
             Up => {
@@ -287,7 +323,7 @@ impl App {
                     let next = projects.iter().position(|p| *p == d.project).map_or(0, |i| (i + 1) % projects.len());
                     d.project = projects[next].clone();
                     d.places = None;
-                    process(id, None, d.project.clone(), worker.notify.clone());
+                    fetch_places(id, d.project.clone(), worker.notify.clone());
                 }
             }
             Down => {
