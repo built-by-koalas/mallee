@@ -55,6 +55,7 @@ export interface Shown {
 }
 
 export interface Does {
+  shells?:Link["shells"];
   pane?(hears:Hears,signal:AbortSignal):Link|undefined;
   /** `instead`: Back doesn't come to the page that is left. */
   go(to: Route, instead?: boolean): void;

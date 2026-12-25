@@ -181,7 +181,7 @@ pub(crate) fn file(checkout: &str) -> PathBuf {
 }
 
 impl Backend {
-    pub(super) fn checkout_dir(&self, checkout: &str) -> Result<PathBuf> {
+    pub(crate) fn checkout_dir(&self, checkout: &str) -> Result<PathBuf> {
         if !side::enabled() {
             return Err("Turn on New layout first.".into());
         }

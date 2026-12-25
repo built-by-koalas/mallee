@@ -336,18 +336,43 @@ pub fn interrupt(cwd: &Path, tab: &str) -> Result<(), String> {
     )
     .map(drop)
 }
-pub fn close(cwd: &Path, tab: &str, sure: bool) -> Result<(), String> {
+pub fn restart(cwd: &Path, tab: &str) -> Result<(), String> {
+    let pane = format!("{}:", target(tab)?);
+    if !crate::api::side::enabled() || !list(cwd)?.iter().any(|t| t.id == tab && t.ours && t.ended.is_some()) {
+        return Err("Choose a terminal that ended.".into());
+    }
+    // Without -k, tmux also refuses if another window has restarted the program.
+    tmux(&socket(cwd)?, &["respawn-pane", "-t", &pane]).map(drop)
+}
+
+#[derive(Debug)]
+pub enum CloseError {
+    Busy(String),
+    Other(String),
+}
+impl From<String> for CloseError {
+    fn from(error: String) -> Self { Self::Other(error) }
+}
+impl std::fmt::Display for CloseError {
+    fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        match self {
+            Self::Busy(command)=>write!(f,"{command} is running. Close again to stop it."),
+            Self::Other(error)=>f.write_str(error),
+        }
+    }
+}
+pub fn close(cwd: &Path, tab: &str, sure: bool) -> Result<(), CloseError> {
     target(tab)?;
     let Some(found) = list(cwd)?.into_iter().find(|t| t.id == tab && t.ours) else {
         return Ok(());
     };
     if !sure && let Some(command) = found.running {
-        return Err(format!("{command} is running. Close again to stop it."));
+        return Err(CloseError::Busy(command));
     }
     if let Err(error) = terminate(cwd, tab)
         && list(cwd)?.iter().any(|t| t.id == tab)
     {
-        return Err(error);
+        return Err(error.into());
     }
     Ok(())
 }

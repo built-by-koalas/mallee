@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { Icon, Logo } from "./Marks.tsx";
-import type { Pane, PaneTab, SideRow, SideState } from "./wire.ts";
+import type { Pane, PaneTab, SideRow, SideState, TerminalTab } from "./wire.ts";
 
 export function Mark({state}:{state:SideState|null|undefined}) {
   if (!state || state==="idle") return null;
@@ -29,8 +29,8 @@ export function title(tab:PaneTab|undefined, rows:SideRow[]):string {
   }
 }
 
-export function TabRow({pane,rows,first,last,choose,close,add,label,split}:{
-  pane:Pane|undefined;rows:SideRow[];first?:ComponentChildren;last?:ComponentChildren;
+export function TabRow({pane,rows,shells,first,last,choose,close,add,label,split}:{
+  pane:Pane|undefined;rows:SideRow[];shells:(TerminalTab & {unsaved:boolean})[];first?:ComponentChildren;last?:ComponentChildren;
   choose:(t:PaneTab)=>void;close:(t:PaneTab)=>void;add:()=>void;label:string;split:(tab:PaneTab,dir:"beside"|"below")=>void;
 }) {
   const [menu,show]=useState<PaneTab>();
@@ -43,11 +43,22 @@ export function TabRow({pane,rows,first,last,choose,close,add,label,split}:{
     return ()=>document.removeEventListener("pointerdown",out,true);
   },[menu]);
   const list=useRef<HTMLDivElement>(null);
-  useLayoutEffect(()=>{list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({inline:"nearest",block:"nearest"})},[pane?.current,pane?.tabs.length]);
+  useLayoutEffect(()=>{
+    const strip=list.current;
+    const selected=strip?.querySelector<HTMLElement>('[aria-selected=true]')?.parentElement;
+    if(!strip||!selected)return;
+    const reveal=()=>selected.scrollIntoView({inline:"nearest",block:"nearest"});
+    reveal();
+    const resize=new ResizeObserver(reveal);
+    resize.observe(strip);
+    resize.observe(selected);
+    return ()=>resize.disconnect();
+  },[pane?.current,pane?.tabs.length,JSON.stringify(pane?.tabs[pane.current])]);
   return <div class="tab-bar">{first}
     <div class="tab-strip" ref={list} role="tablist" aria-label={label}>
       {pane?.tabs.map((tab,i)=>{
-        const name=title(tab,rows), active=i===pane.current;
+        const shell=tab.kind==="terminal"?shells.find(t=>t.id===tab.tab):undefined;
+        const name=(shell?.running||title(tab,rows))+(shell?.unsaved?" +":""), active=i===pane.current;
         return <div class="frame-tab" key={JSON.stringify(tab)}>
           <button role="tab" title={name} aria-selected={active} tabIndex={active?0:-1} onClick={()=>choose(tab)} onContextMenu={e=>{e.preventDefault();show(tab)}}
             onKeyDown={e=>{
@@ -58,7 +69,7 @@ export function TabRow({pane,rows,first,last,choose,close,add,label,split}:{
               list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[(i+(e.key==="ArrowLeft"?-1:1)+n)%n]?.focus();
             }}>
             {tab.kind==="thread"?<Logo agent={tab.agent}/>:<Icon of={tab.kind==="page" && tab.page==="inbox"?"inbox":tab.kind==="page"&&tab.page==="changes"?"changes":tab.kind==="terminal"?"command":"box"}/>}
-            <span class="frame-name">{name}</span><Mark state={owner(tab,rows)?.state}/>
+            <span class="frame-name">{name}</span><Mark state={shell?.running?"working":owner(tab,rows)?.state}/>
           </button>
           {active&&<button aria-label={"Options for "+name} aria-expanded={!!menu} onClick={()=>show(tab)}>⋯</button>}
           <button aria-label={"Close "+name} tabIndex={-1} onClick={()=>close(tab)}><Icon of="close"/></button>

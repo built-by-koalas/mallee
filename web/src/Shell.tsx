@@ -153,12 +153,61 @@ function useShell(thread:ThreadId,tab:string,ask:Link["ask"],visible:boolean,att
   return {host,active};
 }
 
-export function TerminalPane({thread,tab,ask,second}:{thread:ThreadId;tab:string;ask:Link["ask"];second:boolean}){
-  const [message,note]=useState("");
+export function TerminalPane({checkout,tab,sockets,details,back,restart}:{
+  checkout:string;tab:string;sockets:Link["shells"];details:TerminalTab|undefined;back:()=>void;restart:()=>void;
+}){
+  const host=useRef<HTMLDivElement>(null);
+  const [message,note]=useState("Connecting…");
   const [attempt,retry]=useState(0);
-  const {host}=useShell(thread,tab,ask,true,attempt,note,()=>note("Terminal detached"),second);
+  const ended=details?.ended!=null;
+  const again=useRef(restart);
+  again.current=restart;
+  const stopped=useRef(false);
+  stopped.current=ended&&!!details?.ours;
+  useEffect(()=>{
+    const element=host.current;
+    if(!element||!sockets)return;
+    let gone=false;
+    let dispose:(()=>void)|undefined;
+    void import("./pty.ts").then(async ({attach})=>{
+      await document.fonts.load('13px "Plex Mono"');
+      if(gone)return;
+      const view=attach(element,true);
+      let off:(()=>void)|undefined;
+      const visibility=new IntersectionObserver(([entry])=>{
+        if(gone)return;
+        if(entry?.isIntersecting){
+          off??=sockets.watch(checkout,tab,view.term,note);
+        }else if(off){
+          off();
+          off=undefined;
+          note("Connecting…");
+        }
+      });
+      visibility.observe(element);
+      const enter=(e:KeyboardEvent)=>{
+        if(stopped.current&&e.key==="Enter"){
+          e.preventDefault();e.stopImmediatePropagation();
+          if(!e.repeat)again.current();
+        }
+      };
+      element.addEventListener("keydown",enter,true);
+      dispose=()=>{
+        element.removeEventListener("keydown",enter,true);
+        visibility.disconnect();off?.();view.dispose();
+      };
+    }).catch(()=>{if(!gone)note("Couldn’t open the terminal.")});
+    return ()=>{gone=true;dispose?.()};
+  },[sockets,checkout,tab,attempt]);
+  const folder=details?.cwd||checkout;
   return <>
-    {message&&<p role="status">{message} <button onClick={()=>{note("");retry(i=>i+1)}}>Reconnect</button></p>}
-    <div ref={host} class="shell-screen" aria-label="Terminal" onKeyDown={e=>e.stopPropagation()}/>
+    {message&&<div class="term-message" role="status">{message}
+      {message!=="Connecting…"&&message!=="Not connected. Trying again…"&&<button onClick={()=>retry(n=>n+1)}>Reconnect</button>}
+    </div>}
+    <div key="screen" ref={host} class="shell-screen" data-ready={!message} aria-label="Terminal" onKeyDown={e=>e.stopPropagation()}/>
+    {ended&&<div class="term-message" role="status">{details.title||"Terminal"} ended{details.ended?": "+details.ended:""}.
+      {details.ours&&<button onClick={restart}>Run again</button>}
+    </div>}
+    <div class="term-footer"><span title={folder}>{folder}</span><button onClick={back}>⌃Q H to the agent</button></div>
   </>;
 }

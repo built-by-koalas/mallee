@@ -899,6 +899,10 @@ class Host {
     }
     if (method === "offers") return {result:[{group:"Open",icon:"$",name:"Terminal",note:"A shell in sydney",opens:{kind:"run",argv:[]}}]} as Told<M>;
     if (method === "open_offer") return {result:{kind:"terminal",tab:"sample-terminal"}} as Told<M>;
+    if (method === "terminals" || method === "terminal_tab") {
+      const result:Calls["terminals"]["result"]=[{id:"sample-terminal",n:1,title:"Terminal",cwd:"/shop",running:"nvim",ended:null,ours:true}];
+      return {result} as Told<M>;
+    }
     if (method === "editor") return {result:{file:"src/search.js",line:4,unsaved:true}} as Told<M>;
     if (method === "story") return {result:{usage:{name:"week",used_percent:84},items:[
       {id:"turn:0",at:1797000000,body:{kind:"you",text:"Why does an empty search show every product?",about:null,comments:[],pictures:[]}},

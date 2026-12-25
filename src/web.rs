@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod added;
 pub mod terminal;
+mod terminal_socket;
 pub mod desk;
 pub(crate) use added::BIG as FILE_LIMIT;
 mod folders;
@@ -753,7 +754,10 @@ impl Server {
             let page = PAGE.replace("<script ", &format!("<script nonce=\"{nonce}\" "));
             return http::send(&stream, 200, "text/html; charset=utf-8", &format!("{headers}Cache-Control: no-store\r\n"), page.as_bytes());
         }
-        // the one thing asked for without the key, held to all else that is asked of a request
+        // Browsers cannot set a custom header on an upgrade. Authenticate the first frame.
+        if r.method == "GET" && r.path == "/api/terminals" {
+            return self.terminal_socket(stream, &r);
+        }
         let enters = r.path == "/api/enter";
         if !enters && !http::same(r.header("x-mallee-key"), &self.key) { return say(401, refused(OPEN_AGAIN, "key")); }
         match (r.method.as_str(), r.path.as_str()) {
@@ -1062,7 +1066,8 @@ impl Server {
             if matches!(method, "terminals" | "terminal_tab") {
                 return match panel.tabs(p, key) {
                     Ok(tabs) => json!({"result": tabs}),
-                    Err(e) => refused(&e, "changed"),
+                    Err(e @ crate::terminal::CloseError::Busy(_)) => refused(&e.to_string(), "busy"),
+                    Err(e) => refused(&e.to_string(), "changed"),
                 };
             }
             return match panel.act(p, key) {

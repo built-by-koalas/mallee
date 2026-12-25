@@ -91,3 +91,9 @@
 .pane-menu { position:absolute; inset:40px auto auto 12px; z-index:15; background:var(--pop); box-shadow:var(--float); padding:4px; border-radius:var(--menu-radius) }
 .pane-menu button { display:block; width:100%; text-align:left; padding:6px 12px; border-radius:var(--row-radius) }
 .pane-menu button:hover { background:var(--hov) }
+[data-new-layout] aside .shell-screen {background:#181b1d;padding:12px}
+.term-footer,.term-message {display:flex;flex:none;align-items:center;gap:8px;padding:0 12px;min-height:28px;font-size:var(--small);line-height:var(--small-l);color:var(--t3)}
+.term-footer span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.term-message {background:var(--side)}
+:is(.term-footer,.term-message) button {flex:none;margin-left:auto;color:inherit;cursor:pointer}
+:is(.term-footer,.term-message) button:hover {color:var(--t1)}

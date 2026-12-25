@@ -136,6 +136,7 @@ class Page implements Does {
     if (known && !open.refused && endedEarly(open, find(this.world.threads, thread))) this.desk.goOn(open);
   }
 
+  get shells(){return this.link.shells}
   pane = (hears: Parameters<Connect>[0], signal:AbortSignal) => this.link.pane?.(hears,signal);
   retry = (): void => this.link.retry();
 

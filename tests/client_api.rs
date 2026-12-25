@@ -1441,7 +1441,7 @@ fn closing_shared_terminals_follows_the_foreground_program() {
         assert_eq!(one.join().unwrap(), json!([]));
         assert_eq!(two, json!([]));
     });
-    let job = a.term(json!({"op":"launch","argv":["/bin/sh","-c","echo finished; exit 7"]}));
+    let job = a.term(json!({"op":"launch","argv":["/bin/sh","-c","echo finished; echo ran >> starts; exit 7"]}));
     let _job = Guard(Client::at(&root, home), job["id"].clone());
     wait(&mut b, "ended", json!(7));
     assert!(
@@ -1450,6 +1450,9 @@ fn closing_shared_terminals_follows_the_foreground_program() {
             .unwrap()
             .contains("finished")
     );
+    a.term(json!({"op":"restart","tab":job["id"]}));
+    wait(&mut b, "ended", json!(7));
+    assert_eq!(std::fs::read_to_string(root.join("starts")).unwrap(), "ran\nran\n");
     assert_eq!(
         a.term(json!({"op":"close","tab":job["id"],"sure":false})),
         json!([])

@@ -100,8 +100,17 @@ impl Panel {
             .ok_or_else(|| "Open a local thread first.".into())
     }
 
-    pub(super) fn tabs(&mut self, p: &Value, key: &str) -> Result<Vec<Shared>, String> {
-        let cwd = self.folder(p)?;
+    pub(super) fn tabs(&mut self, p: &Value, key: &str) -> Result<Vec<Shared>, crate::terminal::CloseError> {
+        let dir;
+        let cwd = if let Some(checkout) = p["checkout"].as_str() {
+            if !crate::api::side::enabled() || p["op"] == "end" {
+                return Err("Invalid terminal action.".to_string().into());
+            }
+            dir = crate::api::Backend::everywhere()?.checkout_dir(checkout)?;
+            dir.as_path()
+        } else {
+            self.folder(p)?
+        };
         match p["op"].as_str() {
             Some("list") if key.is_empty() => {}
             Some("create") if !key.is_empty() => create(cwd, key)?,
@@ -116,12 +125,15 @@ impl Panel {
                 }
                 return Ok(tabs);
             }
+            Some("restart") if !key.is_empty() => {
+                crate::terminal::restart(cwd, p["tab"].as_str().unwrap_or(""))?;
+            }
             Some("end") if !key.is_empty() => {
                 terminate(cwd, p["tab"].as_str().unwrap_or(""))?;
             }
-            _ => return Err("Invalid terminal action.".into()),
+            _ => return Err("Invalid terminal action.".to_string().into()),
         }
-        list(cwd)
+        list(cwd).map_err(Into::into)
     }
 
     pub(super) fn act(&mut self, p: &Value, key: &str) -> Result<(), String> {

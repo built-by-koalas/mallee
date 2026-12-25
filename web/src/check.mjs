@@ -33,6 +33,14 @@ if (process.env.FRAME_URL) {
   const tools = p.locator("aside[aria-label]");
   try {
     await p.setViewportSize({width:1440,height:900});
+    if(process.env.FRAME_SHELL)await p.addInitScript(()=>{
+      window.WebSocket=class extends WebSocket{
+        constructor(...args){
+          super(...args);
+          if(this.url.endsWith("/api/terminals"))window.dropTerminal=()=>this.close();
+        }
+      };
+    });
     await p.goto(url.href);
     await p.locator("main [role=tab]").first().waitFor();
     const menu=p.locator(".leader");
@@ -202,22 +210,26 @@ if (process.env.FRAME_URL) {
       await offers.fill("printf 'from%s\\n' 'offer'");
       await tools.getByRole("option").filter({hasText:"Run it in a terminal"}).click();
       await p.waitForFunction(()=>document.querySelector("aside .xterm-rows")?.textContent.includes("fromoffer"));
+      await p.evaluate(()=>window.dropTerminal());
+      await tools.getByText("Not connected. Trying again…",{exact:true}).waitFor();
+      await tools.locator(".shell-screen[data-ready=true] .xterm textarea").waitFor({state:"attached"});
+      await p.waitForFunction(()=>document.querySelector("aside .xterm-rows")?.textContent.includes("fromoffer"));
       const term=tools.locator(".xterm textarea");
       await term.waitFor({state:"attached"});
       await term.focus();
       const output=tools.locator(".xterm-rows");
       const printed=text=>p.waitForFunction(t=>document.querySelector("aside .xterm-rows")?.textContent.includes(t),text);
-      await p.keyboard.type(`python3 -c 'import tty,os;tty.setraw(0);print("test"+"ready",flush=True);print(bytes(os.read(0,1)[0] for _ in range(5)).hex(),flush=True)'`);
+      await p.keyboard.type(`python3 -c 'import tty,os;tty.setraw(0);print("test"+"ready",flush=True);print(bytes(os.read(0,1)[0] for _ in range(10)).hex(),flush=True)'`);
       await p.keyboard.press("Enter");
       await printed("testready");
-      for(const key of ["Escape","Space","Control+w","Control+z"])await p.keyboard.press(key);
+      for(const key of ["Escape","Space","Control+w","Control+z","Control+c","Tab","ArrowUp"])await p.keyboard.press(key);
       assert.equal(await menu.count(),0);
       await p.keyboard.press("Control+q");
       await menu.waitFor();
       await p.keyboard.press("Control+q");
       await menu.waitFor({state:"hidden"});
-      await printed("1b20171a11");
-      assert((await output.innerText()).includes("1b20171a11"));
+      await printed("1b20171a03091b5b4111");
+      assert((await output.innerText()).includes("1b20171a03091b5b4111"));
       if(process.env.FRAME_PANES){
         await p.keyboard.press("Control+q");
         await p.keyboard.press("|");
@@ -227,7 +239,7 @@ if (process.env.FRAME_URL) {
         await p.keyboard.press("Control+q");
         await p.keyboard.press("Shift+T");
         const command=async (i,words)=>{
-          const input=panes.nth(i).locator(".xterm textarea");
+          const input=panes.nth(i).locator(".shell-screen[data-ready=true] .xterm textarea");
           await input.focus();
           await p.keyboard.type(words);
           await p.keyboard.press("Enter");
@@ -238,7 +250,15 @@ if (process.env.FRAME_URL) {
           await p.waitForFunction(([i,t])=>document.querySelectorAll("aside .xterm-rows")[i]?.textContent.includes(t),[i,marker+step]);
           assert(!(await output.nth(1-i).innerText()).includes(marker+step));
         }
-        await command(1,"exit");
+        await command(1,"sleep 60");
+        const busy=button("Close sleep");
+        await busy.waitFor({state:"attached"});
+        await button("Close the right side").click();
+        await button("Open the right side").click();
+        await busy.click();
+        await p.getByText("sleep is running. Close again to stop it.",{exact:true}).first().waitFor();
+        await busy.click();
+        await busy.waitFor({state:"detached"});
         await command(0,"exit");
       } else {
         await p.keyboard.type("exit");

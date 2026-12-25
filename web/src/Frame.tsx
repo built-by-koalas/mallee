@@ -11,7 +11,7 @@ import { Offers } from "./Offers.tsx";
 import { Projects } from "./Sidebar.tsx";
 import { local } from "./store.ts";
 import { owner, TabRow, title } from "./TabRow.tsx";
-import type { ActionWhere, FrameAction, Calls, Panes, PaneTab, SideGroup, SideRow } from "./wire.ts";
+import type { ActionWhere, FrameAction, Calls, Panes, PaneTab, SideGroup, SideRow, TerminalTab } from "./wire.ts";
 import type { World } from "./world.ts";
 import { sharedMode } from "./talk/Mode.tsx";
 import "./frame.css";
@@ -127,6 +127,47 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const checkout=rows.find(r=>project && (r.name===project||r.project===project))?.project ?? key?.cwd ??
     state?.checkout ?? rows.find(r=>r.thread?.cwd===local.get("frame-checkout"))?.thread?.cwd ??
     rows.find(r=>r.project)?.project ?? "koala";
+  const [shells,report]=useState<(TerminalTab & {unsaved:boolean})[]>([]);
+  const watching=opened&&panes?.right.panes.some(p=>p.tabs.some(t=>t.kind==="terminal"));
+  useEffect(()=>{
+    if(!up||!watching)return;
+    let gone=false,timer:number;
+    async function read(){
+      const reply=await ask("terminals",{checkout,op:"list"});
+      if(gone)return;
+      if("result" in reply){
+        const tabs=await Promise.all(reply.result.map(async t=>{
+          const editor=t.running==="nvim"?await ask("editor",{checkout,tab:t.id}):undefined;
+          return {...t,unsaved:!!(editor&&"result" in editor&&editor.result?.unsaved)};
+        }));
+        if(gone)return;
+        report(prev=>JSON.stringify(prev)===JSON.stringify(tabs)?prev:tabs);
+      }
+      timer=window.setTimeout(read,500);
+    }
+    void read();
+    return ()=>{gone=true;clearTimeout(timer)};
+  },[checkout,watching,up]);
+  const warned=useRef<{tab:string;until:number}|undefined>(undefined);
+  async function endTerminal(tab:Extract<PaneTab,{kind:"terminal"}>){
+    const last=warned.current;
+    warned.current=undefined;
+    const sure=last?.tab===tab.tab&&last.until>performance.now();
+    const reply=await ask("terminal_tab",{checkout,op:"close",tab:tab.tab,sure},crypto.randomUUID());
+    if("error" in reply){
+      if(reply.code==="busy"){
+        warned.current={tab:tab.tab,until:performance.now()+5000};
+        announce(reply.error);
+      }else fail(reply.error);
+      return;
+    }
+    announce("");
+    removeTab(tab);
+  }
+  async function restart(tab:string){
+    const reply=await ask("terminal_tab",{checkout,op:"restart",tab},crypto.randomUUID());
+    if("error" in reply)fail(reply.error);
+  }
   const restore=(p:Panes)=>{
     const pane=p.left.panes[0];
     const id=owner(pane?.tabs[pane.current],rows)?.address;
@@ -226,6 +267,10 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     }else choose(tab);
   }
   function close(tab:PaneTab){
+    if(tab.kind==="terminal"){void endTerminal(tab);return}
+    removeTab(tab);
+  }
+  function removeTab(tab:PaneTab){
     zoomIn(false);
     change(checkout,{action:"close",tab},p=>{
       const side=p.right_open && right?p.right:p.left;
@@ -291,12 +336,9 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     else return false;
     return true;
   }
-  const localThread=up && world.open?.state?.machine===world.host && world.open?.state?.cwd && state?.checkout===checkout &&
-    world.open?.thread===primaryId && !world.open?.asked && !world.open?.refused ? primaryId : undefined;
   async function shell(){
-    if(!localThread){fail("Open a local conversation first.");return}
     const id=crypto.randomUUID();
-    const reply=await ask("terminal_tab",{op:"create",thread:localThread},id);
+    const reply=await ask("terminal_tab",{op:"create",checkout},id);
     if("error" in reply){fail(reply.error);return}
     if(!reply.result.some(t=>t.id===id)){fail("The terminal didn’t open. Check the terminal list.");return}
     choose({kind:"terminal",tab:id});
@@ -305,6 +347,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     fail("");
     const action=actions.find(a=>a.id===id);
     if(!action)return;
+    if(id==="pane.close_document"&&tab?.kind==="terminal"){close(tab);return}
     if(id==="pane.zoom"||id==="workspace.zoom"){zoomIn(!zoom);return}
     if(id==="workspace.right_sidebar"){
       if(single&&opened)focusRight(!showRight);else toggleRight(!opened);
@@ -413,12 +456,12 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   },[drawing.left.length,drawing.right.length]);
   const sideButton=<button class="frame-icon" aria-label={visible?"Hide sidebar":"Show sidebar"} onClick={()=>toggleSide(!visible)}><Icon of="sidebar"/></button>;
   const end=<button class="frame-icon" aria-label={showRight?"Close the right side":"Open the right side"} onClick={()=>toggleRight(!showRight)}><Icon of="work"/></button>;
-  function tools(current:PaneTab|undefined,front:boolean,second:boolean){
+  function tools(current:PaneTab|undefined,front:boolean){
     const page=front&&(route.at==="build"||route.at==="start")?route.at:current?.kind==="page"&&typeof current.page==="string"?current.page:current?.kind;
     return (front&&chooser)||!page||page==="new" ? <Offers key={checkout} side="right" ask={ask} checkout={checkout} thread={at.thread}
-      open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ? localThread
-        ? <TerminalPane second={second} key={current.tab} tab={current.tab} thread={localThread} ask={ask}/>
-        : <p class="frame-new">Open a local conversation to use this terminal.</p>
+      open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ?
+        <TerminalPane key={current.tab} tab={current.tab} checkout={checkout} sockets={does.shells}
+          details={shells.find(t=>t.id===current.tab)} back={()=>activate(false,0,true)} restart={()=>void restart(current.tab)}/>
       : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>;
   }
   function chat(t:PaneTab|undefined){
@@ -446,7 +489,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       return <section key={i} data-pane={target} data-current={focused} hidden={zoom&&!front}
         class="main frame-pane" aria-label={title(t,rows)}
         onFocusIn={()=>activate(toRight,target)} onPointerDown={()=>activate(toRight,target)}>
-        <TabRow label={toRight?"Tools":"Conversations"} first={first&&!zoom&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
+        <TabRow shells={shells} label={toRight?"Tools":"Conversations"} first={first&&!zoom&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
           pane={p} rows={rows} choose={choose} close={close} split={split}
           add={()=>addTab(toRight)}
           last={<>{focused&&normalLabel}
@@ -455,7 +498,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
               {(toRight||!showRight)&&end}
             </>}
           </>}/>
-        {toRight?tools(t,front,target===1):chat(t)}
+        {toRight?tools(t,front):chat(t)}
       </section>
     });
   }

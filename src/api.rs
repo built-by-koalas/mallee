@@ -298,6 +298,9 @@ pub enum Terminal {
         tab: String,
         sure: bool,
     },
+    Restart {
+        tab: String,
+    },
     Terminate {
         tab: String,
     },
@@ -867,8 +870,12 @@ impl Backend {
                     Reply::Terminals(terminal::list(&self.root)?)
                 }
                 Terminal::Close { tab, sure } => {
-                    terminal::close(&self.root, &tab, sure)?;
+                    terminal::close(&self.root, &tab, sure).map_err(err)?;
                     self.panes.retain(|_, connection| connection.tab != tab);
+                    Reply::Terminals(terminal::list(&self.root)?)
+                }
+                Terminal::Restart { tab } => {
+                    terminal::restart(&self.root, &tab)?;
                     Reply::Terminals(terminal::list(&self.root)?)
                 }
                 Terminal::Terminate { tab } => {

@@ -1,4 +1,5 @@
 // The connection to `mallee web` on this computer: one stream of lines from it, requests by POST to it.
+import { TerminalSocket } from "./terminalSocket.ts";
 import { read, type Ask, type Calls, type FromServer, type Method, type Told, type Uploaded, type ThreadId } from "./wire.ts";
 
 export type Status =
@@ -13,6 +14,7 @@ export type Status =
   | { at: "key"; why?: string };
 
 export interface Link {
+  shells?:TerminalSocket;
   pane?(hears:Hears, signal:AbortSignal):Link;
   ask<M extends Method>(method: M, params: Calls[M]["params"], key?: string): Promise<Told<M>>;
   /** Puts a picture or a file into a thread's box: see `Added` in wire.ts. Nothing is sent. */
@@ -49,6 +51,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
   return (hears) => {
     let key = keys.shift() ?? "";
     let stream: string | undefined;
+    const shells=new TerminalSocket(()=>stream?{key,stream}:undefined);
     let since: number | undefined;
     let tries = 0;
     let wake = (): void => {};
@@ -93,6 +96,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           if (!line) continue;
           if (line.event === "hello") {
             stream = line.stream;
+            shells.connect();
             since = undefined;
             from = Date.now();
             good(key);
@@ -114,6 +118,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
         signal?.removeEventListener("abort",cancel);
         stop.abort();
         if (from !== undefined && Date.now() - from > STOOD) tries = 0;
+        shells.disconnect();
         if(!signal?.aborted)lost(why);
       }
       return stopped ? "stopped" : "again";
@@ -154,6 +159,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     void run();
 
     return {
+      shells,
       pane:(next,until)=>connect([key],()=>crypto.randomUUID(),good,until)(next),
       async picture(id) {
         const got = await fetch(`/api/file/${id}`, { headers: { "x-mallee-key": key }, cache: "no-store" }).catch(() => undefined);
@@ -205,7 +211,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           if (method === "draft" || method === "kept") return { error: "The connection was lost on the way.", code: "maybe" };
           if (once === undefined) return { error: "The connection was lost.", code: "stream" };
           // Asked again later, it would stop whatever runs by then.
-          if (method === "interrupt" || method === "terminal") return { error: "The connection was lost on the way.", code: "maybe" };
+          if (method === "interrupt" || method === "terminal" || (method === "terminal_tab" && "op" in params && params.op==="close")) return { error: "The connection was lost on the way.", code: "maybe" };
         }
         // Whether it arrived isn't known. Under the same key it is done once: asked again, mallee gives the answer there was.
         for (let i = 0; i < AGAIN && (stream === undefined || i === 0 || (needs && opened !== stream)); i++) await new Promise((done) => setTimeout(done, 500));
