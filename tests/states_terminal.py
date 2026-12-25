@@ -224,7 +224,7 @@ def play():
 case "$*" in
   *slow.invalid*) exec sleep 15 ;;
   *fast.invalid*inbox-open*) echo "$*" > "$HOME/opened" ;;
-  *fast.invalid*) echo '[{"name":"demo","path":"/shop","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
+  *fast.invalid*) echo '[{"name":"demo","path":"/shop","branch":"feature/long-remote-branch-for-the-catalogue","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
   *) exit 255 ;;
 esac
 """)
@@ -251,6 +251,14 @@ esac
             assert "Both tests pass" in s.text(),s.text()
             return
         if "--peers" in sys.argv:
+            for key, label, scene in [("l","fast · shop","peer-state"), ("p","shop fast ·","peer-tree")]:
+                s.keys("C-z",key)
+                if ui.COLS<110:
+                    s.keys("C-z","e")
+                s.wait(label,secs=8)
+                s.shot(scene)
+                if ui.COLS<110:
+                    s.keys("Escape")
             s.keys("C-k","lit:Machines")
             s.wait("Page",secs=6)
             s.keys("Enter")

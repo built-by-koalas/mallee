@@ -1523,6 +1523,7 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
     line(f, 0, 1, width, &"─".repeat(width.into()), RULE);
     line(f, 0, h - 7, width, &"─".repeat(width.into()), RULE);
     let items = side_items(&data.rows);
+    let note_width = |r: &Row| Span::raw(&r.note).width().min((width / 2) as usize);
     let room = (h - 14) as usize;
     let end = items.len() - 5;
     if let Some(i) = window.cursor
@@ -1572,7 +1573,7 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
                 };
                 let mut text = format!("{}{icon} {}{}", " ".repeat(r.depth.into()), mark(r.state), r.name);
                 if !r.note.is_empty() {
-                    let room = (width as usize).saturating_sub(3 + Span::raw(&r.note).width());
+                    let room = (width as usize).saturating_sub(3 + note_width(r));
                     text = view::cut(&text, room);
                 }
                 text
@@ -1590,7 +1591,7 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
         if let Target::Row(n) = &target {
             let r = &data.rows[*n];
             if !r.note.is_empty() {
-                let end = Span::raw(&r.note).width().min((width / 2) as usize) as u16;
+                let end = note_width(r) as u16;
                 let x = if r.kind == Kind::Worktree {
                     (Span::raw(&text).width() as u16 + 2).min(width - end - 1)
                 } else {
