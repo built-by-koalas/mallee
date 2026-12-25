@@ -7,6 +7,7 @@ mod jobs;
 mod changes;
 mod documents;
 mod runs;
+mod builder;
 use mallee::api::{actions::Focus, offers::PaneSide as OfferSide};
 use mallee::api::offers::{Offer, Opens};
 use crate::{App, Overlay, pages, view};
@@ -32,7 +33,7 @@ enum Request {
     Refresh,
     Answer(Box<Command>),
     Preview(String, bool, mpsc::Sender<Vec<Line<'static>>>),
-    Comment(Box<Command>, mpsc::Sender<Result<Reply, String>>),
+    Execute(Box<Command>, mpsc::Sender<Result<Reply, String>>),
     Mode(String),
     Place(bool, u16, u16),
     Shell,
@@ -45,6 +46,7 @@ enum Request {
     Fold(String, bool),
 }
 struct Snapshot {
+    builder: Result<Option<builder::View>,String>,
     runs: runs::Pages,
     documents: documents::Pages,
     changes: changes::PageData,
@@ -113,7 +115,7 @@ impl Worker {
                             let _ = tx.send(changes::preview(&root, &path, before));
                             backend.panes(&root, None)?.0
                         }
-                        Request::Comment(command, tx) => {
+                        Request::Execute(command, tx) => {
                             let _ = tx.send(backend.execute(*command));
                             backend.panes(&root, None)?.0
                         }
@@ -230,7 +232,8 @@ impl Worker {
                         decision::waiting(&mut backend, t)?
                     } else { None };
                     let runs = runs::read(&mut backend, &panes, &conversations);
-                    Ok(Snapshot { runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
+                    let builder = builder::read(&mut backend, &panes);
+                    Ok(Snapshot { builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
                 let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty() || d.runs.active()) {
                     Duration::from_millis(500)
@@ -253,6 +256,7 @@ impl Worker {
 }
 #[derive(Clone)]
 enum Target {
+    Build(String),
     Run(runs::Hit),
     Focus,
     ChooseFocus(Focus),
@@ -287,6 +291,7 @@ pub(super) struct Window {
     decision: decision::Draft,
     changes: changes::Local,
     docs: documents::Local,
+    builder: builder::Local,
     runs: runs::Local,
     job: Option<crate::tabs::Tab>,
     hidden: bool,
@@ -325,7 +330,6 @@ fn page_kind(t: &Tab) -> Option<pages::Kind> {
     use pages::Kind as K;
     Some(match t {
         Tab::Page { page } => match page {
-            Page::Apps | Page::App(_) => K::Apps,
             Page::Machines => K::Machines,
             Page::Inbox => K::Inbox,
             Page::Usage => K::Usage,
@@ -364,6 +368,8 @@ fn label(tab: &Tab, rows: &[Row]) -> String {
         Tab::Step { step, .. } => step.clone(),
         Tab::Setup { app } => app.clone(),
         Tab::Run { run } => format!("▦ {run}"),
+        Tab::Page { page: Page::Apps } => "▦ Apps".into(),
+        Tab::Page { page: Page::App(id) } => format!("▦ {id}"),
         Tab::Page { page } => match page_kind(tab) {
             Some(k) => {
                 let (sign, name) = k.tab();
@@ -554,6 +560,7 @@ impl App {
             self.frame.docs.update(&data);
             self.frame.data = Some(data);
         }
+        self.builder_tick();
         self.run_tick();
         self.document_tick();
         self.changes_tick();
@@ -612,7 +619,7 @@ impl App {
             }
             self.frame.right = false;
         }
-        if matches!(tab, Tab::Chooser | Tab::Begin { .. } | Tab::Step { .. }) {
+        if matches!(tab, Tab::Chooser | Tab::Begin { .. } | Tab::Step { .. } | Tab::Setup { .. }) {
             self.request_frame(Request::Change(Action::Open { tab }));
         } else {
             self.frame_choose(Target::Open(tab));
@@ -661,6 +668,7 @@ impl App {
         self.frame.zoom = false;
         self.tabs.typing = None;
         match target {
+            Target::Build(id) => self.builder_click(id),
             Target::Run(hit) => self.run_click(hit),
             Target::Focus => self.toggle_focus(),
             Target::ChooseFocus(mode) => self.set_frame_focus(mode),
@@ -722,7 +730,7 @@ impl App {
                 send(self, Action::Close { tab })
             }
             Target::Open(tab) => {
-                if matches!(tab, Tab::Chooser | Tab::Begin { .. } | Tab::Step { .. }) {
+                if matches!(tab, Tab::Chooser | Tab::Begin { .. } | Tab::Step { .. } | Tab::Setup { .. }) {
                     if !self.leave_page() {
                         return;
                     }
@@ -868,7 +876,7 @@ impl App {
                 self.frame.right=true;
                 return true;
             }
-            if self.run_key(key) || self.decision_key(key) || self.frame_doc_key(key) || self.changes_key(key) { return true; }
+            if self.builder_key(key) || self.run_key(key) || self.decision_key(key) || self.frame_doc_key(key) || self.changes_key(key) { return true; }
         }
         if !self.prefix && !self.leader && self.focus_key(key) { return true; }
         if !self.prefix && !self.leader && self.frame.picker.is_some() && self.frame.cursor.is_none() {
@@ -1119,7 +1127,7 @@ impl App {
             "workspace.right_sidebar" => {
                 let open = !self.frame.right;
                 let kind = current(&data.panes.right).and_then(page_kind);
-                let terminal = current(&data.panes.right).is_some_and(documents::handles) || matches!(current(&data.panes.right), Some(Tab::Terminal { .. } | Tab::Page { page: Page::Jobs | Page::Changes }));
+                let terminal = current(&data.panes.right).is_some_and(documents::handles) || matches!(current(&data.panes.right), Some(Tab::Terminal { .. } | Tab::Page { page: Page::Jobs | Page::Changes | Page::App(_) | Page::Apps }));
                 if !open && !self.leave_page() {
                     return;
                 }
@@ -1430,6 +1438,7 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
                     let dirty = data.editors.get(tab).is_some_and(|e| e.unsaved);
                     format!("$ {}{}{}", running.unwrap_or("Terminal"), if dirty { " +" } else { "" }, if running.is_some() { " ●" } else { "" })
                 }
+                Tab::Setup{app} => window.builder.title(app),
                 Tab::Run {run} => data.runs.title(run).unwrap_or_else(||label(tab,&data.rows)),
                 Tab::Page { page: Page::Changes } => data.changes.title(),
                 _ => label(tab, &data.rows),
@@ -1534,6 +1543,8 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
     let Rect { x, y, width: w, height: h } = area;
     if front && app.frame.picker.as_ref().is_some_and(|p| !p.right) {
         picker::draw(&mut app.frame, f, area);
+    } else if let Some(Tab::Setup {app:id}) = tab {
+        builder::settings(app,f,area,id);
     } else if let Some(Tab::Step {run,step,..}) = tab {
         runs::agent(app,f,area,run,step);
     } else if let Some(Tab::Begin { id, .. }) = tab {
@@ -1633,6 +1644,9 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
     let Rect { x, y, width: w, height: h } = area;
     if front && app.frame.picker.as_ref().is_some_and(|p| p.right) {
         return picker::draw(&mut app.frame, f, area);
+    }
+    if let Some(Tab::Page{page:page @ (Page::Apps|Page::App(_))})=tab {
+        return builder::draw(app,f,area,page);
     }
     if let Some(Tab::Run {run})=tab {
         return runs::draw(app,f,area,run);

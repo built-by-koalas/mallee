@@ -913,6 +913,28 @@ def try_repair(s,mouse=False):
 
 
 @scene
+def frame_builder():
+    (HOME/"config/mallee/tui.toml").write_text("new-layout = true\n")
+    install_repair()
+    s = new_frame()
+    try:
+        s.keys("C-z","e","G","Up","Up","Up","Enter")
+        s.wait("6 steps",secs=12)
+        s.keys("Enter")
+        s.wait("Same as installed",secs=12)
+        s.keys("Down","Down","Down")
+        s.wait("Run the tests")
+        s.shot("frame-builder")
+        s.keys("a","3")
+        s.wait("1 change, not installed",secs=12)
+        s.keys("I")
+        s.wait("Install these changes?",secs=12)
+        s.shot("frame-builder-install")
+    finally:
+        s.close()
+
+
+@scene
 def frame_runs():
     install_repair()
     s = new_frame()

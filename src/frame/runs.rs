@@ -748,18 +748,34 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, id: &str) {
     line(f, x, r.y + 3, w, &format!("{}   Run  Edit    {} of {} steps done", g.title, g.done, g.total), view::HOME_TEXT.bold());
     let Some(chosen) = selected(g, l) else { return };
     let end = if app.frame.right { footer(l, &mut app.frame.targets, f, r, g, false) } else { r.bottom() - 1 };
+    let two = app.frame.right_x.is_some_and(|v| v > app.frame.side_width);
+    diagram(f, r, end, two, &g.rows, &g.back, chosen, &mut app.frame.targets, |step| {
+        Target::Run(Hit::Step(id.into(), step.into()))
+    });
+}
+
+pub(super) fn diagram(
+    f: &mut Frame,
+    r: Rect,
+    end: u16,
+    two: bool,
+    rows: &[Vec<StepView>],
+    back: &[mallee::api::graph::Back],
+    chosen: &StepView,
+    targets: &mut Vec<(Rect, Target)>,
+    hit: impl Fn(&str) -> Target,
+) {
+    let x = r.x + 2;
+    let w = r.width - 4;
     let top = r.y + 5;
     if top >= end {
         return;
     }
     let space = (end - top) as usize;
-    let wide = r.width >= 86
-        && space >= 4
-        && app.frame.right_x.is_some_and(|v| v > app.frame.side_width)
-        && g.rows.iter().all(|row| row.len() <= 2);
+    let wide = r.width >= 86 && space >= 4 && two && rows.iter().all(|row| row.len() <= 2);
     if !wide {
         let mut items = vec![];
-        for row in &g.rows {
+        for row in rows {
             for (j, s) in row.iter().enumerate() {
                 items.push((
                     s,
@@ -794,8 +810,8 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, id: &str) {
                 line(f, r.x, y, 1, "▌", style)
             }
             let mut space = w;
-            if let Some(b) = g.back.iter().find(|b| b.from == s.id)
-                && let Some(to) = g.rows.iter().flatten().find(|s| s.id == b.to)
+            if let Some(b) = back.iter().find(|b| b.from == s.id)
+                && let Some(to) = rows.iter().flatten().find(|s| s.id == b.to)
             {
                 let text = format!("↩ {}", to.name);
                 let len = (Span::raw(&text).width() as u16).min(w / 3);
@@ -804,19 +820,19 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, id: &str) {
             }
             let sign = if s.state == State::Idle { "○ " } else { mark(Some(s.state)) };
             line(f, x, y, space, &format!("{prefix}{sign}{} {}  {}", face(s), s.name, description(s)), style);
-            app.frame.targets.push((Rect::new(x, y, w, 1), Target::Run(Hit::Step(id.into(), s.id.clone()))));
+            targets.push((Rect::new(x, y, w, 1), hit(&s.id)));
         }
         return;
     }
-    let at = g.rows.iter().position(|row| row.iter().any(|s| s.id == chosen.id)).unwrap_or(0);
+    let at = rows.iter().position(|row| row.iter().any(|s| s.id == chosen.id)).unwrap_or(0);
     let visible = (space + 2) / 6;
-    let start = at.saturating_sub(visible / 2).min(g.rows.len().saturating_sub(visible));
+    let start = at.saturating_sub(visible / 2).min(rows.len().saturating_sub(visible));
     let mid = x + w / 2;
-    for (index, row) in g.rows.iter().enumerate().skip(start).take(visible) {
+    for (index, row) in rows.iter().enumerate().skip(start).take(visible) {
         let y = top + ((index - start) * 6) as u16;
         let pair = row.len() == 2;
         if index != start {
-            if pair || g.rows[index - 1].len() == 2 {
+            if pair || rows[index - 1].len() == 2 {
                 let bar = if pair {
                     "╭─────────────────┴─────────────────╮"
                 } else {
@@ -867,9 +883,9 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, id: &str) {
                 if s.state == State::Asks { Style::new().yellow() } else { view::home_key() },
             );
             line(f, left + 2, y + 2, width - 4, &description(s), view::HOME_META);
-            app.frame.targets.push((Rect::new(left, y, width, 4), Target::Run(Hit::Step(id.into(), s.id.clone()))));
-            for b in g.back.iter().filter(|b| b.from == s.id) {
-                let Some(dest) = g.rows.iter().position(|r| r.iter().any(|t| t.id == b.to)) else { continue };
+            targets.push((Rect::new(left, y, width, 4), hit(&s.id)));
+            for b in back.iter().filter(|b| b.from == s.id) {
+                let Some(dest) = rows.iter().position(|r| r.iter().any(|t| t.id == b.to)) else { continue };
                 let edge = if pair && j == 0 { x } else { x + w - 1 };
                 let style = if b.taken { Style::new().yellow() } else { RULE };
                 let from = if edge < mid { edge } else { left + width };
@@ -879,7 +895,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, id: &str) {
                 for py in stop..=y + 2 {
                     line(f, edge, py, 1, "┆", style)
                 }
-                if dest >= start && g.rows[dest].len() == 1 {
+                if dest >= start && rows[dest].len() == 1 {
                     let from = if edge < mid { edge + 1 } else { mid + 17 };
                     let n = if edge < mid { mid - 17 - from } else { edge - from };
                     line(f, from, stop, n, &"╌".repeat(n as usize), style);

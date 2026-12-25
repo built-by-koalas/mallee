@@ -14,7 +14,7 @@ use crate::App;
 use crate::tabs::Tab;
 
 mod apps;
-mod builder;
+pub(crate) mod builder;
 mod designs;
 pub mod factory;
 mod inbox;

@@ -8,6 +8,8 @@ use ratatui::{
 };
 use std::time::{Duration, Instant};
 
+pub(crate) const AGENTS: [Step;4] = [Step::Claude, Step::Codex, Step::Pi, Step::Worker];
+
 struct Builder {
     draft: Draft,
     preview: super::apps::Apps,
@@ -233,8 +235,7 @@ impl Page for Builder {
                 KeyCode::Up => self.assignment = Some(at.saturating_sub(1)),
                 KeyCode::Down => self.assignment = Some((at + 1).min(count.saturating_sub(1))),
                 KeyCode::Char(c @ '1'..='4') => {
-                    let agent = [Step::Claude, Step::Codex, Step::Pi, Step::Worker]
-                        [c as usize - '1' as usize];
+                    let agent = AGENTS[c as usize - '1' as usize];
                     let edit = self.workers().nth(at).map(|(f, s)| Edit::Assign {
                         factory: f.id.clone(),
                         step: s.id.clone(),

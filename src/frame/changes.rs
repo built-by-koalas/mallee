@@ -300,7 +300,7 @@ impl App {
     fn change_comment(&mut self, command: Command) {
         let (tx, rx) = mpsc::channel();
         self.frame.changes.saving = Some(rx);
-        self.request_frame(Request::Comment(Box::new(command), tx));
+        self.request_frame(Request::Execute(Box::new(command), tx));
     }
     pub(super) fn changes_key(&mut self, k: KeyEvent) -> bool {
         use KeyCode::*;

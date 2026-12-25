@@ -214,7 +214,7 @@ impl App {
     fn document_write(&mut self, command: Command) {
         let (tx, rx) = mpsc::channel();
         self.frame.docs.writing = Some(rx);
-        self.request_frame(Request::Comment(Box::new(command), tx));
+        self.request_frame(Request::Execute(Box::new(command), tx));
     }
     pub(super) fn document_tick(&mut self) {
         let Some(snapshot) = self.frame.data.as_ref() else {
