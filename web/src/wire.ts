@@ -739,7 +739,9 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   factory_answer: { params: {project: string; question: FactoryKey; pick: string; reason: string}; result: true };
   usage_decisions: { params: Record<string, never>; result: string[] };
   usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
-  /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
+  used: { params: { thread:ThreadKey }; result:{input:number|null;output:number|null} };
+  limits: { params: { agent:AgentName; ask:boolean }; result:UsageAgent };
+  /** "Ask all": agy, grok and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
    *  the button, never as the page opens or on a timer. Answered at once: `usage` says `asking` until they have told, half a
    *  minute at most */
   usage_ask: { params: Record<string, never>; result: true };

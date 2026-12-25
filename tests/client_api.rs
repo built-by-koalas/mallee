@@ -870,7 +870,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 88);
+    assert_eq!(count, 90);
 }
 
 #[test]
@@ -2412,4 +2412,36 @@ fn inbox_tasks_are_checkout_scoped_and_reopen_without_an_owner() {
     assert_eq!(c.call(read),rows);
     assert!(c.request(change(back))["error"].is_object());
     assert!(c.request(json!({"op":"tasks","checkout":root.parent().unwrap()}))["error"].is_object());
+}
+
+#[test]
+fn limits_only_launch_the_requested_provider_on_an_explicit_ask() {
+    use std::fs;
+    let tmp=tempfile::tempdir_in("/tmp").unwrap();
+    let home=tmp.path().canonicalize().unwrap();
+    let root=home.join("example");
+    fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    for agent in ["agy","grok","opencode"] {
+        fs::write(home.join(agent),format!("#!/bin/sh\necho {agent} >> \"$HOME/contacts\"\nexit 1\n")).unwrap();
+    }
+    let mut c=Client::at(&root,&home);
+    let limits=|agent:&str,ask:bool|json!({"op":"limits","agent":agent,"ask":ask});
+    for agent in ["agy","grok","opencode","claude","pi","codex"] {
+        let row=c.call(limits(agent,false));
+        assert_eq!(row["name"],agent);
+        assert!(row["limits"].as_array().unwrap().is_empty());
+        assert!(row["limits_why"].is_string());
+    }
+    assert!(c.request(limits("other",true))["error"].is_object());
+    let contacts=home.join("contacts");
+    assert!(!contacts.exists());
+    let row=c.call(limits("grok",true));
+    assert_eq!(row["name"],"grok");
+    assert_eq!(fs::read_to_string(contacts).unwrap(),"grok\n");
+    let thread=json!({"agent":"claude","id":"c1","cwd":root});
+    assert_eq!(c.call(json!({"op":"used","thread":thread})),json!({"input":null,"output":null}));
+    let count=c.call(json!({"op":"usage","days":7,"by":["agent","day"]}));
+    assert_eq!(count["by"],json!(["agent","day"]));
+    assert_eq!(count["days"],7);
 }

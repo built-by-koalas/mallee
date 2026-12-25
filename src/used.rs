@@ -2,7 +2,45 @@
 //! screen now.
 
 use mallee_threads::usage::{self, Agent, Answer, By, Limit, Own, OwnPrice};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use serde_json::Value;
 use toml_edit::{Document, Item, TableLike};
+
+static USAGE_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Return the available count immediately while one background worker updates it.
+pub(crate) fn report(days: u32, mut by: Vec<By>) -> Result<Value, String> {
+    let days = days.clamp(1,usage::DAYS);
+    if by.is_empty() { by.push(By::Agent); }
+    if usage::counting().is_none() && USAGE_RUNNING.compare_exchange(false, true, SeqCst, SeqCst).is_ok() {
+        std::thread::spawn(move || {
+            struct Done;
+            impl Drop for Done { fn drop(&mut self) { USAGE_RUNNING.store(false, SeqCst); } }
+            let _done = Done;
+            let _ = usage::answer(30, &[], &usage::Own::default());
+        });
+    }
+    let ans = crate::used::so_far(days, &by).map_err(|e| format!("Couldn't read usage: {e}"))?;
+    let mut told = serde_json::to_value(&ans).map_err(|e| e.to_string())?;
+    told["cache_summary"] = ans.cache_summary().into();
+    told["asking"] = usage::asking().into();
+    if let Some(hint) = crate::status_line::hint() { told["claude_hint"] = hint.into(); }
+    Ok(told)
+}
+
+pub(crate) fn limits(agent: &str, ask: bool) -> Result<Value,String> {
+    if !mallee_threads::AGENTS.contains(&agent) { return Err("Unknown agent.".into()); }
+    if ask {
+        if !usage::ASKED.contains(&agent) { return Err("This agent reports its limits automatically.".into()); }
+        if !usage::ask_one(agent) { return Err("Could not start the limit check. Try again shortly.".into()); }
+    }
+    let report = so_far(1,&[]).map_err(|e|e.to_string())?;
+    let row = report.agents.into_iter().find(|a| a.name==agent).unwrap_or_else(|| Agent {
+        name:agent.into(), plans:vec![], limits:vec![], ask_failed:None,
+        limits_why: Some(if usage::ASKED.contains(&agent) {"Not asked yet"} else {"No limits reported"}.into())
+    });
+    serde_json::to_value(row).map_err(|e|e.to_string())
+}
 
 /// The order agents appear in the limits list, matching the approved design.
 const LIMIT_ORDER: &[&str] = &["claude", "codex", "agy", "grok", "opencode", "pi"];

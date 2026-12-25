@@ -26,22 +26,27 @@ pub fn asking() -> bool { ASKING.load(SeqCst) }
 
 /// Asks each of them once, all at the same time, and keeps what they answer; back when the last one has, half a minute at most.
 /// Pressed again meanwhile it does nothing: false.
-pub fn ask_all() -> bool { begin().is_some_and(|b| b.ask()) }
+pub fn ask_all() -> bool { begin().is_some_and(|b| b.ask(&ASKED)) }
+
+/// The agent is a fixed choice, never a program supplied by the caller.
+pub fn ask_one(agent: &str) -> bool {
+    ASKED.contains(&agent) && begin().is_some_and(|b| b.ask(&[agent]))
+}
 
 /// The same for one who doesn't wait: `asking` is so from here on, until the last has answered.
-pub fn ask_all_aside() { if let Some(b) = begin() { std::thread::spawn(move || b.ask()); } }
+pub fn ask_all_aside() { if let Some(b) = begin() { std::thread::spawn(move || b.ask(&ASKED)); } }
 
 struct Begun;
 impl Drop for Begun { fn drop(&mut self) { ASKING.store(false, SeqCst); } }
 fn begin() -> Option<Begun> { (!ASKING.swap(true, SeqCst)).then(|| Begun) }
 
 impl Begun {
-    fn ask(self) -> bool {
+    fn ask(self, agents: &[&str]) -> bool {
         // in an empty folder of mallee's own: what a project sets up for its agents has no part in this
         let dir = kept().join("ask");
         if folder(&dir).is_err() { return false; }
         std::thread::scope(|s| {
-            for agent in ASKED {
+            for &agent in agents {
                 let dir = &dir;
                 s.spawn(move || {
                     let (limits, sizes) = ask(agent, Path::new(agent), dir, WITHIN);

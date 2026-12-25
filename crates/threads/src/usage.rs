@@ -8,7 +8,7 @@ mod line;
 mod told;
 mod prices;
 mod printed;
-pub use ask::{ASKED, ask_all, ask_all_aside, asking};
+pub use ask::{ASKED, ask_one, ask_all, ask_all_aside, asking};
 pub use asked::{Failed, keep_asked, size_asked};
 pub use count::{Agent, Answer, By, Cost, DAYS, NO_MODEL, NotCounted, PlanTimes, Speed, ThreadUsage, Used, answer, counting, so_far, thread_usage, visit_replies};
 pub use prices::{Own, OwnPrice};

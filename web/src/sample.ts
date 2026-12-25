@@ -996,6 +996,12 @@ class Host {
     if (method === "side_set") return { result: true } as Told<M>;
     if (method === "side" || method === "apps" || method === "factory_runs") return { result: [] } as Told<M>;
     if (method === "usage_decisions") return { result: ["Compact factory reports", "Global · on (default)"] } as Told<M>;
+    if (method === "used") return {result:{input:48000,output:3000}} as Told<M>;
+    if (method === "limits") {
+      const {agent}=params as Calls["limits"]["params"];
+      const result:Calls["limits"]["result"]={name:agent,limits:[],limits_why:"Not asked yet"};
+      return {result} as Told<M>;
+    }
     if (method === "usage" || method === "usage_ask") return (await this.usage(method, params)) as Told<M>;
     if (this.cut && method === "kept") return { error: "Not connected. Nothing was sent.", code: "stream" };
     const back = this.kind === "takesBack" && method === "draft" && "unqueue" in params ? params.unqueue?.[0] : undefined;

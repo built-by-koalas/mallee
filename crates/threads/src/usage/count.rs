@@ -19,7 +19,7 @@ const CHUNK: usize = 4 << 20;
 /// A reply's lines are written within this of each other: a day is summed up when so much of the next has been looked into.
 const REPLY: i64 = 3600;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum By { Agent, Project, Model, Day, Thread }
 
@@ -268,6 +268,8 @@ pub enum Speed { Fast, Standard }
 
 #[derive(Default, Debug, PartialEq)]
 pub struct ThreadUsage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
     pub tokens: Option<u64>,
     pub since: Option<u64>,
     pub speed: Option<Speed>,
@@ -286,6 +288,8 @@ pub fn thread_usage(c: &crate::Conversation, since: i64) -> ThreadUsage {
     let mut usage = ThreadUsage { speed: file.speed, ..Default::default() };
     for r in replies.into_values() {
         let tokens = r.given() + r.output;
+        *usage.input.get_or_insert(0) += r.given();
+        *usage.output.get_or_insert(0) += r.output;
         *usage.tokens.get_or_insert(0) += tokens;
         *usage.since.get_or_insert(0) += if r.at >= since { tokens } else { 0 };
     }
@@ -1133,13 +1137,13 @@ mod tests {
         assert_eq!(thread_usage(&c, NOW), ThreadUsage { speed: Some(Speed::Fast), ..Default::default() });
         let reply = |id, at, n| json!({"type":"token_usage_record","timestamp":rfc3339(at),"payload":{"response_id":id,"usage":{"input_tokens":n,"cached_input_tokens":2,"output_tokens":3}}});
         h.add("helper.jsonl", &[reply("old", NOW-1, 7), reply("new", NOW, 17), reply("new", NOW, 17), speed("default")]);
-        assert_eq!(thread_usage(&c, NOW), ThreadUsage { tokens: Some(30), since: Some(20), speed: Some(Speed::Standard) });
+        assert_eq!(thread_usage(&c, NOW), ThreadUsage { input: Some(24), output: Some(6), tokens: Some(30), since: Some(20), speed: Some(Speed::Standard) });
         assert_eq!(thread_usage(&c, NOW + 1).since, Some(0));
         let mut entry = claude("a", 5, 10);
         entry["message"]["usage"]["speed"] = "fast".into();
         h.add("helper2.jsonl", &[entry]);
         let claude = crate::Conversation { agent: "claude", file: h.0.join("helper2.jsonl"), ..Default::default() };
-        assert_eq!(thread_usage(&claude, NOW - 10), ThreadUsage { tokens: Some(70), since: Some(70), speed: Some(Speed::Fast) });
+        assert_eq!(thread_usage(&claude, NOW - 10), ThreadUsage { input: Some(60), output: Some(10), tokens: Some(70), since: Some(70), speed: Some(Speed::Fast) });
     }
 
     #[test]

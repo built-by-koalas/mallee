@@ -348,3 +348,9 @@ For a command step, add kind `command`, then set its `text` to a program and arg
 `{"op":"inbox"}` lists outstanding questions across registered projects, oldest first. Use the opaque id to identify an entry. A run decision uses its AskKey. Open the step by run and step when present, otherwise open the thread. Answer there using the current question, then read the list again. The title may contain private text. Keep it inside Mallee.
 
 `{"op":"tasks","checkout":"/path/to/project"}` returns ordered board rows with group, thread and run. Send `{"op":"task","checkout":"/path/to/project","action":{"op":"add_task","what":"Check the result"}}` to add one. The other actions are `take_task` with n and a current pane target, `done` with n and result, and `reopen_task` with n. Read tasks after a change. The same action names work under workspace for the current checkout. Web methods inbox, tasks and task use the same fields without the outer op. Use a fresh key per task change.
+
+### Usage in New layout
+
+Read `{"op":"usage","days":7,"by":["agent"]}` for the available count while the local index updates. Group by agent, project, model, day or thread. The totals use the CLI's prices. `used` takes a ThreadKey in thread and returns that conversation's input (including cached tokens) and output. Unknown counts are null.
+
+`{"op":"limits","agent":"grok","ask":false}` reads saved limits. Only after a person presses Ask, send ask true for agy, grok or opencode. It runs only the selected provider. The browser requires a live session and a key per limits request. A missing percentage is unknown. The agent remains available.

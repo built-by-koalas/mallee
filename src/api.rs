@@ -52,6 +52,9 @@ const METHODS: &[&str] = &[
     "panes",
     "save_panes",
     "pane_action",
+    "usage",
+    "used",
+    "limits",
     "inbox",
     "tasks",
     "task",
@@ -141,6 +144,9 @@ pub enum Command {
         panes: panes::Panes,
     },
     Hello,
+    Usage { days:u32, by:Vec<mallee_threads::usage::By> },
+    Limits { agent:String, ask:bool },
+    Used { thread:ThreadKey },
     Inbox,
     Tasks { checkout: String },
     Task { checkout: String, action: inbox::Edit },
@@ -414,6 +420,9 @@ pub enum Reply {
     },
     Actions(Vec<actions::Action>),
     Panes { panes: panes::Panes, stale: bool },
+    Usage(serde_json::Value),
+    Limits(serde_json::Value),
+    Used { input:Option<u64>, output:Option<u64> },
     Inbox(Vec<inbox::Waiting>),
     Tasks(Vec<inbox::Task>),
     Side(Vec<side::Row>),
@@ -687,6 +696,21 @@ impl Backend {
                 let (panes, stale) = self.panes(&checkout, Some((expect, panes)))?;
                 Reply::Panes { panes, stale }
             }
+            Command::Usage { days, by } => {
+                if !side::enabled() {return Err("Turn on New layout first.".into())}
+                Reply::Usage(crate::used::report(days,by)?)
+            }
+            Command::Limits { agent,ask } => {
+                if !side::enabled() {return Err("Turn on New layout first.".into())}
+                Reply::Limits(crate::used::limits(&agent,ask)?)
+            }
+            Command::Used { thread } => {
+                self.checkout_dir(&thread.cwd)?;
+                let conv = readers::list(&thread.agent,std::slice::from_ref(&thread.cwd)).into_iter()
+                    .find(|c|c.agent==thread.agent && c.id==thread.id && c.cwd==thread.cwd).ok_or("Unknown thread")?;
+                let counts=mallee_threads::usage::thread_usage(&conv,0);
+                Reply::Used {input:counts.input,output:counts.output}
+            }
             Command::Tasks { checkout } => Reply::Tasks(self.tasks(&checkout)?),
             Command::Task { checkout, action } => {
                 action.apply(&self.checkout_dir(&checkout)?)?;
@@ -725,6 +749,7 @@ impl Backend {
                                 | "say"
                                 | "begin"
                                 | "story"
+                                | "usage" | "used" | "limits"
                                 | "inbox" | "tasks" | "task"
                                 | "side"
                                 | "side_set"
