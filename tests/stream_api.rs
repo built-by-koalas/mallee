@@ -357,3 +357,62 @@ fn files_outside_git_are_invalidated_twice() {
             .contains(&json!("chapter.txt"))
     );
 }
+
+impl Peer {
+    fn terminal(&mut self, action: Value) -> Value {
+        self.call("call", json!({"op":"terminal","action":action}))
+    }
+    fn attach(&mut self, tab: &Value) -> Value {
+        let conn =
+            self.terminal(json!({"op":"attach","tab":tab,"cols":96,"rows":30}))["connection"]
+                .clone();
+        self.call("watch_terminal", json!({"connection":conn}));
+        conn
+    }
+    fn see(&mut self, word: &str) {
+        let mut raw = vec![];
+        for _ in 0..64 {
+            let v = self.next();
+            assert_eq!(v["method"], "output");
+            assert_eq!(v["params"]["closed"], false);
+            raw.extend(
+                STANDARD
+                    .decode(v["params"]["data"].as_str().unwrap())
+                    .unwrap(),
+            );
+            if String::from_utf8_lossy(&raw).contains(word) {
+                return;
+            }
+        }
+        panic!("missing {word}");
+    }
+}
+
+#[test]
+fn clients_can_leave_and_return_to_the_same_program() {
+    let h = Host::new("--ws");
+    let info = h.next();
+    let mut a = Peer::open(&info);
+    let mut b = Peer::open(&info);
+    let tab=a.terminal(json!({"op":"launch","argv":["/bin/sh","-c","echo online; n=0; while read x; do n=$((n+1)); echo output-$n-$x; done"]}))["id"].clone();
+    let conn = a.attach(&tab);
+    b.attach(&tab);
+    a.see("online");
+    b.see("online");
+    a.terminal(json!({"op":"write","connection":conn,"seq":0,"data":STANDARD.encode("first\r")}));
+    b.see("output-1-first");
+    drop(a);
+    drop(b);
+    let mut c = Peer::open(&info);
+    let conn = c.attach(&tab);
+    c.see("output-1-first");
+    c.terminal(json!({"op":"resize","connection":conn,"seq":0,"cols":100,"rows":32}));
+    c.terminal(json!({"op":"write","connection":conn,"seq":1,"data":STANDARD.encode("second\r")}));
+    c.see("output-2-second");
+    c.terminal(json!({"op":"terminate","tab":tab}));
+    loop {
+        if c.next()["params"]["closed"] == true {
+            break;
+        }
+    }
+}
