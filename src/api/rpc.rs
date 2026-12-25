@@ -59,7 +59,13 @@ fn event(method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","method":method,"params":params})
 }
 fn error(id: &Value, code: i32, message: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+    let mut result=json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}});
+    if code == -32000 {
+        let (kind,undo)=super::failure::describe(message);
+        result["error"]["kind"]=json!(kind);
+        if let Some(text)=undo {result["error"]["undo"]=json!(text);}
+    }
+    result
 }
 impl Session {
     pub fn new(root: &std::path::Path, feed: Feed) -> Result<Self> {

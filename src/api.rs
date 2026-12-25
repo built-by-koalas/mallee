@@ -12,6 +12,7 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 pub mod actions;
+pub mod failure;
 pub mod composer;
 pub mod documents;
 pub mod graph;
@@ -484,7 +485,14 @@ pub struct Response {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Result(Reply),
-    Error { code: String, message: String },
+    Error {
+        code: String,
+        message: String,
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        kind: Option<failure::Kind>,
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        undo: Option<String>,
+    },
 }
 pub struct Backend {
     pub(crate) last_layout: Option<crate::tui::Layout>,
@@ -1054,15 +1062,16 @@ impl Backend {
         let outcome = if req.version != VERSION {
             Outcome::Error {
                 code: "unsupported_version".into(),
+                kind: None, undo: None,
                 message: format!("Expected version {VERSION}"),
             }
         } else {
             match self.execute(req.command) {
                 Ok(reply) => Outcome::Result(reply),
-                Err(message) => Outcome::Error {
-                    code: "rejected".into(),
-                    message,
-                },
+                Err(message) => {
+                    let (kind,undo)=failure::describe(&message);
+                    Outcome::Error {code:"rejected".into(),message,kind:Some(kind),undo:undo.map(String::from)}
+                }
             }
         };
         Response {
@@ -1101,6 +1110,7 @@ pub fn stdio() -> Result<()> {
                     .and_then(|v| v["id"].as_u64()),
                 outcome: Outcome::Error {
                     code: "invalid_request".into(),
+                    kind: None, undo: None,
                     message: e.to_string(),
                 },
             },
