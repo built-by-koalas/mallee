@@ -39,9 +39,10 @@ def empty_home():
     (ui.HOME/"bin").mkdir()
     # Publish the pretend process's session id as the real Claude CLI does.
     fake=CLAUDE.replace("def told(words):", """sessions=home/".claude/sessions"
-ions.mkdir(parents=True,exist_ok=True)
-sions/f"{os.getpid()}.json").write_text(json.dumps(dict(sessionId=sid)))
-told(words):""")
+sessions.mkdir(parents=True,exist_ok=True)
+(sessions/f"{os.getpid()}.json").write_text(json.dumps(dict(sessionId=sid)))
+def told(words):""")
+    compile(fake,"pretend-claude","exec")
     for name in ("claude","opencode","pi","codex","grok","agy"):
         exe=ui.HOME/"bin"/name
         exe.write_text(fake if name=="claude" else "#!/bin/sh\nexit 1\n")
