@@ -123,6 +123,8 @@ def play():
         url=re.search(r'https?://\S+',ui.mallee("web","--no-open",cwd=cwd)).group()
         env={**ui.env(),"BUILD_MODE":os.getenv("BUILD_MODE",""),"FRAME_BUILDER":os.getenv("FRAME_BUILDER",""),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
              "PW":os.environ.get("PW","playwright-core"),"OUT":str(ui.OUT),"BIN":ui.BIN,"PROJECT":str(root)}
+        if env["BUILD_MODE"]=="states":
+            env["FIXTURE_BOARD"]=ui.git("rev-parse","--absolute-git-dir",cwd=root).strip()+"/mallee-board.json"
         if env["BUILD_MODE"]=="first":env["FIXTURE_LIMIT"]=str(ui.HOME/"usage-limit")
         if env["BUILD_MODE"]=="frame":
             env.pop("FRAME_RUNS")

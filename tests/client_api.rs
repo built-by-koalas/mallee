@@ -2401,7 +2401,15 @@ fn inbox_tasks_are_checkout_scoped_and_reopen_without_an_owner() {
     let mut c=Client::at(&root,root.parent().unwrap());
     let change=|action:Value|json!({"op":"task","checkout":root,"action":action});
     let read=json!({"op":"tasks","checkout":root});
-    c.call(change(json!({"op":"add_task","what":"Check the result"})));
+    let file=mallee::board::file(root.to_str().unwrap());
+    let broken=br#"[{"n":7,"what":"Keep me"},"#;
+    std::fs::write(&file,broken).unwrap();
+    assert!(c.request(read.clone())["error"].is_object());
+    let add=change(json!({"op":"add_task","what":"Check the result"}));
+    assert!(c.request(add.clone())["error"].is_object());
+    assert_eq!(std::fs::read(&file).unwrap(),broken);
+    std::fs::remove_file(&file).unwrap();
+    c.call(add);
     let rows=c.call(read.clone());
     assert_eq!(rows[0]["group"],"To do");
     let n=&rows[0]["n"];
