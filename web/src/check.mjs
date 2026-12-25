@@ -111,6 +111,30 @@ if (process.env.FRAME_URL) {
     await tools.getByRole("tab",{name:"Apps",selected:true}).waitFor();
     await p.keyboard.press("Delete");
     await tools.getByRole("tab",{name:"Apps"}).waitFor({state:"detached"});
+    // Only when launched against a disposable local checkout with a private shell.
+    if(process.env.FRAME_SHELL){
+      await p.setViewportSize({width:1440,height:900});
+      await p.keyboard.press("Control+q");
+      await p.keyboard.press("Shift+T");
+      const term=tools.locator(".xterm textarea");
+      await term.waitFor({state:"attached"});
+      await term.focus();
+      const output=tools.locator(".xterm-rows");
+      const printed=text=>p.waitForFunction(t=>document.querySelector("aside .xterm-rows")?.textContent.includes(t),text);
+      await p.keyboard.type(`python3 -c 'import tty,os;tty.setraw(0);print("test"+"ready",flush=True);print(bytes(os.read(0,1)[0] for _ in range(5)).hex(),flush=True)'`);
+      await p.keyboard.press("Enter");
+      await printed("testready");
+      for(const key of ["Escape","Space","Control+w","Control+z"])await p.keyboard.press(key);
+      assert.equal(await menu.count(),0);
+      await p.keyboard.press("Control+q");
+      await menu.waitFor();
+      await p.keyboard.press("Control+q");
+      await menu.waitFor({state:"hidden"});
+      await printed("1b20171a11");
+      assert((await output.innerText()).includes("1b20171a11"));
+      await p.keyboard.type("exit");
+      await p.keyboard.press("Enter");
+    }
     assert.deepEqual(errors,[]);
     console.log("ok     Frame");
   } finally { await browser.close(); }

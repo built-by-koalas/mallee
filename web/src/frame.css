@@ -82,3 +82,4 @@
   .leader { max-height:70%; grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
 @media(max-width:431px) { .leader { grid-template-columns:1fr } }
+[data-new-layout] aside > .shell-screen { flex:1; min-height:0; height:auto }

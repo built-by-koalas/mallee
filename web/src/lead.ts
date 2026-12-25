@@ -78,6 +78,9 @@ export function useLeader(bindings:Bindings) {
         return;
       }
       if(shell&&!isQ)return;
+      if(e.code==="Backquote" && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey){
+        take();if(!e.repeat)byId("workspace.shell");return;
+      }
       if(isQ || (name===z && (mac||!field||z!=="⌃Z"))){
         take();if(!e.repeat)show(isQ?"q":"space");return;
       }

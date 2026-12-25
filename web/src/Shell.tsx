@@ -17,9 +17,6 @@ export function Shell({thread, cwd, ask}: Props) {
   const [status, note] = useState("");
   const [attempt, reconnect] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
-  const host = useRef<HTMLDivElement>(null);
-  const drained = useRef(Promise.resolve());
-  const active = useRef<ReturnType<typeof import("./pty.ts").attach> | undefined>(undefined);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.code !== "Backquote" || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.isComposing || document.querySelector("dialog[open]")) return;
@@ -62,53 +59,7 @@ export function Shell({thread, cwd, ask}: Props) {
     const timer = setInterval(() => { if (!document.hidden) void change("list"); }, 4000);
     return () => clearInterval(timer);
   }, [visible, tab, busy]);
-  useEffect(() => {
-    if (!tab || !visible) return;
-    host.current?.parentElement?.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest", inline:"nearest"});
-    const id = crypto.randomUUID();
-    let detach: (() => Promise<void>) | undefined;
-    let gone = false, seq = 0;
-    const target = {thread, id};
-    const start = async () => {
-      const {attach} = await import("./pty.ts");
-      await drained.current;
-      if (gone || !host.current) return;
-      const {term} = active.current = attach(host.current);
-      terminals.set(id, data => {
-        if (data) term.write(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
-        else {
-          term.options.disableStdin = true;
-          note("Terminal detached");
-          void change("list");
-        }
-      });
-      let queue = ask("terminal", {...target, tab, op:"start", cols:term.cols, rows:term.rows}, id);
-      const check = (reply: Awaited<typeof queue>) => {
-        if (!gone && "error" in reply) { term.options.disableStdin = true; note(reply.error); }
-      };
-      void queue.then(check);
-      const send = (params: Calls["terminal_io"]["params"]) => {
-        if (gone) return;
-        queue = queue.then(last => "error" in last ? last : ask("terminal_io", params));
-        void queue.then(check);
-      };
-      term.onData(data => send({...target, op:"write", seq:seq++, data}));
-      term.onResize(size => send({...target, op:"resize", seq:seq++, ...size}));
-      // Deliver already typed keys before detaching or starting another client.
-      detach = async () => {
-        await queue;
-        await ask("terminal_io", {...target, op:"close"});
-      };
-    };
-    void start().catch(() => { if (!gone) note("Couldn’t open the terminal."); });
-    return () => {
-      gone = true;
-      terminals.delete(id);
-      active.current?.dispose();
-      active.current = undefined;
-      if (detach) drained.current = detach();
-    };
-  }, [thread, tab, visible, attempt, ask]);
+  const {host,active} = useShell(thread,tab,ask,visible,attempt,note,()=>void change("list"));
   const toggle = () => {
     confirm("");
     if (visible) show(false);
@@ -143,4 +94,71 @@ export function Shell({thread, cwd, ask}: Props) {
     {status && <p role="status">{status}</p>}
     <div ref={host} hidden={!visible || !tab} class="shell-screen" onKeyDown={e => e.stopPropagation()} />
   </section>;
+}
+
+// Both layouts attach to the named session. Leaving the page only detaches this observer.
+function useShell(thread:ThreadId,tab:string,ask:Link["ask"],visible:boolean,attempt:number,note:(message:string)=>void,onEnd:()=>void){
+  const ended=useRef(onEnd);
+  ended.current=onEnd;
+  const host = useRef<HTMLDivElement>(null);
+  const drained = useRef(Promise.resolve());
+  const active = useRef<ReturnType<typeof import("./pty.ts").attach> | undefined>(undefined);
+  useEffect(() => {
+    if (!tab || !visible) return;
+    host.current?.parentElement?.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest", inline:"nearest"});
+    const id = crypto.randomUUID();
+    let detach: (() => Promise<void>) | undefined;
+    let gone = false, seq = 0;
+    const target = {thread, id};
+    const start = async () => {
+      const {attach} = await import("./pty.ts");
+      await drained.current;
+      if (gone || !host.current) return;
+      const {term} = active.current = attach(host.current);
+      terminals.set(id, data => {
+        if (data) term.write(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+        else {
+          term.options.disableStdin = true;
+          note("Terminal detached");
+          ended.current();
+        }
+      });
+      let queue = ask("terminal", {...target, tab, op:"start", cols:term.cols, rows:term.rows}, id);
+      const check = (reply: Awaited<typeof queue>) => {
+        if (!gone && "error" in reply) { term.options.disableStdin = true; note(reply.error); }
+      };
+      void queue.then(check);
+      const send = (params: Calls["terminal_io"]["params"]) => {
+        if (gone) return;
+        queue = queue.then(last => "error" in last ? last : ask("terminal_io", params));
+        void queue.then(check);
+      };
+      term.onData(data => send({...target, op:"write", seq:seq++, data}));
+      term.onResize(size => send({...target, op:"resize", seq:seq++, ...size}));
+      // Deliver already typed keys before detaching or starting another client.
+      detach = async () => {
+        await queue;
+        await ask("terminal_io", {...target, op:"close"});
+      };
+    };
+    void start().catch(() => { if (!gone) note("Couldn’t open the terminal."); });
+    return () => {
+      gone = true;
+      terminals.delete(id);
+      active.current?.dispose();
+      active.current = undefined;
+      if (detach) drained.current = detach();
+    };
+  }, [thread, tab, visible, attempt, ask]);
+  return {host,active};
+}
+
+export function TerminalPane({thread,tab,ask}:{thread:ThreadId;tab:string;ask:Link["ask"]}){
+  const [message,note]=useState("");
+  const [attempt,retry]=useState(0);
+  const {host}=useShell(thread,tab,ask,true,attempt,note,()=>note("Terminal detached"));
+  return <>
+    {message&&<p role="status">{message} <button onClick={()=>{note("");retry(i=>i+1)}}>Reconnect</button></p>}
+    <div ref={host} class="shell-screen" aria-label="Terminal" onKeyDown={e=>e.stopPropagation()}/>
+  </>;
 }

@@ -5,6 +5,7 @@ import { useLeader } from "./lead.ts";
 import { move } from "./motion.ts";
 import { Icon } from "./Marks.tsx";
 import type { Route } from "./route.ts";
+import { TerminalPane } from "./Shell.tsx";
 import { Projects } from "./Sidebar.tsx";
 import { local } from "./store.ts";
 import { owner, TabRow, title } from "./TabRow.tsx";
@@ -194,6 +195,16 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     else return false;
     return true;
   }
+  const localThread=up && world.open?.state?.machine===world.host && world.open?.state?.cwd && selected?.thread?.cwd===checkout &&
+    world.open?.thread===address && !world.open?.asked && !world.open?.refused ? address : undefined;
+  async function shell(){
+    if(!localThread){fail("Open a local conversation first.");return}
+    const id=crypto.randomUUID();
+    const reply=await ask("terminal_tab",{op:"create",thread:localThread},id);
+    if("error" in reply){fail(reply.error);return}
+    if(!reply.result.some(t=>t.id===id)){fail("The terminal didn’t open. Check the terminal list.");return}
+    choose({kind:"terminal",tab:id});
+  }
   function run(id:string,n?:number){
     fail("");
     const action=actions.find(a=>a.id===id);
@@ -224,6 +235,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       case "workspace.enter_sidebar":case "pane.enter_sidebar":
         toggleSide(true);
         requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>("nav [aria-current=true],nav .frame-tree button")?.focus());return;
+      case "workspace.shell":case "pane.split_terminal":case "pane.new_shell":void shell();return;
       case "workspace.layout":visit("settings");return;
       case "pane.focus":case "workspace.focus":focusMode(!focus);return;
       case "pane.next_tab":case "pane.previous_tab":case "pane.number":case "pane.last_tab":{
@@ -286,9 +298,13 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       <TabRow label="Tools" first={single&&<><button class="frame-icon" aria-label="Back to the agent" onClick={()=>focusRight(false)}><Icon of="back"/></button>{sideButton}</>}
         pane={other} rows={rows} choose={choose} close={close} add={()=>choosePage(true)} last={<>{onRight&&normalLabel}{end}</>}/>
       {chooser||!page ? <div class="frame-pages">
+        {localThread&&<button onClick={()=>void shell()}>Shell</button>}
         {address&&<button onClick={()=>does.go({at:"changes",thread:address})}>Changes</button>}
         {["Inbox","Apps","Usage","Machines","Notes","Designs"].map(name=><button key={name} onClick={()=>visit(name.toLowerCase())}>{name}</button>)}
-      </div> : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>}
+      </div> : current?.kind==="terminal" ? localThread
+        ? <TerminalPane key={current.tab} tab={current.tab} thread={localThread} ask={ask}/>
+        : <p class="frame-new">Open a local conversation to use this terminal.</p>
+      : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>}
     </aside>}
     {menu&&<div class="leader" role="dialog" aria-label={menuTitle} onMouseDown={e=>e.preventDefault()}>
       <span class="hidden" role="status">{menuTitle} {groups.keys().next().value}</span>
