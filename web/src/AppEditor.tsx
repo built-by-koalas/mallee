@@ -226,7 +226,7 @@ function Field({title,value,save,editor:e,long=false}:{title:string;value:string
   const [v,write]=useState(value);
   const timer=useRef<number|undefined>(undefined);
   const last=useRef(value);
-  useEffect(()=>{if(last.current===v){write(value);last.current=value}},[value]);
+  useLayoutEffect(()=>{if(last.current===v){write(value);last.current=value}},[value]);
   useEffect(()=>()=>clearTimeout(timer.current),[]);
   function send(text:string){
     clearTimeout(timer.current);
@@ -237,8 +237,8 @@ function Field({title,value,save,editor:e,long=false}:{title:string;value:string
     write(text);e.dirty.current=text!==last.current;
     clearTimeout(timer.current);timer.current=window.setTimeout(()=>send(text),1000);
   }
-  return <label>{title}{long?<textarea rows={6} value={v} onInput={p=>input(p.currentTarget.value)} onBlur={()=>send(v)}/>:
-    <input value={v} onInput={p=>input(p.currentTarget.value)} onBlur={()=>send(v)}/>}</label>;
+  return <label>{title}{long?<textarea rows={6} value={v} onInput={p=>input(p.currentTarget.value)} onBlur={p=>send(p.currentTarget.value)}/>:
+    <input value={v} onInput={p=>input(p.currentTarget.value)} onBlur={p=>send(p.currentTarget.value)}/>}</label>;
 }
 export function StepSettings({editor:e}:{editor:Editor}){
   const {step:s,flow:factory}=e;
