@@ -1537,7 +1537,7 @@ async function files(p, width) {
 const rules = {
   async "the start page has one left and one right edge, at any width, with a scrollbar and without"() {
     // (headless hides the scrollbar, which is what moves an edge: this one keeps it)
-    const bars = inChat(await pw.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] }));
+    const bars = inChat(await pw.chromium.launch({ channel:process.env.CHANNEL, ignoreDefaultArgs: ["--hide-scrollbars"] }));
     for (const width of [390, 1000, 1500, 2300]) {
       for (const height of [500, 1600]) {
         const p = await bars.newPage({ viewport: { width, height } });
@@ -2082,7 +2082,12 @@ const rules = {
     const first = p.getByRole("group", { name: "art/shelf.png" });
     await first.locator("canvas").first().waitFor();
     const tall = (await first.boundingBox()).height;
-    await p.getByRole("group", { name: "art/window.jpg" }).scrollIntoViewIfNeeded();
+    // Each decoded picture can move the next card down before it reaches the viewport.
+    for (const name of ["sign.png", "old-sign.png", "window.jpg"]) {
+      const card = p.getByRole("group", { name: `art/${name}` });
+      await card.scrollIntoViewIfNeeded();
+      await card.locator(".ch-pic").first().waitFor();
+    }
     await first.locator("canvas").first().waitFor({ state: "detached" });
     assert.ok(Math.abs((await first.boundingBox()).height - tall) < 2);
     await first.scrollIntoViewIfNeeded();
@@ -3189,7 +3194,7 @@ const rules = {
   },
   async "in Canvas your words, the agent's and the writing line stand on one left edge"() {
     // (with a scrollbar that takes room, which a test's browser hides of itself)
-    const bars = await pw.chromium.launch({ ignoreDefaultArgs: ["--hide-scrollbars"] });
+    const bars = await pw.chromium.launch({ channel:process.env.CHANNEL, ignoreDefaultArgs: ["--hide-scrollbars"] });
     for (const width of [1000, 1500, 2300]) {
       const p = await bars.newPage({ viewport: { width, height: 700 } });
       await p.goto(`${AT}/t/till?sample=talk`);
@@ -3764,7 +3769,7 @@ const rules = {
     await p.locator(".sw-row", { hasText: "Sonnet" }).waitFor();
     assert.equal(await p.locator(".sw kbd").isVisible(), false);
   },
-  async "the list at 390 wide, light and dark: Inbox, Usage and Find together, each row 44 high, nothing cut off or on top of another"() {
+  async "the list at 390 wide, light and dark: Inbox, Apps, Usage and Find together, each row 44 high, nothing cut off or on top of another"() {
     const grounds = [];
     for (const colorScheme of ["light", "dark"]) for (const kind of ["shop", "listed", "parity"]) {
       const at = `${kind}, ${colorScheme}`;
@@ -3776,7 +3781,7 @@ const rules = {
       if (kind === "listed") await p.locator(".side .thread", { hasText: "Oil the hinges" }).getByText("fedora").waitFor();
       await p.waitForTimeout(400);
       if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/list-${kind}-${process.env.BROWSER ?? "chromium"}-${colorScheme}-390.png` });
-      // (on the start page the box and what waits come first: the three are one row under them)
+      // (on the start page the box and what waits come first: the four are one row under them)
       await p.locator(".side .gl-nav").scrollIntoViewIfNeeded();
       const seen = await p.locator(".side").evaluate((side) => {
         const text = (e) => e.textContent.trim().slice(0, 40);
@@ -3819,7 +3824,8 @@ const rules = {
         const list = side.querySelector(".list");
         return { top, whole: list.clientWidth, count: rows.length, faults: { low, out, cut, touch, over, sideways: Math.max(document.documentElement.scrollWidth - innerWidth, list.scrollWidth - list.clientWidth) }, ground: getComputedStyle(side).backgroundColor };
       });
-      assert.deepEqual(seen.top, ["Inbox", "Usage", "Find"].map((name) => ({ name, height: 44, wide: Math.round(seen.whole / 3), seen: true, pressed: true })), at);
+      const actions = ["Inbox", "Apps", "Usage", "Find"];
+      assert.deepEqual(seen.top, actions.map((name) => ({ name, height: 44, wide: Math.round(seen.whole / actions.length), seen: true, pressed: true })), at);
       assert.ok(seen.count > 12, `${at}: only ${seen.count} rows looked at`);
       assert.deepEqual(seen.faults, { low: [], out: [], cut: [], touch: [], over: [], sideways: 0 }, at);
       grounds.push(seen.ground);
