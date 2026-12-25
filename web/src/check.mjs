@@ -186,6 +186,13 @@ if (process.env.FRAME_URL) {
           assert.equal(await draft.inputValue(),"Keep this question");
           await p.getByText("Done: Describe the library",{exact:true}).first().waitFor();
           await shot("missing-folder");
+          await p.reload();
+          await find.waitFor({timeout:15000});
+          await p.getByText("Done: Describe the library",{exact:true}).first().waitFor();
+          assert.equal(await draft.inputValue(),"Keep this question");
+          await draft.press("Enter");
+          assert.equal(await draft.inputValue(),"Keep this question");
+          await shot("reopened-missing");
           const saved=home+"/config/mallee/projects";
           const before=readFileSync(saved,"utf8");
           assert(before.split("\n").includes(home+"/Library demo"));
