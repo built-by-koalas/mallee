@@ -828,6 +828,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
                 continue;
             }
             let params = match method {
+                "set" => json!({"id":"theme","value":"light"}),
                 "visible" => json!({"visible":true}),
                 "usage" => json!({"days":7,"by":[]}),
                 "search" => json!({"words":"fixture"}),
@@ -848,6 +849,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             if matches!(
                 method,
                 "home"
+                    | "settings" | "set" | "undo_setting"
                     | "places"
                     | "folders"
                     | "visible"
@@ -870,7 +872,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 94);
+    assert_eq!(count, 98);
 }
 
 #[test]
