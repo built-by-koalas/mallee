@@ -565,3 +565,79 @@ fn stack_and_worktree_names_use_the_same_repository() {
     );
     c.call(ws(json!({"op":"checkout","branch":"main"})));
 }
+
+#[test]
+fn personal_tools_use_private_state_and_a_real_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, root) = project();
+    let mut c = Client::new(&root);
+    let ws = |a: Value| json!({"op":"workspace","action":a});
+    assert!(c.call(ws(json!({"op":"hooks"})))["entries"].is_array());
+    assert_eq!(
+        c.call(ws(json!({"op":"private_drafts","thread":""}))),
+        json!([])
+    );
+    assert!(
+        c.request(ws(json!({"op":"helper","agent":"claude","task":"--new"})))
+            .get("error")
+            .is_some()
+    );
+    assert!(
+        c.request(ws(json!({"op":"recap","agent":"claude","id":"absent"})))
+            .get("error")
+            .is_some()
+    );
+    let popups = root.join(".mallee/popups");
+    std::fs::create_dir_all(&popups).unwrap();
+    let path = popups.join("example");
+    std::fs::write(&path, "#!/bin/sh\necho popup-ready\nexec /bin/sleep 12\n").unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        c.call(ws(json!({"op":"popups"})))
+            .as_str()
+            .unwrap()
+            .contains("example")
+    );
+    let tab = c.call(ws(json!({"op":"popup","name":"example"})))["id"].clone();
+    let mut ready = false;
+    for _ in 0..50 {
+        if c.term(json!({"op":"screen","tab":tab}))
+            .to_string()
+            .contains("popup-ready")
+        {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    c.term(json!({"op":"terminate","tab":tab}));
+    assert!(ready);
+}
+
+#[test]
+fn every_web_method_decodes_as_a_desk_request() {
+    let mut count = 0;
+    for (source, interface) in [
+        (include_str!("../web/src/wire.ts"), "Calls"),
+        (include_str!("../web/src/find/calls.ts"), "FindCalls"),
+        (include_str!("../web/src/back/calls.ts"), "BackCalls"),
+        (include_str!("../web/src/stop/calls.ts"), "StopCalls"),
+    ] {
+        let (_, body) = source
+            .split_once(&format!("export interface {interface} "))
+            .unwrap();
+        for line in body.lines().take_while(|l| !l.starts_with('}')) {
+            let Some((method, _)) = line.strip_prefix("  ").and_then(|l| l.split_once(':')) else {
+                continue;
+            };
+            if method.is_empty() || !method.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                continue;
+            }
+            let req = json!({"op":"desk","action":{"op":"request","method":method}});
+            serde_json::from_value::<mallee::api::Command>(req)
+                .unwrap_or_else(|e| panic!("{method}: {e}"));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 58);
+}

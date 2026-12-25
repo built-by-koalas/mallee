@@ -6,6 +6,33 @@ use std::path::Path;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Hooks,
+    Popups,
+    Popup {
+        name: String,
+    },
+    PrivateDrafts {
+        thread: String,
+    },
+    Recap {
+        agent: String,
+        id: String,
+    },
+    ToProtocol {
+        target: super::PaneTarget,
+    },
+    ToTerminal {
+        target: super::PaneTarget,
+    },
+    Helper {
+        agent: String,
+        task: String,
+        model: Option<String>,
+        effort: Option<String>,
+        name: Option<String>,
+        #[serde(default)]
+        headless: bool,
+    },
     Layout,
     Keys,
     SaveLayout {
@@ -189,10 +216,60 @@ impl Action {
                 .ok_or("Agent target changed")
         };
         Ok(match self {
-            Self::Layout | Self::Keys | Self::SaveLayout { .. } | Self::UndoLayout => {
+            Self::Hooks => json!(crate::hooks::status()),
+            Self::PrivateDrafts { thread } => {
+                use crate::drafts::{self, Kept};
+                use sha2::{Digest, Sha256};
+                // Same checkout and conversation scope as App::path_of. Never claim a live editor's draft.
+                let hash = Sha256::new().chain_update(wt.as_bytes()).chain_update([0]).chain_update(thread.as_bytes()).finalize();
+                let scope = crate::config_file("terminal-drafts").join(hash.iter().map(|b|format!("{b:02x}")).collect::<String>());
+                let mut choices = vec![];
+                for path in drafts::available(&scope).map_err(super::err)? {
+                    let state = match drafts::kind(&path) {
+                        Kept::Unsent => "unsent",
+                        Kept::Cleared => "cleared",
+                        Kept::Sent => "possibly_sent",
+                    };
+                    let (_claim, input) = drafts::read(&scope, &path).map_err(super::err)?;
+                    choices.push(json!({"state":state,"text":input.text,"images":input.images}));
+                }
+                Value::Array(choices)
+            }
+            Self::Recap { agent, id } => {
+                let c = crate::readers::list(&agent, &[wt.into()]).into_iter().find(|c| c.id == id && c.cwd == wt).ok_or("Unknown thread")?;
+                let turns = crate::readers::read(&c);
+                json!(crate::recap::write(crate::recap::Kind::Whole, &agent, &turns).ok_or("Recap unavailable")?)
+            }
+            Self::ToTerminal { target } => json!(crate::sub::to_terminal(wt, &find(target)?, crate::halt::Who::of_command())?),
+            Self::ToProtocol { target } => json!(crate::sub::to_protocol(wt, &find(target)?, crate::halt::Who::of_command())?),
+            Self::Helper { agent, task, model, effort, name, headless } => {
+                if !crate::mux::AGENTS.contains(&agent.as_str()) || task.trim().is_empty() || task.starts_with('-') {
+                    return Err("Expected one provider and a task".into());
+                }
+                let mut args = vec![agent, "--new".into()];
+                for (key, value) in [("--name", name), ("--model", model), ("--effort", effort)] {
+                    if let Some(value) = value {
+                        args.extend([key.into(), value]);
+                    }
+                }
+                if headless {
+                    args.push("--headless".into());
+                }
+                args.push(task);
+                json!(crate::sub::start(wt, &args, None)?)
+            }
+            Self::Popup { name } => {
+                let exe = crate::executable().map_err(super::err)?;
+                let exe = exe.to_str().ok_or("Invalid CLI path")?;
+                json!(crate::terminal::launch(root, &["/usr/bin/env".into(), "-u".into(), "TMUX".into(), "-u".into(), "TMUX_PANE".into(), exe.into(), "popup".into(), "open".into(), name])?)
+            }
+            Self::Popups | Self::Layout | Self::Keys | Self::SaveLayout { .. } | Self::UndoLayout => {
                 // Configuration validation and undo live in the CLI alongside the bindings.
                 let mut cli = std::process::Command::new(crate::executable().map_err(super::err)?);
                 match self {
+                    Self::Popups => {
+                        cli.args(["popup", "list"]);
+                    }
                     Self::Layout => {
                         cli.args(["layout", "show"]);
                     }
