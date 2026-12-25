@@ -35,10 +35,11 @@ def hook(name, **more):
 def write(kind, content, **more):
     log.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    reset = more.pop("reset", None)
     event = dict(type=kind, cwd=cwd, sessionId=sid, uuid=str(uuid.uuid4()), timestamp=now, message=dict(role=kind, content=content, **more))
-    if more.get("isApiErrorMessage") and (home / "usage-limit").exists():
+    if reset is not None:
         event.update(isApiErrorMessage=True, error="rate_limit", apiError="usage_limit_reached",
-                     apiErrorParams=dict(rate_limit_info=dict(status="rejected",resetsAt=int(time.time())+3600,rateLimitType="five_hour")))
+                     apiErrorParams=dict(rate_limit_info=dict(status="rejected",resetsAt=reset,rateLimitType="five_hour")))
     with log.open("a") as f: f.write(json.dumps(event) + "\n")
 def draw():
     rule = "─" * (os.get_terminal_size().columns - 1)
@@ -67,7 +68,11 @@ while True:
             hook("PermissionRequest", tool_name="AskUserQuestion")
         else:
             if (home / "limit").exists() or (home / "usage-limit").exists():
-                write("assistant", [dict(type="text", text="You've hit your limit · resets 4:59pm")], model="<synthetic>", stop_reason="stop_sequence", isApiErrorMessage=True); said.append("⏺ You've hit your limit · resets 4:59pm"); hook("StopFailure")
+                reset = int(time.time())+3600 if (home / "usage-limit").exists() else None
+                notice = "You've hit your limit · resets " + (time.strftime("%H:%M",time.localtime(reset)) if reset else "4:59pm")
+                write("assistant", [dict(type="text", text=notice)], model="<synthetic>", stop_reason="stop_sequence", isApiErrorMessage=True, reset=reset)
+                said.append("⏺ " + notice)
+                hook("StopFailure")
             else: reply("Done: " + words.splitlines()[0])
             if steered: begin(steered.pop(0))
         draw()
