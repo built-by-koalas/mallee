@@ -43,6 +43,11 @@ pub enum Action {
         revision: u64,
         output: String,
     },
+    SaveApproved {
+        id: String,
+        key: factory::AskKey,
+        field: String,
+    },
     Agent {
         id: String,
         target: factory::app::Target,
@@ -191,6 +196,42 @@ impl Snapshot {
                     return Err("An automatic agent owns this step".into());
                 }
                 job.submit(revision, output)?;
+            }
+            Action::SaveApproved { id, key, field } => {
+                if !m.permissions.contains(&Permission::Factories)
+                    || !m.pages.iter().any(|p| p.fields.contains(&field))
+                {
+                    return Err("Expected a declared record field and factory permission".into());
+                }
+                let record = self.record(&id)?;
+                let job = record
+                    .runs
+                    .iter()
+                    .find(|j| j.run.id == key.run)
+                    .ok_or("Unknown run")?;
+                let last = job.factory.steps.last().ok_or("Missing step")?;
+                if !matches!(job.run.state, factory::RunState::Finished { .. })
+                    || last.id != key.step
+                    || last.action != factory::app::Action::Review
+                    || !job
+                        .run
+                        .answered
+                        .last()
+                        .is_some_and(|a| a.key == key && a.pick == factory::Pick::Approve)
+                    || record.preview(&job.factory)? != job.stamp
+                    || record.runs.iter().any(|j| !j.run.state.over())
+                {
+                    return Err("Expected current final approval for this record".into());
+                }
+                let text = job.input(job.factory.steps.len() - 1).clone();
+                if text.len() > 8192
+                    || text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t'))
+                    || (record.fields.len() >= 32 && !record.fields.contains_key(&field))
+                {
+                    return Err("Approved text exceeds record limits".into());
+                }
+                record.fields.insert(field, text);
+                record.version += 1;
             }
             Action::Agent {
                 id,
@@ -751,4 +792,108 @@ fn provider_commands_are_bound_to_the_original_recipient() {
     assert_eq!(job.run.attempt().unwrap().number, 2);
     assert!(job.submit(target.revision, "late".into()).is_err());
     assert_eq!(job.instructions[0].target.step, "fix");
+}
+
+#[test]
+fn gatherly_revision_and_approved_save_without_git() {
+    use factory::{Pick, Screen, app::WorkerAction};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    let file = dir.path().join("mallee.toml");
+    let source = r#"version=2
+id="gatherly"
+name="Gatherly"
+entry="events"
+permissions=["records","factories"]
+pages=[{id="events",title="Events",fields=["facts","copy"],actions=["announce"]}]
+[[factories]]
+id="announce"
+title="Announce"
+retries=1
+steps=[
+{id="write",title="Draft",owner="Writer",action="worker",text="Draft",route={after=[]}},
+{id="edit",title="Edit",owner="Editor",action="worker",text="Edit",route={after=["write"],input="write"}},
+{id="check",title="Check",owner="Host",action="require",text="Event:",back="edit",route={after=["edit"],input="edit"}},
+{id="approve",title="Approve",owner="You",action="review",text="Save?",back="edit",route={after=["check"],input="edit"}}
+]"#;
+    fs::write(&file, source).unwrap();
+    let mut reg = Registry::at(&db).unwrap();
+    let m = reg.install(dir.path(), false, true).unwrap();
+    let s = reg
+        .act(
+            "gatherly",
+            Action::Create {
+                id: "walk".into(),
+                title: "Lantern Walk".into(),
+                fields: BTreeMap::from([("facts".into(), "Fern Hall".into())]),
+            },
+        )
+        .unwrap();
+    let stamp = s.records[0].preview(&m.factories[0]).unwrap();
+    let s = reg
+        .act(
+            "gatherly",
+            Action::Start {
+                id: "walk".into(),
+                factory: "announce".into(),
+                request: "one".into(),
+                stamp: stamp.clone(),
+            },
+        )
+        .unwrap();
+    let run = s.records[0].runs[0].run.id.clone();
+    let submit = |step: &str, attempt, output: &str| Action::Worker {
+        id: "walk".into(),
+        run: run.clone(),
+        step: step.into(),
+        attempt,
+        command: WorkerAction::Complete {
+            output: output.into(),
+        },
+    };
+    reg.act("gatherly", submit("write", 1, "Draft")).unwrap();
+    reg.act("gatherly", submit("edit", 1, "Bad prefix"))
+        .unwrap();
+    fs::write(&file, source.replace("Event:", "Title:")).unwrap();
+    let update = reg.install(dir.path(), true, true).unwrap();
+    assert_ne!(stamp, s.records[0].preview(&update.factories[0]).unwrap());
+    drop(reg);
+    let mut reg = Registry::at(&db).unwrap();
+    reg.act("gatherly", submit("edit", 2, "Event: Lantern Walk"))
+        .unwrap();
+    let key = reg.waiting().unwrap().pop().unwrap().ask.unwrap().key;
+    reg.answer(
+        "gatherly",
+        &key,
+        Pick::SendBack,
+        "Add venue",
+        Screen::Terminal,
+    )
+    .unwrap();
+    reg.act(
+        "gatherly",
+        submit("edit", 3, "Event: Lantern Walk at Fern Hall"),
+    )
+    .unwrap();
+    let key = reg.waiting().unwrap().pop().unwrap().ask.unwrap().key;
+    let save = || Action::SaveApproved {
+        id: "walk".into(),
+        key: key.clone(),
+        field: "copy".into(),
+    };
+    assert!(reg.act("gatherly", save()).is_err());
+    reg.answer("gatherly", &key, Pick::Approve, "", Screen::Terminal)
+        .unwrap();
+    assert!(
+        !reg.read("gatherly").unwrap().records[0]
+            .fields
+            .contains_key("copy")
+    );
+    let saved = reg.act("gatherly", save()).unwrap();
+    assert_eq!(
+        saved.records[0].fields["copy"],
+        "Event: Lantern Walk at Fern Hall"
+    );
+    assert!(reg.act("gatherly", save()).is_err());
+    assert!(!dir.path().join(".git").exists());
 }

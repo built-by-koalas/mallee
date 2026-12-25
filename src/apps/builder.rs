@@ -66,6 +66,23 @@ impl Draft {
                 fields.insert(name.clone(), format!("Sample {name}"));
             }
         }
+        let state = self.simulated(&m, fail, fields)?;
+        View::of(&m, state)
+    }
+    pub fn simulation(
+        &self,
+        fail: bool,
+        fields: std::collections::BTreeMap<String, String>,
+    ) -> Result<Snapshot> {
+        let manifest = Manifest::parse(&self.source)?;
+        self.simulated(&manifest, fail, fields)
+    }
+    fn simulated(
+        &self,
+        m: &Manifest,
+        fail: bool,
+        fields: std::collections::BTreeMap<String, String>,
+    ) -> Result<Snapshot> {
         let mut state = Snapshot::default();
         if m.permissions.contains(&Permission::Records) {
             state.apply(
@@ -114,7 +131,7 @@ impl Draft {
                 }
             }
         }
-        View::of(&m, state)
+        Ok(state)
     }
 }
 
