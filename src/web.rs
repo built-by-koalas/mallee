@@ -1423,11 +1423,15 @@ impl Server {
                 hear(&stream, out, &name, &self.words, send);
                 self.gone(&name, &stream);
             });
+            let modified = || std::fs::metadata(crate::config_file("tui.toml")).ok()?.modified().ok();
+            let mut stamp = modified();
+            let shared = current_layout()["new_layout"] == true;
+            let mut checked = Instant::now();
             let mut looked = Instant::now();
             let mut seen = Default::default();
             let write = |line: &str| (&socket).write_all(format!("{line}\n").as_bytes()).is_ok();
             loop {
-                let ok = match lines.recv_timeout(STILL) {
+                let ok = match lines.recv_timeout(if shared { Duration::from_secs(1) } else { STILL }) {
                     Ok(line) => write(&line),
                     Err(mpsc::RecvTimeoutError::Timeout) => write(r#"{"event":"still"}"#),
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1445,6 +1449,15 @@ impl Server {
                     }
                 };
                 if !ok { break; }
+                if shared && checked.elapsed() >= Duration::from_secs(1) {
+                    checked = Instant::now();
+                    let now = modified();
+                    if now != stamp {
+                        stamp = now;
+                        let layout = current_layout();
+                        if layout["new_layout"] == true && !write(&json!({"event":"layout","layout":layout}).to_string()) { break; }
+                    }
+                }
                 // one was installed since, signed in or out
                 if looked.elapsed() < LOOK { continue; }
                 looked = Instant::now();

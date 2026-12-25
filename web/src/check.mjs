@@ -41,12 +41,17 @@ if (process.env.FRAME_URL) {
     await box.evaluate(el=>el.setSelectionRange(4,4));
     if(process.env.FRAME_STORY){
       await p.locator("main .story [role=log]").waitFor();
+      const observer=await p.context().newPage();
+      await observer.goto(url.href);
+      await observer.locator("[data-new-layout]").waitFor();
       for(const mode of ["Chat","Canvas"]){
         await box.press("Control+n");
         await p.locator(".frame-error").filter({hasText:mode+":"}).waitFor();
         assert.equal(await box.inputValue(),"half a message");
         assert.equal(await box.evaluate(el=>el.selectionStart),4);
+        await observer.waitForFunction(on=>document.documentElement.hasAttribute("data-canvas")===on,mode==="Canvas",{timeout:5500});
       }
+      await observer.close();
     }
     for(const [key,count] of [["Control+q",20],["Control+z",29]]){
       await p.keyboard.press(key);

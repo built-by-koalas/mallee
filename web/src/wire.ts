@@ -352,6 +352,7 @@ export type FromServer =
   /** another window opened this window's thread: nothing more comes of it here until it is opened again */
   | { event: "taken"; thread: ThreadId }
   /** nothing; at least every 5 s. After 12 s without a line the connection counts as lost */
+  | { event: "layout"; layout: LayoutTold }
   | { event: "still" }
   /** the last line: why this stream ends. The page connects again by itself, also where a new mallee takes the old one's
    *  place (the key stays good). `windows`: too many are open, so only when pressed. `stopped`: mallee in the browser was

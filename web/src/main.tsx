@@ -256,6 +256,7 @@ class Page implements Does {
   }
 
   private hear(line: FromServer): void {
+    if (line.event === "layout") { laid(line.layout); return; }
     const was = this.world.open?.thread;
     const had = was !== undefined && find(this.world.threads, was) !== undefined;
     this.world = apply(this.world, line);
