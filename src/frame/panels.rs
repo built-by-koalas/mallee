@@ -33,6 +33,24 @@ pub(super) struct Panel {
     buttons: Vec<(Rect, KeyCode)>,
 }
 
+fn save_failure(error: &str) -> String {
+    use mallee::api::failure::{Kind, describe};
+    match describe(error) {
+        (Kind::Full, Some(outcome)) => format!("The disk is full. {outcome}"),
+        (Kind::Full, None) => "The disk is full.".into(),
+        _ => format!("Couldn't save: {error}"),
+    }
+}
+
+#[test]
+fn full_disk_only_promises_confirmed_recovery() {
+    assert_eq!(save_failure("No space left on device"), "The disk is full.");
+    assert_eq!(
+        save_failure("No space left on device. Nothing was lost so far."),
+        "The disk is full. Nothing was lost so far."
+    );
+}
+
 impl Panel {
     fn rows(&self) -> impl Iterator<Item = (&str, &Setting)> {
         self.pages
@@ -141,15 +159,7 @@ impl App {
                         }
                     }
                     Err(e) if wrote => {
-                        p.save_error = Some(
-                            if mallee::api::failure::describe(&e).0
-                                == mallee::api::failure::Kind::Full
-                            {
-                                "The disk is full. Your settings are unchanged.".into()
-                            } else {
-                                format!("Couldn't save: {e}")
-                            },
-                        );
+                        p.save_error = Some(save_failure(&e));
                     }
                     Err(e) => p.error = Some(e),
                     _ => p.error = Some("Unexpected workspace reply.".into()),
