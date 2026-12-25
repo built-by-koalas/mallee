@@ -232,7 +232,7 @@ if (process.env.FRAME_URL) {
         process.exit(0);
       }
       if(process.env.BUILD_MODE==="large-search"){
-        await p.locator("main .dock textarea").first().focus({timeout:20000});
+        await p.locator(".frame-pane").first().waitFor({timeout:20000});
         await p.evaluate(()=>{
           window.searchPaint=new Promise(resolve=>window.addEventListener("keydown",function measure(e){
             if(e.key!=="k")return;
