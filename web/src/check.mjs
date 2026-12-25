@@ -44,6 +44,34 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
+  if(process.env.FRAME_RUN_ANSWER){
+    const width=Number(process.env.FRAME_RUN_ANSWER);
+    try {
+      p.setDefaultTimeout(12000);
+      await p.setViewportSize({width,height:width===390?844:width===1180?760:900});
+      await p.goto(url.href);
+      if(width===390){
+        await p.locator(".frame-pane").first().waitFor();
+        await p.waitForTimeout(700);
+        await button("Show sidebar").first().click();
+      }
+      await side.getByRole("button",{name:/Repair/}).first().click();
+      const graph=p.locator(".run-graph");
+      await graph.getByText("Keep this change?",{exact:true}).first().waitFor();
+      assert.equal(await graph.locator(".run-node").count(),6);
+      const q=graph.locator(".run-question");
+      await q.getByRole("button",{name:/1 Approve/}).press("Enter");
+      await p.waitForTimeout(650);
+      await p.screenshot({path:process.env.OUT+"/repair-"+width+".png"});
+      await q.getByText("Send answer").press("Enter");
+      await graph.getByText(/Answered in the browser/).waitFor();
+      assert.deepEqual(errors,[]);
+    } catch(e){
+      console.error((await p.locator("body").innerText()).slice(-650),errors);
+      throw e;
+    } finally {await browser.close()}
+    process.exit(0);
+  }
   if(process.env.FRAME_RUNS){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=stage=>p.screenshot({path:process.env.OUT+"/run-"+width+"-"+(process.env.RUN_LONG?"long-":"")+stage+".png"});

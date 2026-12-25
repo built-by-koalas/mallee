@@ -6309,6 +6309,9 @@ fn screen_of(app: &mut App, frame: &mut Frame) {
     if !welcome {
         let mut transcript = body;
         transcript.height -= visible.min(transcript.height as usize) as u16;
+        if app.layout.new_layout && app.scroll==0 && app.uses_frame() {
+            transcript.height = app.draw_thread_run(frame,transcript);
+        }
         let scroll = app.scroll.saturating_sub(tail);
         let card = standing.as_ref().filter(|_| scroll > 0)
             .map(|c| (c.start..app.shown.len()).map(|i| app.height(i, w)).sum::<u16>())

@@ -1,4 +1,7 @@
 """Play Repair with a private server, fake providers and a throwaway checkout."""
+import os
+import re
+import subprocess
 import sys
 from runs_web import prepare, ui
 
@@ -19,19 +22,59 @@ def play():
 
         if full:
             run = ui.try_repair(screen,"--mouse" in sys.argv)
-            screen.keys("1")
-            wait("Send answer")
-            screen.keys("Enter")
+            if "--inline" in sys.argv:
+                screen.keys("Escape")
+                wait("↑ Answer")
+                screen.keys("Up")
+                wait("◆ Keep this change?")
+            if "--browser" in sys.argv:
+                url=re.search(r'https?://\S+',ui.mallee("web","--no-open")).group()
+                try:
+                    width={200:1440,120:1180,80:390}[ui.COLS]
+                    subprocess.run(["node","web/src/check.mjs"],env={
+                        **ui.env(),"PW":os.environ["PW"],"CHANNEL":"chrome","FRAME_URL":url,
+                        "FRAME_RUN_ANSWER":str(width),"OUT":str(ui.OUT)},timeout=45,check=True)
+                finally:
+                    ui.mallee("web","stop",check=False)
+            else:
+                screen.keys("1")
+                wait("Send answer")
+                screen.keys("Enter")
             wait("Finished.")
             g = ui.run_api(op="graph",of=dict(run=run))
             assert g["state"]=="done" and len(g["answers"])==2
-            assert g["answers"][-1]["from"]=="terminal"
+            assert g["answers"][-1]["from"]==("browser" if "--browser" in sys.argv else "terminal")
             print("Six steps with failing test, retry and two decisions",ui.COLS)
             return
         screen.keys("lit:/repair Empty search returns every product","Enter")
         wait("nothing runs until")
         screen.shot("run-before")
         screen.keys("s")
+        if os.getenv("RUN_LONG"):
+            screen.keys("Enter")
+            wait("1 of 30 steps done")
+            screen.keys("Right","x")
+            wait("Stopped. The run waits")
+            screen.keys("c")
+            wait("1 of 30 steps done","Stopped. The run waits")
+            screen.keys("x")
+            wait("Stopped. The run waits")
+            screen.keys("r")
+            wait("2nd try")
+            record=ui.run_api(op="sync")["apps"][0]["state"]["records"][0]
+            job=record["runs"][0]["run"]
+            graph=ui.run_api(op="graph",of=dict(run=job["id"]))
+            assert [len(s["attempts"]) for s in graph["rows"][1]]==[1,2,1,1]
+            screen.keys(*(["Down"]*28),pause=.2)
+            wait("Part 29")
+            screen.keys("S")
+            wait("Keep running")
+            screen.keys("Escape")
+            wait("1 of 30 steps done","Keep running")
+            screen.keys("S","Enter")
+            wait("Stopped. Its work is kept")
+            print("30 steps, 4 workers, no git, partial retry and confirmed stop",ui.COLS)
+            return
         wait("Approve the change")
         screen.keys("Enter")
         wait("0 of 2 steps done")

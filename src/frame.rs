@@ -1489,7 +1489,7 @@ fn regions(side: &PaneSide, area: Rect, zoom: bool, room: u16) -> Vec<(Rect, usi
 fn chat(app: &mut App, f: &mut Frame, area: Rect) {
     let Rect { x, y, width: w, .. } = area;
     let h=documents::caption(app,f,area);
-    let h=runs::inline(app,f,Rect::new(x,y,w,h));
+    let h=runs::preview(app,f,Rect::new(x,y,w,h));
     let count = app.waiting_comments();
     let h = if count > 0 && h > 6 {
         let note = format!("With {count} comment{}   ⌃Z V show", if count==1 {""} else {"s"});
@@ -1501,7 +1501,12 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
     let page = app.page.take();
     let old_left = std::mem::take(&mut app.left);
     let start = app.hits.borrow().len();
+    let first_target=app.frame.targets.len();
     let (buffer, cursor) = view::off_screen(w, h, |inner| view::screen(app, inner));
+    for (r,_) in &mut app.frame.targets[first_target..] {
+        r.x+=x;
+        r.y+=y;
+    }
     app.left = old_left;
     app.page = page;
     view::paste(f, area, &buffer);

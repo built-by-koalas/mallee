@@ -124,6 +124,7 @@ pub(super) struct Local {
     waiting: Option<mpsc::Receiver<Result<ResultOf, String>>>,
     preview: Option<Box<Preview>>,
     fallback: bool,
+    inline: Option<String>,
     selection: Option<(String, String)>,
     answer: Option<(String, usize)>,
     message: Option<(String, String, u32)>,
@@ -142,10 +143,15 @@ fn selected<'a>(g: &'a Graph, local: &Local) -> Option<&'a StepView> {
         .or_else(|| all().find(|s| matches!(s.state, State::Working | State::Stopped)))
         .or_else(|| all().last())
 }
-fn focused<'a>(d: &'a Snapshot, right: bool) -> Option<(&'a Graph, Option<&'a str>)> {
+fn focused<'a>(d: &'a Snapshot, right: bool, local: &Local) -> Option<(&'a Graph, Option<&'a str>)> {
     match current(if right { &d.panes.right } else { &d.panes.left })? {
         Tab::Run { run } if d.panes.right_open => Some((d.runs.get(run)?, None)),
         Tab::Step { run, step, .. } => Some((d.runs.get(run)?, Some(step))),
+        Tab::Thread(_) if local.inline.is_some() && local.inline == d.runs.inline => {
+            let graph = d.runs.get(local.inline.as_deref()?)?;
+            graph.waits.as_ref()?;
+            Some((graph, None))
+        }
         _ => None,
     }
 }
@@ -212,7 +218,10 @@ impl App {
             Ok(ResultOf::Updated) => {
                 let l = &mut self.frame.runs;
                 l.confirm = None;
-                l.answer = None;
+                if l.answer.take().is_some() {
+                    l.selection = None;
+                    l.inline = None;
+                }
                 l.message = None;
                 l.field.clear();
             }
@@ -232,7 +241,7 @@ impl App {
                     .frame
                     .data
                     .as_ref()
-                    .and_then(|d| focused(d, self.frame.right))
+                    .and_then(|d| focused(d, self.frame.right, &self.frame.runs))
                     .is_some_and(|(g, _)| g.id == run && g.revision == rev)
                 {
                     self.run_key(code.into());
@@ -244,7 +253,7 @@ impl App {
         if !self.uses_frame() {
             return false;
         }
-        let Some((g, _)) = self.frame.data.as_ref().and_then(|d| focused(d, self.frame.right)) else {
+        let Some((g, _)) = self.frame.data.as_ref().and_then(|d| focused(d, self.frame.right, &self.frame.runs)) else {
             return self.frame.runs.preview.is_some();
         };
         let l = &mut self.frame.runs;
@@ -278,13 +287,17 @@ impl App {
             return true;
         }
         let Some(data) = self.frame.data.as_ref() else { return false };
-        let Some((g, agent)) = focused(data, self.frame.right) else {
+        let Some((g, agent)) = focused(data, self.frame.right, l) else {
             if !self.frame.right
                 && key.code == Up
                 && self.input.text.is_empty()
                 && let Some(id) = &data.runs.inline
             {
-                self.frame_choose(Target::Open(super::Tab::Run { run: id.clone() }));
+                if data.runs.get(id).is_some_and(|g| g.waits.is_some()) {
+                    l.inline = Some(id.clone());
+                } else {
+                    self.frame_choose(Target::Open(super::Tab::Run { run: id.clone() }));
+                }
                 return true;
             }
             return false;
@@ -364,6 +377,11 @@ impl App {
                     l.field.clear();
                     l.selection = Some((run, q.step.clone()))
                 }
+            }
+            Esc if !self.frame.right && l.inline.is_some() => l.inline = None,
+            Enter if !self.frame.right && l.inline.is_some() => {
+                l.inline = None;
+                self.frame_choose(Target::Open(super::Tab::Run { run }));
             }
             Char('S') if g.ends.is_none() => l.confirm = Some((run, revision)),
             Char('x') if s.can.contains(&Can::Stop) => self.send_run(step(StepCommand::Stop)),
@@ -529,6 +547,17 @@ fn footer(l: &Local, targets: &mut Vec<(Rect, Target)>, f: &mut Frame, r: Rect, 
         y -= 1;
         line(f, x, y, w, &format!("◆ {}", q.words), Style::new().yellow());
     } else if let Some(end) = &g.ends {
+        if let Some(last) = g.answers.last()
+            && let Some(source) = last.from
+        {
+            y -= 1;
+            let place = match source {
+                Screen::Browser => "the browser",
+                Screen::Terminal => "the terminal",
+                Screen::Api => "the API",
+            };
+            line(f, x, y, w, &format!("Answered in {place} · {:?}", last.pick), view::HOME_META);
+        }
         y -= 1;
         line(f, x, y, w, end, view::HOME_TEXT)
     } else if selected(g, l).is_some_and(|s| s.state == State::Stopped) {
@@ -538,7 +567,7 @@ fn footer(l: &Local, targets: &mut Vec<(Rect, Target)>, f: &mut Frame, r: Rect, 
     y
 }
 
-pub(super) fn inline(app: &mut App, f: &mut Frame, r: Rect) -> u16 {
+pub(super) fn preview(app: &mut App, f: &mut Frame, r: Rect) -> u16 {
     let l = &app.frame.runs;
     if r.height < 13 || r.width < 22 {
         return r.height;
@@ -583,38 +612,52 @@ pub(super) fn inline(app: &mut App, f: &mut Frame, r: Rect) -> u16 {
         }
         return r.height - height;
     }
-    let Some(g) = app.frame.data.as_ref().and_then(|d| d.runs.get(d.runs.inline.as_deref()?)) else { return r.height };
-    let mut lines = vec![];
-    if let Some(end) = &g.ends {
-        lines.push((end.clone(), view::HOME_TEXT))
-    } else {
-        for row in &g.rows {
-            for (i, s) in row.iter().enumerate() {
-                let branch = if row.len() == 1 {
-                    "  "
-                } else if i + 1 == row.len() {
-                    "╰─"
-                } else {
-                    "├─"
-                };
-                if g.back.iter().any(|b| b.to == s.id && b.taken) {
-                    lines.push((format!("↩ Back to {}", s.name), view::home_key()))
+    r.height
+}
+impl App {
+    pub(crate) fn draw_thread_run(&mut self, f: &mut Frame, r: Rect) -> u16 {
+        if r.width < 16 || r.height < 4 || self.frame.runs.preview.is_some() {
+            return r.height;
+        }
+        let Some(g) = self.frame.data.as_ref().and_then(|d| d.runs.get(d.runs.inline.as_deref()?)) else { return r.height };
+        let l = &self.frame.runs;
+        let x = r.x;
+        let w = r.width;
+        let answering = !self.frame.right && l.inline.as_ref() == Some(&g.id) && g.waits.is_some();
+        let bottom = if answering && r.height >= 12 { footer(l, &mut self.frame.targets, f, r, g, false) } else { r.bottom() };
+        let mut lines = vec![];
+        if let Some(end) = &g.ends {
+            lines.push((end.clone(), view::HOME_TEXT))
+        } else {
+            for row in &g.rows {
+                for (i, s) in row.iter().enumerate() {
+                    let branch = if row.len() == 1 {
+                        "  "
+                    } else if i + 1 == row.len() {
+                        "╰─"
+                    } else {
+                        "├─"
+                    };
+                    if g.back.iter().any(|b| b.to == s.id && b.taken) {
+                        lines.push((format!("↩ Back to {}", s.name), view::home_key()))
+                    }
+                    lines.push((
+                        format!("{branch}{}{} {}  {}", mark(Some(s.state)), face(s), s.name, description(s)),
+                        if s.state == State::Idle { view::HOME_META } else { view::HOME_TEXT },
+                    ));
                 }
-                lines.push((
-                    format!("{branch}{}{} {}  {}", mark(Some(s.state)), face(s), s.name, description(s)),
-                    if s.state == State::Idle { view::HOME_META } else { view::HOME_TEXT },
-                ));
             }
         }
+        let height = (lines.len() as u16 + 1).min((bottom - r.y) / 2);
+        let y = bottom - height;
+        let hint = if g.waits.is_some() && !answering { "↑ Answer" } else { "Open graph" };
+        line(f, x, y, w, &format!("▦ {}   {} of {} steps done   {hint}", g.title, g.done, g.total), view::home_key());
+        for (i, (s, style)) in lines.into_iter().take((height - 1) as usize).enumerate() {
+            line(f, x, y + 1 + i as u16, w, &s, style)
+        }
+        self.frame.targets.push((Rect::new(x, y, w, height), Target::Open(super::Tab::Run { run: g.id.clone() })));
+        y - r.y
     }
-    let height = (lines.len() as u16 + 1).min(r.height / 2);
-    let y = r.bottom() - height;
-    line(f, x, y, w, &format!("▦ {}   {} of {} steps done   ↑ Open graph", g.title, g.done, g.total), view::home_key());
-    for (i, (s, style)) in lines.into_iter().take((height - 1) as usize).enumerate() {
-        line(f, x, y + 1 + i as u16, w, &s, style)
-    }
-    app.frame.targets.push((Rect::new(x, y, w, height), Target::Open(super::Tab::Run { run: g.id.clone() })));
-    r.height - height
 }
 pub(super) fn agent(app: &mut App, f: &mut Frame, r: Rect, id: &str, step: &str) {
     if r.height < 12 || r.width < 18 {
