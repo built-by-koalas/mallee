@@ -870,6 +870,7 @@ export interface UsageNotCounted {
   why: string;
 }
 export interface UsageAnswer {
+  askable?: AgentName[];
   cache_summary?: string;
   as_of: string;
   days: number;

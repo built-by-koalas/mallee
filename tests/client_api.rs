@@ -2442,6 +2442,8 @@ fn limits_only_launch_the_requested_provider_on_an_explicit_ask() {
     let thread=json!({"agent":"claude","id":"c1","cwd":root});
     assert_eq!(c.call(json!({"op":"used","thread":thread})),json!({"input":null,"output":null}));
     let count=c.call(json!({"op":"usage","days":7,"by":["agent","day"]}));
+    assert_eq!(count["askable"],json!(["agy","grok","opencode"]));
+    assert_eq!(count["agents"].as_array().unwrap().len(),6);
     assert_eq!(count["by"],json!(["agent","day"]));
     assert_eq!(count["days"],7);
 }
