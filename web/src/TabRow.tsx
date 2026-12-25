@@ -58,7 +58,7 @@ export function TabRow({setupName,changeCounts,pane,rows,shells,first,last,choos
     <div class="tab-strip" ref={list} role="tablist" aria-label={label}>
       {pane?.tabs.map((tab,i)=>{
         const shell=tab.kind==="terminal"?shells.find(t=>t.id===tab.tab):undefined;
-        const name=(tab.kind==="setup"&&setupName||shell?.running||title(tab,rows))+(shell?.unsaved?" +":""), active=i===pane.current;
+        const name=(shell?.machine?shell.machine+" · ":"")+(tab.kind==="setup"&&setupName||shell?.running||title(tab,rows))+(shell?.unsaved?" +":""), active=i===pane.current;
         return <div class="frame-tab" key={JSON.stringify(tab)}>
           <button role="tab" title={name} aria-selected={active} tabIndex={active?0:-1} onClick={()=>choose(tab)} onContextMenu={e=>{e.preventDefault();show(tab)}}
             onKeyDown={e=>{

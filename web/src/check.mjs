@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","gone-link","large-search","peer-sidebar","empty-docs","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","gone-link","large-search","peer-sidebar","peer-tabs","empty-docs","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -339,6 +339,50 @@ if (process.env.FRAME_URL) {
       const marker=process.env.PROJECT+"/popup-result";
       const pop=p.locator(".popup-card");
       const probe=pop.getByRole("button",{name:/probe/});
+      if(process.env.BUILD_MODE==="peer-tabs"){
+        await box.waitFor();
+        await chord("i");
+        const add=button("Add to Tools");
+        await tools.getByRole("combobox").waitFor();
+        const tab=tools.locator(".shell-screen[data-ready=true] .xterm textarea");
+        const output=async text=>p.waitForFunction(t=>document.querySelector("aside .xterm-rows")?.textContent.includes(t),text);
+        const open=async title=>{
+          if(!await tools.getByRole("combobox").isVisible())await add.click();
+          await tools.getByRole("combobox").fill(title);
+          await tools.getByRole("option").filter({hasText:title}).first().click();
+          await tab.waitFor({state:"attached"});
+        };
+        await open("Terminal on studio");
+        await output("$");
+        await tools.getByRole("tab",{name:/studio/,selected:true}).waitFor();
+        await tab.focus();
+        await p.keyboard.type("echo remote''ready; echo there > check-peer");
+        await p.keyboard.press("Enter");
+        await output("remoteready");
+        await open("Terminal");
+        await tools.getByRole("tab",{selected:true,name:/^Terminal/}).waitFor();
+        await tab.focus();
+        await p.keyboard.type("echo local''ready; echo here > check-local");
+        await p.keyboard.press("Enter");
+        await output("localready");
+        await tools.getByRole("tab",{name:/studio/}).click();
+        await output("remoteready");
+        await shot("peer-tabs");
+        await open("Editor on studio");
+        await output("editor-ready");
+        await tab.focus();
+        await p.keyboard.type("Edited in Chrome");
+        await p.keyboard.press("Enter");
+        const dest=process.env.HOME+"/peer/remote project's files/";
+        await tools.getByText(/Editor ended/).waitFor();
+        assert.equal(readFileSync(dest+"edited","utf8").trim(),"Edited in Chrome");
+        assert.equal(readFileSync(dest+"check-peer","utf8").trim(),"there");
+        assert.equal(readFileSync(process.env.PROJECT+"/check-local","utf8").trim(),"here");
+        assert(!existsSync(dest+"check-local")&&!existsSync(process.env.PROJECT+"/check-peer"));
+        assert.deepEqual(errors,[]);
+        await browser.close();
+        process.exit(0);
+      }
       if(process.env.BUILD_MODE==="empty-docs"){
         await box.waitFor();
         const search=p.getByRole("dialog",{name:"Search",exact:true});

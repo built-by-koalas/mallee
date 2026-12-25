@@ -82,7 +82,7 @@ export function Shell({thread, cwd, ask}: Props) {
             if (t.id === tab && status) reconnect(attempt + 1);
             else if (t.id === tab) active.current?.term.focus();
           }}>
-          {t.n} · {t.title || "Shell"}
+          {t.n} · {t.machine&&t.machine+" · "}{t.title || "Shell"}
         </button>)}
       </div>
       <button disabled={busy} aria-label="New terminal" title="New terminal" onClick={() => void change("create", true)}>+</button>
@@ -199,7 +199,7 @@ export function TerminalPane({checkout,tab,sockets,details,back,restart}:{
     }).catch(()=>{if(!gone)note("Couldn’t open the terminal.")});
     return ()=>{gone=true;dispose?.()};
   },[sockets,checkout,tab,attempt]);
-  const folder=details?.cwd||checkout;
+  const folder=details?.machine||details?.cwd||checkout;
   return <>
     {message&&<div class="term-message" role="status">{message}
       {message!=="Connecting…"&&message!=="Not connected. Trying again…"&&<button onClick={()=>retry(n=>n+1)}>Reconnect</button>}

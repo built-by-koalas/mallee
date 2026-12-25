@@ -20,7 +20,7 @@ export type PaneTab =
   | {kind:"terminal"; tab:string}
   | {kind:"file"; path:string}
   | {kind:"page"; page:PanePage};
-export type Opens = {kind:"tab";tab:PaneTab} | {kind:"agent";provider:string} | {kind:"run";argv:string[]} | {kind:"shell";command:string};
+export type Opens = {kind:"tab";tab:PaneTab} | {kind:"agent";provider:string} | {kind:"run";argv:string[]} | {kind:"shell";command:string} | {kind:"remote";machine:string;tool:"shell"|"editor"|"workspace";route:string};
 export type Offer = {group:string;icon:string;name:string;note:string;opens:Opens};
 export type EditorPlace = {file:string;line:number;unsaved:boolean};
 export type Pane = { tabs:PaneTab[]; current:number };
@@ -545,7 +545,7 @@ export type AppHistory = {
 };
 export type AppView = { revision: number; rows: AppRow[] };
 
-export type TerminalTab = { id: string; n: number; title: string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
+export type TerminalTab = { id: string; n: number; title: string; machine?:string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
 
 type Revision = {version:number;by:string;at:number};
 export type GraphOf = {run:string} | {draft:{app:string;factory?:string}}
