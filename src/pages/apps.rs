@@ -256,12 +256,17 @@ impl Apps {
         }
         self.form.as_mut().map(|f| &mut f.values[f.cursor].1)
     }
-    pub(super) fn render(&self, f: &mut Frame, area: Rect, sample: bool) {
+    pub(super) fn render(&mut self, f: &mut Frame, area: Rect, sample: bool) {
         let Some(m) = self.apps.get(self.at) else {
             f.render_widget(Paragraph::new("No apps installed. Press b to build one. Use mallee apps inspect <folder> and mallee apps install <folder>.").wrap(Wrap{trim:false}),area);
             return;
         };
         let p = &m.pages[self.page];
+        let empty = if self.query.is_empty() {
+            "No records · n to add one"
+        } else {
+            "No matches · Esc to clear"
+        };
         let wide = area.width >= 88
             && area.height >= 12
             && self.form.is_none()
@@ -289,7 +294,7 @@ impl Apps {
                 .position(|r| r.id == self.selected)
                 .map_or(0, |i| (i + 1).saturating_sub(room));
             if rows.is_empty() {
-                queue.push(Line::from("No records · n to add one"));
+                queue.push(Line::from(empty));
             }
             for row in rows.into_iter().skip(start).take(room) {
                 let active = self.selected == row.id;
@@ -330,6 +335,8 @@ impl Apps {
         if !p.text.is_empty() {
             lines.push(Line::from(p.text.clone()));
         }
+        let wrap = Wrap { trim: false };
+        let mut cursor = None;
         if let Some(form) = &self.form {
             lines.push(
                 Line::from(if form.version.is_some() {
@@ -345,6 +352,13 @@ impl Apps {
                     if i == form.cursor { "▏" } else { "" }
                 ));
                 lines.push(if i == form.cursor { line.cyan() } else { line });
+                if i == form.cursor {
+                    cursor = Some(
+                        Paragraph::new(lines.clone())
+                            .wrap(wrap)
+                            .line_count(area.width),
+                    );
+                }
             }
         } else if let Some(r) = self.row().filter(|_| self.detail || wide) {
             lines.push(Line::from(vec![
@@ -513,7 +527,7 @@ impl Apps {
             )));
             let rows = self.filtered();
             if rows.is_empty() {
-                lines.push(Line::from("No records · n to add one"));
+                lines.push(Line::from(empty));
             }
             let room = (area.height as usize).saturating_sub(lines.len()).max(1);
             let start = rows
@@ -531,10 +545,17 @@ impl Apps {
         }
         let block = Paragraph::new(lines);
         if self.detail || wide || self.form.is_some() {
-            f.render_widget(
-                block.wrap(Wrap { trim: false }).scroll((self.scroll, 0)),
-                area,
-            );
+            let block = block.wrap(wrap);
+            let height = usize::from(area.height);
+            let offset = if let Some(end) = cursor {
+                end.saturating_sub(height)
+            } else {
+                let limit = block.line_count(area.width).saturating_sub(height);
+                usize::from(self.scroll).min(limit)
+            };
+            let scroll = u16::try_from(offset).unwrap_or(u16::MAX);
+            f.render_widget(block.scroll((scroll, 0)), area);
+            self.scroll = scroll;
         } else {
             f.render_widget(block, area);
         }
@@ -553,9 +574,17 @@ impl Apps {
         if self.searching || self.form.is_some() {
             match key {
                 KeyCode::Esc => {
+                    if self.searching {
+                        self.query.clear();
+                        self.seek(0);
+                    }
                     self.searching = false;
+                    self.scroll = 0;
                     self.form = None;
                     self.error.clear();
+                }
+                KeyCode::BackTab if let Some(f) = &mut self.form => {
+                    f.cursor = (f.cursor + f.values.len() - 1) % f.values.len()
                 }
                 KeyCode::Tab if let Some(f) = &mut self.form => {
                     f.cursor = (f.cursor + 1) % f.values.len()
@@ -581,6 +610,7 @@ impl Apps {
                     self.refresh(Some(act));
                     if self.form.is_none() {
                         self.query.clear();
+                        self.scroll = 0;
                         self.selected = id;
                         self.detail = true;
                     }
@@ -623,6 +653,9 @@ impl Apps {
         let m = &self.apps[self.at];
         match key {
             KeyCode::Char('n' | 'e') if m.permissions.contains(&Permission::Records) => {
+                if key == KeyCode::Char('e') && self.row().is_none() {
+                    return Did::Kept;
+                }
                 let old = self.row().filter(|_| key == KeyCode::Char('e'));
                 let mut values = vec![(
                     "Title".into(),
@@ -656,6 +689,10 @@ impl Apps {
             KeyCode::Esc if self.detail => {
                 self.detail = false;
                 self.scroll = 0;
+            }
+            KeyCode::Esc if !self.query.is_empty() => {
+                self.query.clear();
+                self.seek(0);
             }
             KeyCode::Left | KeyCode::Right => {
                 let i = if key == KeyCode::Left {
@@ -827,7 +864,9 @@ impl Page for Apps {
         )
     }
     fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
-        let hints: &[(&str, &str)] = if self.form.is_some() {
+        let hints: &[(&str, &str)] = if self.searching {
+            &[("enter", "filter"), ("esc", "clear")]
+        } else if self.form.is_some() {
             &[("tab", "field"), ("enter", "save"), ("esc", "cancel")]
         } else if self.pending.is_some() {
             &[("enter", "start"), ("esc", "cancel"), ("↑↓", "scroll")]
@@ -915,5 +954,26 @@ fn record_round_trip() {
         a.handle(KeyCode::Esc);
         a.handle(KeyCode::Char('s'));
         assert_eq!(a.row().unwrap().status, "Stopped");
+        let mut screen =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(38, 10)).unwrap();
+        let mut draw = |a: &mut Apps| {
+            screen.draw(|f| a.render(f, f.area(), false)).unwrap();
+            screen.backend().to_string()
+        };
+        a.scroll = u16::MAX;
+        assert!(draw(&mut a).contains("Stopped"));
+        for key in [KeyCode::Esc, KeyCode::Char('/'), KeyCode::Char('z')] {
+            a.handle(key);
+        }
+        assert!(draw(&mut a).contains("No matches"));
+        a.handle(KeyCode::Esc);
+        assert!(a.row().is_some());
+        a.handle(KeyCode::Char('n'));
+        a.text().unwrap().push_str(&("word ".repeat(120) + "Tail"));
+        assert!(draw(&mut a).contains("Tail"));
+        a.handle(KeyCode::Tab);
+        assert!(draw(&mut a).contains("notes"));
+        a.handle(KeyCode::BackTab);
+        assert!(draw(&mut a).contains("Tail"));
     });
 }
