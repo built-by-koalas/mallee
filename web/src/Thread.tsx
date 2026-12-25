@@ -32,7 +32,7 @@ import type { Link } from "./link.ts";
 import { Go } from "./Go.tsx";
 import { clock } from "./stop/words.ts";
 import type { AgentName, Row, Turn } from "./wire.ts";
-import { blocks, command, fileOf, marker, sameBlock, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
+import { blocks, command, fileOf, marker, sameBlock, signedOut, stopNote, replies, summary, toldOf, writingOf, type Block } from "./words.ts";
 import type { Open } from "./world.ts";
 
 /** How many blocks are drawn at first, and how many more each time the top comes near. */
@@ -96,6 +96,7 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
         && <RestPlan thread={open.thread} state={state} target={state.target} ask={ask} up={up} />}
       {story?.page && state?.busy && !state.asks && !state.sign_in && up
         ? <span class="story-busy" role="status" aria-label={state.agent+" is working"}>●</span>
+        : desk.newLayout && state?.sign_in ? <SignIn key={open.thread} agent={state.agent} />
         : desk.newLayout && state?.interrupted && !state.busy && !state.held && !state.asks && !state.sign_in && !open.refused ?
           <div class="ending"><p>■ Stopped.</p>
             {sent.length===0&&!goes?.length&&state.pending===undefined&&goesFrom(open)!==undefined&&
@@ -136,6 +137,15 @@ const Writing = ({ text }: { text: string }) => <div data-writing><Markdown text
 
 const Nothing = ({ kept }: { kept: boolean }) =>
   kept ? <Empty title="Nothing said yet" /> : <Empty title="This thread is on another machine">Open it there to read it. This window shows only what its agent does.</Empty>;
+
+function SignIn({agent}: {agent: AgentName}) {
+  const [show, setShow] = useState(false);
+  return <div class="ending">
+    <p role="status">{signedOut(agent)}</p>
+    <button class="b" aria-expanded={show} onClick={() => setShow(!show)}>Sign in</button>
+    {show && <p>Open this thread in Mallee on the computer running {agent}. Switch to the agent’s terminal (default <kbd>Ctrl+\</kbd>) and follow its sign-in instructions. Your draft stays here.</p>}
+  </div>;
+}
 
 /** What the agent does now, under the conversation. */
 function Now({ open, koala, now, live }: { open: Open; koala: boolean; now: number; live: boolean }) {

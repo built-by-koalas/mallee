@@ -62,7 +62,7 @@ def told(words):""")
 
 
 def prepare():
-    if os.getenv("BUILD_MODE") in ("first","no-agents"):
+    if os.getenv("BUILD_MODE") in ("first","signed-out","no-agents"):
         return empty_home(os.getenv("BUILD_MODE")=="no-agents")
     ui.make_home()
     if os.getenv("BUILD_MODE")=="states":
@@ -116,10 +116,10 @@ def play():
         def reply(steps):
             return json.dumps(dict(is_error=False,result=json.dumps(steps)))
         (ui.HOME/"bin/claude").write_text("#!/bin/sh\nif grep -q 'Draft a sample'; then\ncat <<'END'\n"+reply(blank)+"\nEND\nelse\ncat <<'END'\n"+reply(edits)+"\nEND\nfi\n")
-    cwd = ui.HOME if os.getenv("BUILD_MODE") in ("first","no-agents") else ui.SHOP
+    cwd = ui.HOME if os.getenv("BUILD_MODE") in ("first","signed-out","no-agents") else ui.SHOP
     screen = None
     try:
-        if os.getenv("BUILD_MODE") not in ("first","no-agents"):screen=ui.new_frame()
+        if os.getenv("BUILD_MODE") not in ("first","signed-out","no-agents"):screen=ui.new_frame()
         url=re.search(r'https?://\S+',ui.mallee("web","--no-open",cwd=cwd)).group()
         env={**ui.env(),"BUILD_MODE":os.getenv("BUILD_MODE",""),"FRAME_BUILDER":os.getenv("FRAME_BUILDER",""),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
              "PW":os.environ.get("PW","playwright-core"),"OUT":str(ui.OUT),"BIN":ui.BIN,"PROJECT":str(root)}
