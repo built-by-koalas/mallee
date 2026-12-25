@@ -335,6 +335,7 @@ pub(super) struct Window {
     install_help: bool,
     pub(super) missing_folder: bool,
     panel: Option<panels::Panel>,
+    missing_link: Option<Rect>,
     around: around::Local,
     program: program::Local,
     tasks: tasks::Local,
@@ -488,7 +489,10 @@ impl App {
                     self.frame.pending_shell = false;
                     self.frame.opening = None;
                     self.frame.pending_thread = None;
-                    if !refresh || !self.frame.missing_folder { self.session.note = e; }
+                    if e == mallee::api::panes::GONE {
+                        self.frame.missing_link = Some(Rect::default());
+                        self.frame.right = false;
+                    } else if !refresh || !self.frame.missing_folder { self.session.note = e; }
                     continue;
                 }
             };
@@ -842,7 +846,7 @@ impl App {
                         if remote.offline {
                             self.session.note = format!("{machine} doesn't answer. Your words are kept.");
                         } else if remote.pane.is_empty() {
-                            self.session.note = "That isn't here any more.".into();
+                            self.frame.missing_link = Some(Rect::default());
                         } else {
                             self.go_pane_at(root.as_ref(), &remote.target, &remote.pane);
                         }

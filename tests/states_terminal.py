@@ -1,4 +1,4 @@
-"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside | --gone-link | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
 For PNGs set MALLEE_SCREENS_TEXT=0, MALLEE_SCREENS_OUT and MALLEE_SCREENS_THEME (dark, light or mono).
 """
 import os
@@ -141,6 +141,9 @@ def play():
             s.close()
         return
     ui.make_home()
+    if "--gone-link" in sys.argv:
+        file=ui.HOME/"code/sydney/discontinued.txt"
+        file.write_text("Old listing")
     if "--peers" in sys.argv:
         ssh=ui.HOME/"bin/ssh"
         assert " " not in str(ssh)
@@ -157,6 +160,23 @@ esac
             '[{"name":"fast","ssh":"fast.invalid"},{"name":"slow","ssh":"slow.invalid"}]')
     s=ui.new_frame(outside="--outside" in sys.argv)
     try:
+        if "--gone-link" in sys.argv:
+            s.keys("lit:Keep my draft","C-k","lit:discontinued")
+            s.wait("discontinued.txt",secs=8)
+            file.unlink()
+            s.keys("Enter")
+            s.wait("That isn't here any more.",secs=7)
+            s.wait("Back",secs=3)
+            s.shot("gone-link")
+            if "--mouse" in sys.argv:
+                y,line=next((i,line) for i,line in enumerate(s.text().splitlines(),1) if "Esc Back" in line)
+                x=line.index("Esc Back")+3
+                s.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+            else:
+                s.keys("Escape")
+            s.wait("Keep my draft",gone="That isn't here any more.",secs=5)
+            assert "Both tests pass" in s.text(),s.text()
+            return
         if "--peers" in sys.argv:
             s.keys("C-k","lit:Machines")
             s.wait("Page",secs=6)

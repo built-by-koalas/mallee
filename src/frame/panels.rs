@@ -190,6 +190,7 @@ impl App {
         self.panel_request(command);
     }
     pub(crate) fn panel_paste(&mut self, text: &str) -> bool {
+        if self.frame.missing_link.is_some() { return true; }
         let Some(p) = &mut self.frame.panel else {
             return false;
         };
@@ -204,6 +205,13 @@ impl App {
     }
     pub(crate) fn panel_key(&mut self, key: KeyEvent) -> bool {
         use KeyCode::*;
+        if self.frame.missing_link.is_some() {
+            if matches!(key.code, Esc | Enter) {
+                self.frame.missing_link = None;
+                self.session.dirty = true;
+            }
+            return true;
+        }
         let Some(p) = &mut self.frame.panel else {
             return false;
         };
@@ -312,6 +320,12 @@ impl App {
         true
     }
     pub(super) fn panel_mouse(&mut self, event: MouseEvent) -> bool {
+        if let Some(back) = self.frame.missing_link {
+            if event.kind == MouseEventKind::Down(MouseButton::Left) && back.contains((event.column,event.row).into()) {
+                return self.panel_key(KeyEvent::from(KeyCode::Esc));
+            }
+            return true;
+        }
         let Some(p) = &mut self.frame.panel else {
             return false;
         };
@@ -348,6 +362,21 @@ impl App {
 }
 
 pub(super) fn draw(window: &mut Window, f: &mut Frame) {
+    if let Some(back) = &mut window.missing_link {
+        let area = f.area();
+        let w = area.width.min(33);
+        let x = (area.width-w)/2;
+        let y = area.height.saturating_sub(5)/2;
+        let rect = Rect::new(x,y,w,5).intersection(area);
+        f.render_widget(Clear,rect);
+        f.render_widget(Block::bordered(),rect);
+        if w >= 12 && rect.height == 5 {
+            line(f,x+2,y+1,w-4,mallee::api::panes::GONE,view::HOME_TEXT);
+            line(f,x+2,y+3,8,"Esc Back",view::home_key());
+            *back = Rect::new(x+2,y+3,8,1);
+        }
+        return;
+    }
     let Some(p) = &mut window.panel else { return };
     let area = f.area();
     let w = 76.min(area.width.saturating_sub(2));
