@@ -110,9 +110,15 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
         ? <span class="story-busy" role="status" aria-label={state.agent+" is working"}>●</span>
         : desk.newLayout && state?.sign_in ? <SignIn key={open.thread} agent={state.agent} />
         : desk.newLayout && state?.interrupted && !state.busy && !state.held && !state.asks && !state.sign_in && !open.refused ?
-          <div class="ending"><p>■ Stopped.</p>
+          <div class="ending" role="status">
+            {state.ended === undefined ? <p>■ Stopped.</p> : <>
+              <p><b>✕ {state.agent} ended before it was done.</b></p>
+              {state.ended && <p>It said: {state.ended}</p>}
+              <p>The files it changed are kept.</p>
+              {state.final_screen && <details><summary>Show its terminal</summary><pre>{state.final_screen}</pre></details>}
+            </>}
             {sent.length===0&&!goes?.length&&state.pending===undefined&&goesFrom(open)!==undefined&&
-              <button class="b" disabled={!up||!mayWrite(open)} onClick={()=>desk.goOn(open)}>Continue</button>}
+              <button class="b" disabled={!up||!mayWrite(open)} onClick={()=>desk.goOn(open)}>{state.ended === undefined ? "Continue" : "Go on"}</button>}
           </div>
         : state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
       {failed && !(desk.newLayout && state?.interrupted) && state?.busy === false && !open.refused && (
