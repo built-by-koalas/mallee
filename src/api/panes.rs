@@ -126,11 +126,7 @@ impl Panes {
                             *project = None;
                             *provider = None;
                         }
-                        Tab::File { path }
-                            if path.is_empty()
-                                || Path::new(path)
-                                    .components()
-                                    .any(|p| !matches!(p, std::path::Component::Normal(_))) =>
+                        Tab::File { path } if !file_path(path) =>
                         {
                             return Err("Choose a file inside this checkout.".into());
                         }
@@ -145,6 +141,12 @@ impl Panes {
         Ok(())
     }
 }
+fn file_path(path: &str) -> bool {
+    !path.is_empty() && Path::new(path).components().all(|p| matches!(p, std::path::Component::Normal(_)))
+}
+
+pub const GONE: &str = "That isn't here any more.";
+
 impl PaneSide {
     fn retain(&mut self, mut exists: impl FnMut(&Tab) -> Result<bool>) -> Result<()> {
         let mut front = 0;
@@ -217,6 +219,10 @@ impl Backend {
         Ok(dir)
     }
     pub fn panes(&mut self, checkout: &str, save: Option<(u64, Panes)>) -> Result<(Panes, bool)> {
+        self.checked_panes(checkout, save, None)
+    }
+
+    fn checked_panes(&mut self, checkout: &str, save: Option<(u64, Panes)>, opening: Option<&Tab>) -> Result<(Panes, bool)> {
         let dir = self.checkout_dir(checkout)?;
         let path = file(checkout);
         let (saved, stale) = {
@@ -335,6 +341,15 @@ impl Backend {
                 }
             })
         };
+        // A link can disappear between listing and selection. Never save a phantom tab.
+        if let Some(tab) = opening {
+            match tab {
+                Tab::File { path } if !file_path(path) => return Err("Choose a file inside this checkout.".into()),
+                Tab::Thread(t) if t.cwd != checkout => return Err("Choose a thread in this checkout.".into()),
+                _ if !exists(tab)? => return Err(GONE.into()),
+                _ => {}
+            }
+        }
         p.left.retain(&mut exists)?;
         let had_tabs = !p.right.panes.is_empty();
         p.right.retain(&mut exists)?;
@@ -607,7 +622,11 @@ impl Panes {
 
 impl Backend {
     pub fn pane_action(&mut self, checkout: &str, action: Action) -> Result<Panes> {
-        let (mut panes, _) = self.panes(checkout, None)?;
+        let opening = match &action {
+            Action::Open { tab } => Some(tab),
+            _ => None,
+        };
+        let (mut panes, _) = self.checked_panes(checkout, None, opening)?;
         for _ in 0..2 {
             let before = panes.clone();
             panes.apply(action.clone())?;

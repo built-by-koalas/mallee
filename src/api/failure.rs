@@ -63,6 +63,7 @@ pub fn describe(message: &str) -> (Kind, Option<&'static str>) {
     ]) {
         Conflict
     } else if has(&[
+        "isn't here any more",
         "unknown thread",
         "unknown checkout",
         "no such file or directory",
