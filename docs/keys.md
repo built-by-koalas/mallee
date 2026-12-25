@@ -224,6 +224,11 @@ inbox = "J"
 | Ctrl+Q | H J K L direction, O next pane, N P next and previous tab, ; last tab, 1–9 tab by number |
 | Ctrl+Q | C new tab, Shift+X close, Shift+T shell, &#124; split beside, - split below, Z zoom, Shift+F focus |
 
+In the new terminal layout, **F5** continues a stopped turn when the prompt
+and queue are empty. If an agent exits early, **F6** shows its last terminal
+lines when available. Press **Esc** to return. **F5** sends “Go on from
+where you stopped.” in the same conversation. A draft stays yours to send.
+
 The menus use lower-case letters unless Shift is specified. A grey action
 has a reason from the backend. Settings for the new layout do not change
 the default bindings of the old layout.

@@ -18,6 +18,7 @@ pub(super) struct Draft {
     message: String,
     key: Option<String>,
     pub(super) sending: bool,
+    starting: Option<std::time::Instant>,
     address: Option<String>,
 }
 
@@ -176,12 +177,17 @@ impl App {
                 }
                 Update::Started(Ok(address)) => {
                     d.address = Some(address);
-                    d.message = "Opening the conversation…".into();
+                    if d.starting.is_none() { d.message = "Opening the thread…".into(); }
                     let _ = worker.send.send(Request::Refresh);
                 }
             }
         }
         let Some(d) = drafts.get_mut(id) else { return };
+        if d.sending && d.starting.is_some_and(|at| at.elapsed() >= Duration::from_millis(300)) {
+            d.starting = None;
+            d.message = if d.address.is_some() { "Opening the thread…".into() } else { format!("Starting {}…",d.agent) };
+            self.session.dirty = true;
+        }
         if let Some(address) = &d.address
             && let Some(t) = data.rows.iter().find(|r| r.address.as_ref() == Some(address)).and_then(|r| r.thread.clone())
         {
@@ -305,7 +311,8 @@ impl App {
                     pictures: vec![],
                 };
                 d.sending = true;
-                d.message = "Starting…".into();
+                d.starting = Some(std::time::Instant::now());
+                d.message.clear();
                 let images = d.input.images.clone();
                 let out = worker.notify.clone();
                 std::thread::spawn(move || {

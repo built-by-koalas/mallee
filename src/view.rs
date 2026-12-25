@@ -3236,6 +3236,10 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
             if app.session.waits_in_vain() { label += &format!(" · {}", app.keys.hint("enter", "sends what you typed")); }
         } else if app.outgoing.is_some() { label += &format!(" · {}", app.keys.hint("ctrl-z d", "recover")); }
         (vec![Span::styled(label, Style::new().fg(Color::Yellow))], vec![])
+    } else if app.uses_frame() && app.session.holds_words() && let Some(since) = app.session.hand_started
+        && app.session.refusal().is_none() && !app.session.note.starts_with("Draft ") {
+        if since.elapsed() < std::time::Duration::from_millis(300) { (vec![], vec![]) }
+        else { (vec![word(&format!("Starting {}…", app.session.agent))], vec![]) }
     } else if loading(app) && !app.session.note.starts_with("Draft ") {
         // what goes on while it works or starts: here, at the bottom, by the card (the mallee up top keeps its face)
         let (_, says, c) = mood(app);

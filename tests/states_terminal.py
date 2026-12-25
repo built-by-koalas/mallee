@@ -1,4 +1,4 @@
-"""python3 tests/states_terminal.py target/debug/mallee 120 [--retry | --outside | --gone-link | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--starting | --retry | --outside | --gone-link | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
 For PNGs set MALLEE_SCREENS_TEXT=0, MALLEE_SCREENS_OUT and MALLEE_SCREENS_THEME (dark, light or mono).
 """
 import os
@@ -61,9 +61,15 @@ def play():
         finally:
             s.close()
         return
-    if any(mode in sys.argv for mode in ("--ended","--first","--signed-out","--missing-folder")):
+    if any(mode in sys.argv for mode in ("--starting","--ended","--first","--signed-out","--missing-folder")):
         from runs_web import empty_home
         empty_home()
+        gate=ui.HOME/"pause-start"
+        if "--first" in sys.argv:
+            gate.touch()
+            pretend=ui.HOME/"bin/claude"
+            pretend.write_text(pretend.read_text().replace("def opt(name):",
+                'while (home/"pause-start").exists(): time.sleep(.05)\ndef opt(name):'))
         s=ui.Screen(ui.HOME,start="koala")
         try:
             s.wait("No projects yet",secs=12)
@@ -87,7 +93,29 @@ def play():
                 return
             s.shot("first-thread")
             s.keys("lit:Describe the library","Enter")
+            if "--first" in sys.argv:
+                try:
+                    s.wait("Starting claude…",secs=4)
+                    s.shot("first-starting")
+                finally:
+                    gate.unlink()
             s.wait("Done: Describe the library",secs=18)
+            if "--starting" in sys.argv:
+                import json, sqlite3
+                s.keys("C-q","c")
+                s.wait("Another agent",secs=5)
+                s.keys("lit:claude","Enter")
+                s.wait("In the folder itself",secs=8)
+                from contextlib import closing
+                with closing(sqlite3.connect(ui.HOME/"config/mallee/apps.sqlite")) as db:
+                    db.execute("BEGIN EXCLUSIVE")
+                    s.keys("lit:Check returns","Enter","Enter")
+                    s.wait("Starting claude…",secs=3)
+                    s.shot("starting")
+                    db.rollback()
+                s.wait("Done: Check returns",secs=18)
+                assert [json.loads(m)[1] for m in (ui.HOME/"told").read_text().splitlines()]==["Describe the library","Check returns"]
+                return
             s.shot("first-answer")
             if not ui.TEXT and os.getenv("MALLEE_SCREENS_THEME")=="light":
                 # A hosted pane can inherit pale terminal text even on an opaque white page.
