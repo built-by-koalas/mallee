@@ -32,8 +32,8 @@ pub struct Store {
     db: Connection,
 }
 impl Store {
-    pub fn open(cwd: &Path) -> Result<Self> {
-        let dir = match notes::repo_dir_in(cwd) {
+    pub(crate) fn directory(cwd: &Path) -> Result<PathBuf> {
+        Ok(match notes::repo_dir_in(cwd) {
             Some(dir) => dir.parent().ok_or("Invalid repository")?.to_owned(),
             None => crate::data_dir().join("workspaces").join(notes::hash(
                 cwd.canonicalize()
@@ -41,7 +41,10 @@ impl Store {
                     .as_os_str()
                     .as_encoded_bytes(),
             )),
-        };
+        })
+    }
+    pub fn open(cwd: &Path) -> Result<Self> {
+        let dir = Self::directory(cwd)?;
         let db = notes::database(&dir.join("mallee-artifacts"), "links.db")?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS links(body TEXT PRIMARY KEY);

@@ -300,3 +300,43 @@ fn desk_uses_the_session_dispatcher_without_http() {
     assert!(desk(req("app_draft", json!({})))["result"]["guide"].is_string());
     desk(json!({"op":"close"}));
 }
+
+#[test]
+fn document_history_links_and_stale_edits() {
+    let tmp = tempfile::Builder::new()
+        .prefix("docs-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut a = Client::new(&root);
+    let mut b = Client::new(&root);
+    for (op, field, content) in [
+        ("note", "body", "A paragraph"),
+        (
+            "design",
+            "html",
+            "<!--\nhome 1440x900 at 0,0\n-->\n<section data-frame=\"home\">A paragraph</section>",
+        ),
+    ] {
+        let create = json!({"op":op,"action":{"op":"write","slug":"first","base":0,field:content}});
+        assert_eq!(a.call(create.clone())["version"], 1);
+        assert!(b.request(create.clone()).get("error").is_some());
+        let mut edit = create;
+        edit["action"]["base"] = json!(1);
+        edit["action"][field] = json!(content.replace("paragraph", "sentence"));
+        assert_eq!(b.call(edit.clone())["version"], 2);
+        assert!(a.request(edit).get("error").is_some());
+        let link = json!({"thread":"test","revision":{"kind":op,"slug":"first","version":1}});
+        a.call(json!({"op":"link","link":link}));
+        assert_eq!(b.call(json!({"op":"artifact","link":link})), content);
+        let id = if op == "note" {
+            b.call(json!({"op":"note","action":{"op":"comment","slug":"first","quote":"sentence","text":"Explain"}}))
+        } else {
+            b.call(json!({"op":"design","action":{"op":"comment","slug":"first","frame":"home","path":[],"tags":[],"base":2,"text":"Explain"}}))
+        };
+        let read = json!({"op":op,"action":{"op":"read","slug":"first"}});
+        assert_eq!(a.call(read.clone())["comments"][0]["text"], "Explain");
+        a.call(json!({"op":op,"action":{"op":"resolve","id":id["id"]}}));
+        assert_eq!(b.call(read)["comments"], json!([]));
+    }
+}

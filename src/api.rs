@@ -11,12 +11,15 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
+pub mod documents;
 pub mod rpc;
 pub mod stream;
 pub const VERSION: u32 = 1;
 const METHODS: &[&str] = &[
     "hello",
     "desk",
+    "note",
+    "design",
     "sync",
     "files",
     "thread",
@@ -44,6 +47,14 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Hello,
+    Note {
+        #[serde(default)]
+        mine: bool,
+        action: documents::Note,
+    },
+    Design {
+        action: documents::Design,
+    },
     Desk {
         action: crate::web::desk::Action,
     },
@@ -249,6 +260,7 @@ pub struct Changes {
 pub enum Reply {
     Hello { methods: Vec<String>, version: u32 },
     Desk(serde_json::Value),
+    Document(serde_json::Value),
     Changes(Box<Changes>),
     Files(Vec<String>),
     Turns(Vec<readers::Turn>),
@@ -386,6 +398,8 @@ impl Backend {
             Command::Desk { action } => {
                 Reply::Desk(crate::web::desk::execute(&mut self.desk, action)?)
             }
+            Command::Note { mine, action } => Reply::Document(action.execute(&self.root, mine)?),
+            Command::Design { action } => Reply::Document(action.execute(&self.root)?),
             Command::Hello => Reply::Hello {
                 methods: METHODS.iter().map(|s| s.to_string()).collect(),
                 version: VERSION,
