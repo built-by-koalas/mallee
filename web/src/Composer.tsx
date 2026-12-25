@@ -1,6 +1,6 @@
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Added, pasted, useDrop } from "./Added.tsx";
+import { Added, Attach, pasted, useDrop } from "./Added.tsx";
 import { ANSWER_FIRST, filesGo, mayWrite, type Desk } from "./desk.ts";
 import type { Link } from "./link.ts";
 import { Going } from "./Go.tsx";
@@ -63,7 +63,7 @@ function Fresh({ onPress, since, ...of }: { onPress: () => void; /** when they l
 const TAKING = "Taking it back. It may still be sent until Mallee answers.";
 const OFF = "Not taken back: not connected. It may still be sent.";
 
-export function Composer({ open, desk, ask, up, name, failed, switcher: made, ...around }: { open: Open; desk: Desk; ask: Link["ask"]; up: boolean; name: string; /** its last turn failed */ failed: boolean; switcher?: Switcher | undefined } & Omit<Around, "go">) {
+export function Composer({ usage, open, desk, ask, up, name, failed, switcher: made, ...around }: { usage?:{name:string;used_percent:number}|null|undefined; open: Open; desk: Desk; ask: Link["ask"]; up: boolean; name: string; /** its last turn failed */ failed: boolean; switcher?: Switcher | undefined } & Omit<Around, "go">) {
   // Read at each draw: this part can draw itself before the page does, and older words would take the place of those just typed.
   const box = desk.box(open.thread);
   const go = useContext(Going);
@@ -141,6 +141,18 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     return () => removeEventListener("keydown", key);
   }, [stops, thread]);
   // Another agent took these words, and goes on in a thread of its own. (Not for who comes back here later.)
+  useLayoutEffect(()=>{
+    if(!desk.newLayout)return;
+    const field=dock.current?.querySelector("textarea");
+    if(!field)return;
+    const caret=carets.get(desk)?.get(thread);
+    if(caret)field.setSelectionRange(...caret);
+    return ()=>{
+      const saved=carets.get(desk)??new Map<string,[number,number]>();
+      saved.set(thread,[field.selectionStart,field.selectionEnd]);
+      carets.set(desk,saved);
+    };
+  },[thread,desk]);
   const moved = useRef(box.moved);
   useEffect(() => {
     if (box.moved === moved.current) return;
@@ -153,7 +165,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   // (this box is one thread's: what came too early goes to it and to no other)
   const goes = filesGo(open, up);
   useEffect(() => desk.freed(open, up), [thread, goes, box.waits]);
-  useDrop(take);
+  useDrop(take,dock);
   useEffect(() => { if (!state?.asks) desk.unsay(thread, ANSWER_FIRST); }, [thread, state?.asks]);
   const stands = useStands(open, ask, desk);
   const { two } = stands;
@@ -173,7 +185,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     : works && other === undefined ? `Tell ${name} more…`
     : state?.held && other === undefined ? `Write to ${told}. Only ${told} goes on.`
     : name === "koala" ? "Ask koala…"
-    : `Message ${told}…`;
+    : desk.newLayout ? `Message ${told}, or type / to run an app` : `Message ${told}…`;
   const says =
     !up ? "Not connected. Your words are kept."
     : !typed ? undefined
@@ -235,14 +247,16 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
         <Field text={box.text} label={`Message to ${told}`} hint={hint} onType={(text) => desk.type(thread, text)} onEnter={(alt) => (works && alt ? wait() : send())} />
         <div class="under">
           {/* no button: pictures are pasted or dropped, and a phone's "…" presses this */}
-          {adds === true && <input id="add-photo" type="file" accept="image/*" multiple class="hidden" tabIndex={-1} aria-hidden="true" disabled={!up || !mayWrite(open)} aria-label="Add a picture or a file, at most 20 MB" onChange={(e) => { take([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />}
+          {adds === true && !desk.newLayout && <input id="add-photo" type="file" accept="image/*" multiple class="hidden" tabIndex={-1} aria-hidden="true" disabled={!up || !mayWrite(open)} aria-label="Add a picture or a file, at most 20 MB" onChange={(e) => { take([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ""; }} />}
           {box.adding && <span class="count" role="status">Adding…</span>}
           {switcher
             ? <button type="button" class="runs" data-switch aria-haspopup="dialog" aria-expanded={switches} title="Switch (Ctrl+P)" onClick={() => setSwitches(!switches)}><Logo agent={switcher.now.runs.agent} /> <span class="cut">{[switcher.now.runs.agent, switcher.now.runs.model, switcher.now.runs.effort].filter(Boolean).join(" · ")}</span><Icon of="updown" /></button>
             : state && <Runs agent={state.agent} model={state.model} />}
+          {usage&&usage.used_percent>=80&&<span class="wait">· {Math.round(usage.used_percent)}% of {usage.name}</span>}
           {moding && other === undefined && <ModeButton {...moding} />}
           {mode && !moding && other === undefined && <span class={mode.free === undefined ? "mode" : "mode free"} title={mode.free ?? askHint(state.agent, state.may)}>{mode.name}<span class="hidden">{mode.free ?? askHint(state.agent, state.may)}</span></span>}
           <span class="hint" role={up ? undefined : "status"}>{says}</span>
+          {desk.newLayout && adds === true && <Attach off={!up||!mayWrite(open)} onAdd={take}/>}
           {works && typed && other === undefined && <Tip words={box.waits || box.adding ? "Waiting for a file" : "Send when done"} keys={box.waits || box.adding ? undefined : mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !state.target || two !== undefined || box.waits !== undefined || !!box.adding} onClick={wait}>Send when done</button></Tip>}
           {works && typed && other === undefined && <Tip words="Send now" keys="↵" also={NEW_LINE}><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
@@ -265,3 +279,5 @@ function closing({ above, ...of }: Switcher, onClose: () => void): ComponentProp
 const Runs = ({ agent, model }: { agent: string; model: string }): ComponentChildren => (
   <span class="runs"><Logo agent={agent} /> {[agent, model].filter(Boolean).join(" · ")}</span>
 );
+
+const carets=new WeakMap<Desk,Map<string,[number,number]>>();

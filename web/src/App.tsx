@@ -29,6 +29,7 @@ import { Answer } from "./answer/Answer.tsx";
 import { Back } from "./back/Back.tsx";
 import { Glance } from "./inbox/Glance.tsx";
 import { Box, Talk } from "./talk/Talk.tsx";
+import { useStory } from "./Story.tsx";
 import { Mode } from "./talk/Mode.tsx";
 import { Work } from "./work/Work.tsx";
 import { CLOSED, stands, toggle, type Side } from "./work/work.ts";
@@ -37,7 +38,7 @@ import { Tip } from "./ui/Tip.tsx";
 import { Copy, Unsaid } from "./Unsaid.tsx";
 import { offered } from "./switch/logic.ts";
 import type { Switcher } from "./switch/Panel.tsx";
-import type { Row, ThreadId } from "./wire.ts";
+import type { Row, ThreadId, ThreadKey } from "./wire.ts";
 import { session } from "./store.ts";
 import { apply, ask, refuse, endedEarly, find, type Open, type World, unasked } from "./world.ts";
 
@@ -64,7 +65,7 @@ export interface Does {
   desk: Desk;
   /** Missing where agent and model can't be switched from here. */
   switcher?: (open: Open, row: Row | undefined) => Switcher | undefined;
-  start(params: Params): void;
+  start(params: Params, began?: (thread:string)=>void): void;
   /** Opens the thread again. `take`: also where another window has it. */
   open(thread: ThreadId, take: boolean): void;
   /** On the start page: opens this one thread for its question alone, not marked read; undefined lets it go. */
@@ -124,10 +125,10 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       <Live.Provider value={up}>
       <Day frame={!!world.newLayout} ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       {world.newLayout ? <>
-        <Frame {...{world, route, does, up, narrow}} conversation={(id,second) => second
-          ? <SecondConversation key={id} parent={does} thread={id} now={now}/>
-          : <Page {...{world,now,does,up}} thread={id} />}
-          begin={project => <New project={project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />}
+        <Frame {...{world, route, does, up, narrow}} conversation={(id,second,source) => second
+          ? <SecondConversation source={source} key={id} parent={does} thread={id} now={now}/>
+          : <Page {...{world,now,does,up,source}} thread={id} />}
+          begin={(project,began) => <New project={project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={params=>does.start(params,began)} />}
           content={page => page === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.at === "inbox" ? route.thread : undefined} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : page === "changes" && open ? <Work {...(onSay && {onSay})} thread={open.thread} title={row ? nameOf(row) : (open.state?.title ?? "")} ask={does.ask} up={up && !open.asked} mark={JSON.stringify(open.state?.files ?? [])} {...(route.at==="changes" && route.file !== undefined && {file:route.file})} />
             : page === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
@@ -213,7 +214,7 @@ function Beside({ talk, files }: { /** undefined: a narrow window, where the wor
 }
 
 // Each stream can have one open conversation. Never send from pane two on pane one's link.
-function SecondConversation({parent,thread,now}:{parent:Does;thread:string;now:number}){
+function SecondConversation({parent,thread,now,source}:{source:ThreadKey;parent:Does;thread:string;now:number}){
   const [view,set]=useState<{world:World;does:Does;up:boolean}>();
   const [error,fail]=useState("");
   useEffect(()=>{
@@ -239,6 +240,7 @@ function SecondConversation({parent,thread,now}:{parent:Does;thread:string;now:n
       line(line){
         if(controller.signal.aborted)return;
         world=apply(world,line);
+        desk.newLayout=!!world.newLayout;
         const current=world.open;
         if(line.event==="opened"&&current&&!current.asked)void desk.load(current.thread);
         if(line.event==="send_failed")desk.failed(line.thread??thread,line.error,line.key,line.typed);
@@ -256,13 +258,15 @@ function SecondConversation({parent,thread,now}:{parent:Does;thread:string;now:n
   },[parent,thread]);
   if(error)return <p role="alert">{error}</p>;
   if(!view?.world.open)return <p role="status">Opening conversation…</p>;
-  return <Page {...view} now={now} thread={thread}/>;
+  return <Page {...view} source={source} now={now} thread={thread}/>;
 }
 
-function Page({ world, now, does, thread, up, works }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean; works?: { open: boolean; turn(): void } }) {
+function Page({ world, now, does, thread, up, works, source }: { source?:ThreadKey; world: World; now: number; does: Does; thread: ThreadId; up: boolean; works?: { open: boolean; turn(): void } }) {
   // (a narrow head keeps the title half of it: the changes go into "…", the work is its icon)
   const narrow = useMedia("(max-width: 720px)");
-  const open = world.open ?? unasked(world, thread);
+  const current = world.open ?? unasked(world, thread);
+  const open = source && current.thread===thread ? {...current,source:{agent:source.agent,id:source.id,cwd:source.cwd}} : current;
+  const story=useStory(open,does.ask,!!world.newLayout&&open.state?.machine===world.host,up);
   const row = find(world.threads, thread);
   const state = open.state;
   const koala = row?.koala === true;
@@ -283,11 +287,13 @@ function Page({ world, now, does, thread, up, works }: { world: World; now: numb
         {works && <Tip words={works.open ? "Close the work" : "Show the work"} side="bottom"><button type="button" class="tic sign works" aria-expanded={works.open} onClick={works.turn}><Icon of="work" /></button></Tip>}
         {row && <Dots row={row} changes={narrow && state?.review ? { label: total && total.added + total.removed > 0 ? `Changes +${total.added} −${total.removed}` : "Changes", go: () => does.go({ at: "changes", thread }) } : undefined} />}
       </Top>
-      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
+      <Reading frame={!!world.newLayout}>
+      {open.refused && !open.entries ? <Refused open={open} does={does} whole /> : <Talk story={story} key={open.view} open={open} koala={koala} now={now} ask={does.ask} up={up} desk={does.desk} failed={endedEarly(open, row) === true} />}
       {open.refused && open.entries && <Refused open={open} does={does} />}
       {/* (the box is gone with the thread: what waited for it is still shown, and said) */}
       {shut(open) !== undefined && <Kept files={does.desk.box(open.thread).waits} gone={shut(open) === "gone"} />}
-      {shut(open) === undefined && <Box key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
+      {shut(open) === undefined && <Box usage={story.page?.usage} key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
+      </Reading>
     </>
   );
 }
@@ -390,4 +396,9 @@ export function titleOf({ world, route }: Shown): string {
   const row = thread === undefined ? undefined : find(world.threads, thread);
   const name = row ? (row.koala ? "koala" : nameOf(row)) : (world.open?.thread === thread ? world.open?.state?.title : undefined);
   return name ? `${name} · mallee` : "mallee";
+}
+
+
+function Reading({frame,children}:{frame:boolean;children:import("preact").ComponentChildren}){
+  return frame?<div class="story-page">{children}</div>:<>{children}</>;
 }

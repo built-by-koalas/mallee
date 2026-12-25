@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Does } from "./App.tsx";
 import { layout } from "./panes.ts";
 import { useLeader } from "./lead.ts";
@@ -12,12 +12,14 @@ import { local } from "./store.ts";
 import { owner, TabRow, title } from "./TabRow.tsx";
 import type { ActionWhere, FrameAction, Calls, Panes, PaneTab, SideGroup, SideRow } from "./wire.ts";
 import type { World } from "./world.ts";
+import { sharedMode } from "./talk/Mode.tsx";
 import "./frame.css";
+import "./conversation.css";
 
 type Action = Calls["pane_action"]["params"]["action"];
 type Props = {
   world:World; route:Route; does:Does; up:boolean; narrow:boolean;
-  conversation:(thread:string,second:boolean)=>ComponentChildren;begin:(project:string|undefined)=>ComponentChildren;
+  conversation:(thread:string,second:boolean,source:Extract<PaneTab,{kind:"thread"}>)=>ComponentChildren;begin:(project:string|undefined,began:(thread:string)=>void)=>ComponentChildren;
   content:(name:string)=>ComponentChildren;
 };
 
@@ -25,6 +27,17 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const [sidebar,show]=useState(()=>!narrow && local.get("frame-side")!=="hidden");
   const [catalog,setRows]=useState<SideRow[]>();
   const rows=catalog??[];
+  const [notice,announce]=useState("");
+  useEffect(()=>{
+    if(!notice)return;
+    const timer=window.setTimeout(()=>announce(""),3200);
+    return ()=>clearTimeout(timer);
+  },[notice]);
+  useEffect(()=>{
+    const changeMode=()=>run("workspace.mode");
+    window.addEventListener("mallee-mode-change",changeMode);
+    return ()=>window.removeEventListener("mallee-mode-change",changeMode);
+  });
   const [error,fail]=useState("");
   const [state,display]=useState<{checkout:string;panes:Panes}>();
   const [right,focusRight]=useState(false);
@@ -51,6 +64,24 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const primary=panes?.left.panes[0];
   const primaryId=owner(primary?.tabs[primary.current],rows)?.address;
   const root=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{
+    const viewport=window.visualViewport;
+    const frame=root.current;
+    if(!narrow||!viewport||!frame)return;
+    const fit=()=>{
+      if(viewport.scale!==1)return;
+      frame.style.height=viewport.height+"px";
+      frame.style.marginTop=viewport.offsetTop+"px";
+    };
+    fit();
+    viewport.addEventListener("resize",fit);
+    viewport.addEventListener("scroll",fit);
+    return ()=>{
+      viewport.removeEventListener("resize",fit);
+      viewport.removeEventListener("scroll",fit);
+      frame.style.height=frame.style.marginTop="";
+    };
+  },[narrow]);
   const ask=does.ask;
 
   useEffect(()=>{
@@ -85,6 +116,8 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     }).catch(()=>fail("Couldn’t load tabs. Try again."));
   };
   const loaded=catalog!==undefined;
+  const draftId=useMemo(()=>route.at==="new"?crypto.randomUUID():"",[route]);
+  const pending=useRef<{draft:Extract<PaneTab,{kind:"begin"}>;checkout:string;thread:string}|undefined>(undefined);
   const row=rows.find(r=>r.address===requested);
   const key=row?.thread;
   const project=route.at==="new"||route.at==="list"?route.project:undefined;
@@ -100,12 +133,20 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     if(!up || !loaded)return;
     if(narrow)show(false);
     if(route.at==="new"){
-      change(checkout,{action:"open",tab:{kind:"begin",id:crypto.randomUUID(),project:route.project??null}});
+      change(checkout,{action:"open",tab:{kind:"begin",id:draftId,project:route.project??null}});
       focusRight(false);
       return;
     }
     if(key && (route.at==="thread" || route.at==="changes")){
-      change(checkout,{action:"open",tab:{kind:"thread",...key}});
+      const submitted=pending.current;
+      const matching=submitted && (submitted.thread===requested || world.threads?.some(r=>r.thread===requested && r.was===submitted.thread));
+      if(matching&&submitted.checkout===checkout){
+        change(checkout,{action:"began",id:submitted.draft.id,thread:key});
+      }else{
+        if(matching)change(submitted.checkout,{action:"close",tab:submitted.draft});
+        change(checkout,{action:"open",tab:{kind:"thread",...key}});
+      }
+      if(matching)pending.current=undefined;
       focusRight(false);
     } else if(route.at==="list")change(checkout,undefined,restore);
     if(route.at==="changes"||route.at==="usage"||route.at==="apps"||route.at==="inbox"||route.at==="machines"){
@@ -196,7 +237,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
         does.go(k?{at:"thread",thread:k.thread}:{at:"new"});break;
       }
       case "notes":case "designs":choose({kind:"page",page:name});break;
-      case "settings":root.current?.querySelector("dialog")?.showModal();break;
+      case "settings":root.current?.querySelector<HTMLDialogElement>(":scope > dialog")?.showModal();break;
     }
   }
   function select(r:SideRow){
@@ -257,13 +298,18 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       order.current=order.current.then(async()=>{
         // The binding may have been drawn before a rapid switch of panes.
         let target=action.target;
-        if(id==="pane.close_document" || id==="pane.split_right" || id==="pane.split_down"){
+        if(id==="workspace.mode" || id==="pane.close_document" || id==="pane.split_right" || id==="pane.split_down"){
           const fresh=await ask("actions",{at});
           if("error" in fresh){fail(fresh.error);return}
           target=fresh.result.find(a=>a.id===id)?.target??null;
         }
         const result=await ask("do",{at,id,...(target&&{target})});
         if("error" in result){fail(result.error);return}
+        if(id==="workspace.mode" && (target==="canvas"||target==="chat")){
+          sharedMode(target);
+          announce(target==="canvas"?"Canvas: your next line is under the last reply.":"Chat: the box stays at the bottom.");
+          return;
+        }
         if(Array.isArray(result.result)){toggleSide(true);setRows(result.result);return}
         const p=result.result.panes;
         display({checkout,panes:p});
@@ -310,6 +356,8 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
         return;
       }
       case "pane.all_documents":choosePage(true);toggleRight(true);return;
+      case "workspace.new_worktree":
+        does.go({at:"new",...(selected?.project&&{project:selected.project})});return;
       case "pane.new_tab":
         if(onRight)choosePage(true);else does.go({at:"new",...(selected?.project&&{project:selected.project})});
         return;
@@ -367,9 +415,9 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       {rows.filter(r=>r.thread?.cwd===checkout&&r.address!==primaryId).map(r=>
         <button key={r.id} onClick={()=>select(r)}>{r.name}</button>)}
     </div>;
-    if(t?.kind==="begin")return begin(t.project??undefined);
-    if(id&&id!==primaryId)return conversation(id,true);
-    if(id&&id===world.open?.thread)return conversation(id,false);
+    if(t?.kind==="begin")return begin(t.project??undefined,thread=>{pending.current={draft:t,checkout,thread};refresh(n=>n+1)});
+    if(t?.kind==="thread"&&id&&id!==primaryId)return conversation(id,true,t);
+    if(t?.kind==="thread"&&id&&id===world.open?.thread)return conversation(id,false,t);
     return !t&&<button class="frame-new" onClick={()=>does.go({at:"new"})}>New thread</button>;
   }
   function sections(toRight:boolean){
@@ -417,6 +465,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
         </button>)}
       </section>)}
     </div>}
+    {notice&&!error&&<div role="status" class="frame-error">{notice}</div>}
     {error&&<div role="alert"><button class="frame-error" onClick={()=>fail("")}>{error}</button></div>}
     <dialog><h2>Settings</h2><p>New layout is on.</p><form method="dialog"><button>Close</button></form></dialog>
   </div>

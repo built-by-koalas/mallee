@@ -41,10 +41,18 @@ new ResizeObserver(room).observe(probe);
 export function laid(now: LayoutTold | undefined): void {
   if (!now) return;
   told = now;
-  mark(local.get("mallee-mode") ? canvas() : now.mode === "canvas");
+  mark(!now.new_layout && local.get("mallee-mode") ? canvas() : now.mode === "canvas");
+}
+
+export function sharedMode(mode: "canvas"|"chat"): void {
+  mark(mode === "canvas");
 }
 
 export function turnTo(on: boolean): void {
+  if (told?.new_layout) {
+    if (on !== canvas()) window.dispatchEvent(new Event("mallee-mode-change"));
+    return;
+  }
   local.set("mallee-mode", on ? "canvas" : "chat");
   mark(on);
 }
@@ -62,7 +70,7 @@ export const mac = /Mac|iP(hone|ad)/.test(navigator.platform);
 const pressed = (e: KeyboardEvent): Pressed => ({ code: e.code, key: e.key, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, shift: e.shiftKey, composing: e.isComposing });
 
 addEventListener("keydown", (e) => {
-  if (e.defaultPrevented || !document.querySelector(".log")) return;
+  if (e.defaultPrevented || !document.querySelector(".log, [data-new-layout] .first")) return;
   if (turns(pressed(e), mac)) {
     e.preventDefault();
     turnTo(!canvas());

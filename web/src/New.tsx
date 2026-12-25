@@ -18,6 +18,7 @@ const IDEAS = ["Explain to me what is in this folder", "Find something that does
 const whereOf = (s: Start): Where => ({ project: s.project ?? KOALA, agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
 export function New(props: { project: string | undefined; /** none yet: what fits best can't be told */ rows: readonly Row[] | undefined; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
+  const frame = props.desk.newLayout;
   const home = props.under !== undefined;
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
@@ -54,7 +55,30 @@ export function New(props: { project: string | undefined; /** none yet: what fit
   if (at?.agent) shown.current = { project: at.project?.id, agent: at.agent.name };
   const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
   const added = (box.files?.length ?? 0) > 0;
-  const ready = up && !starting && !box.adding && (box.text.trim() !== "" || added) && (koala || at?.project !== undefined) && at?.agent !== undefined;
+  const [options,setOptions]=useState<Places>();
+  const project=koala?undefined:at?.project?.id;
+  useEffect(()=>{
+    setOptions(undefined);
+    if(!frame||!up||!project)return;
+    let current=true;
+    void ask("places",{project}).then(reply=>{
+      if(!current)return;
+      if("error" in reply){desk.refuse(NEW,reply.error);return}
+      const {choices,last}=reply.result;
+      setOptions(reply.result);
+      if(again||beside)return;
+      const place=last?.place??choices?.find(c=>!c.blocked)?.place;
+      if(place)choose(prev=>({...prev,own:place!=="folder",worktree:typeof place==="object"?place.worktree:"",
+        ...(last&&{agent:last.agent,model:last.model})}));
+    });
+    return ()=>{current=false};
+  },[frame,up,project,looks]);
+  const where = at?.where===undefined?"own":at.where===""?"folder":`copy:${at.where}`;
+  const names = options?.choices?.map(({place,name,blocked,explanation})=>({
+    value:typeof place==="string"?place:`copy:${place.worktree}`,name,blocked,explanation}));
+  const selected = names?.find(n=>n.value===where);
+  const available = !frame||koala||!!selected&&!selected.blocked;
+  const ready = available && up && !starting && !box.adding && (box.text.trim() !== "" || added) && (koala || at?.project !== undefined) && at?.agent !== undefined;
   // (as in a thread's box: nothing unless mallee says that this agent takes files)
   const adds = props.agents?.find((a) => a.name === at?.agent?.name)?.adds;
   const take = (files: File[]): void => {
@@ -63,11 +87,12 @@ export function New(props: { project: string | undefined; /** none yet: what fit
     else if (adds === true) void desk.add(NEW, files);
     else desk.refuse(NEW, adds ?? "Files can't be added to a new thread yet.");
   };
-  useDrop(take);
+  const boxRef=useRef<HTMLDivElement>(null);
+  useDrop(take,boxRef);
   const start = (): void => {
     // (what stands there now: Enter can come before the last key was drawn)
     const { text, files } = desk.box(NEW);
-    if (!up || desk.begin.at === "starting" || (text.trim() === "" && !files?.length) || !(koala || at?.project) || !at?.agent) return;
+    if (!available || !up || desk.begin.at === "starting" || (text.trim() === "" && !files?.length) || !(koala || at?.project) || !at?.agent) return;
     const params: Start = { machine: at.machine, ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), ...(at.where === undefined && held.trim() !== "" && { branch: held.trim() }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
     // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
     const { undecided: was } = desk;
@@ -91,18 +116,19 @@ export function New(props: { project: string | undefined; /** none yet: what fit
     : at?.gone ? `${at.gone} can’t be started on this computer any more. Choose another agent.`
     : undefined;
 
+  const prompt = koala ? "What should the koala see to?" : name ? `What should we do in ${name}?` : "What should we do?";
   return (
     <>
-      {!home && <Top title="New thread" who={name} back={{ at: "list", ...(name !== undefined && { project: name }) }} />}
+      {!home && !frame && <Top title="New thread" who={name} back={{ at: "list", ...(name !== undefined && { project: name }) }} />}
       <div class={home ? undefined : "scroll"}>
         <div class={home ? "column first at-home" : "column first"}>
-          {!home && <Koala thinks={starting} />}
+          {!home && !frame && <Koala thinks={starting} />}
           {props.over}
-          <h2>{koala ? "What should the koala see to?" : name ? `What should we do in ${name}?` : "What should we do?"}</h2>
-          <div class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
+          {!frame&&<h2>{prompt}</h2>}
+          <div ref={boxRef} class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
             <Added files={box.files} onRemove={(id) => void desk.unadd(NEW, id)} />
             <span class="line-sign" aria-hidden="true"><Icon of="right" /></span>
-            <Field text={box.text} rows={2} label="What should be done" hint="For example: show how many are left on each product" still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
+            <Field text={box.text} rows={frame?1:2} label="What should be done" hint={frame?prompt:"For example: show how many are left on each product"} still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
             <div class="under">
               <div class="picks" aria-busy={at === undefined}>
                 {at && (
@@ -122,15 +148,18 @@ export function New(props: { project: string | undefined; /** none yet: what fit
                       </span>
                     )}
                     {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" sign={<Icon of="effort" />} own={at.agent.name} value={at.effort} of={[["", "effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
-                    {!koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
-                    {!koala && !home && at.where === undefined && <label class="branch">New branch <input type="text" value={branch} readOnly={starting} placeholder="named after your words" autocapitalize="off" autocomplete="off" spellcheck={false} onInput={(e) => setBranch(e.currentTarget.value)} /></label>}
+                    {frame&&!koala&&<Pick label="Where it works" title={selected?.explanation} sign={<Icon of="files"/>}
+                      value={where} of={names?.map(o=>[o.value,o.name,o.blocked??undefined])??[["own","Reading places…"]]}
+                      still={starting||!names} onPick={to=>pick({own:to!=="folder",worktree:to.startsWith("copy:")?to.slice(5):""})}/>}
+                    {!frame && !koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
+                    {!frame && !koala && !home && at.where === undefined && <label class="branch">New branch <input type="text" value={branch} readOnly={starting} placeholder="named after your words" autocapitalize="off" autocomplete="off" spellcheck={false} onInput={(e) => setBranch(e.currentTarget.value)} /></label>}
                   </>
                 )}
               </div>
               {adds === true && <Attach off={!up || starting} onAdd={take} />}
               {box.adding && <span class="count" role="status">Adding…</span>}
               {!up && <span class="hint">Not connected. Your words are kept.</span>}
-              <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button class={ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{starting ? "Starting…" : "Start"}</button></Tip>
+              <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button aria-label="Start" class={frame?"b sq":ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{frame?<Icon of="send"/>:starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>
           {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); setMine(model); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
@@ -147,9 +176,9 @@ export function New(props: { project: string | undefined; /** none yet: what fit
           {again && <p class="note bad" role="alert">{begin.at === "maybe" && begin.error} Nobody knows yet whether it began. {same(box.text) ? "Press Start again: mallee begins the same one only once." : "Start now begins another one."}</p>}
           {none !== undefined && <p class="note bad" role="alert">{none} {typeof told === "object" && <button onClick={() => look(looks + 1)}>Look again</button>}</p>}
           <div role="status">{both !== undefined && <p class="note bad">{both}</p>}</div>
-          {(!home || at?.where === "") && at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over." : `Changes show up in ${at.where || name} right away.`}</p>}
+          {!frame && (!home || at?.where === "") && at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over." : `Changes show up in ${at.where || name} right away.`}</p>}
           {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}
-          {!home && box.text === "" && !starting && (
+          {!frame && !home && box.text === "" && !starting && (
             <div class="ideas">
               <p>Not sure how to begin?</p>
               {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea, false)}>{idea}</button>)}
@@ -162,7 +191,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
   );
 }
 
-function Pick(props: { label: string; value: string; of: [value: string, name: string, not?: string | undefined][]; still: boolean; onPick: (value: string) => void; /** whose own the first is: said in the menu and on hover alone */ own?: string; sign?: VNode | undefined }) {
+function Pick(props: { title?:string|undefined; label: string; value: string; of: [value: string, name: string, not?: string | undefined][]; still: boolean; onPick: (value: string) => void; /** whose own the first is: said in the menu and on hover alone */ own?: string; sign?: VNode | undefined }) {
   const option = ([value, name, not]: [string, string, (string | undefined)?]) => <option key={value} value={value} disabled={not !== undefined}>{not === undefined ? name : `${name} (${not})`}</option>;
   const [first, ...rest] = props.of;
   return (

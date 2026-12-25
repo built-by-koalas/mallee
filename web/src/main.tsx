@@ -179,8 +179,9 @@ class Page implements Does {
     }
   };
 
-  start = (params: Start): void => {
+  start = (params: Start, began?: (thread:string)=>void): void => {
     void this.desk.starts(params).then((thread) => {
+      if(thread!==undefined)began?.(thread);
       // Somebody who went elsewhere meanwhile stays there: it stands in the list.
       if (thread !== undefined && this.route.at === "new") this.go({ at: "thread", thread });
     });
@@ -258,7 +259,7 @@ class Page implements Does {
     const was = this.world.open?.thread;
     const had = was !== undefined && find(this.world.threads, was) !== undefined;
     this.world = apply(this.world, line);
-    if (line.event === "hello") laid(line.layout);
+    if (line.event === "hello") { this.desk.newLayout = !!line.layout?.new_layout; laid(line.layout); }
     if (line.event === "home") this.tells.hears(this.world.threads ?? [], this.world.host);
     if (this.listed === "waits" && this.world.threads) {
       this.listed = "soon";

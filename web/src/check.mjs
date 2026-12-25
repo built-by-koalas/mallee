@@ -18,7 +18,15 @@ if (process.env.FRAME_URL) {
   p.setDefaultTimeout(6000);
   const errors=[];
   p.on("pageerror", e=>errors.push(e.message));
+  p.on("response",r=>{if(r.status()>=400)console.error("HTTP",r.status(),new URL(r.url()).pathname)});
   p.on("console", m=>{ if (["error","warning"].includes(m.type())) errors.push(m.text()); });
+  const dropPicture = pane => pane.evaluate(async section=>{
+    const dataTransfer=new DataTransfer();
+    const canvas=document.createElement("canvas");
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+    dataTransfer.items.add(new File([blob],"plot.png",{type:"image/png"}));
+    for(const name of ["dragover","drop"])section.dispatchEvent(new DragEvent(name,{bubbles:true,cancelable:true,dataTransfer}));
+  });
   const button = name => p.getByRole("button", {name,exact:true});
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
@@ -31,6 +39,15 @@ if (process.env.FRAME_URL) {
     const box=p.locator("main .dock textarea").first();
     await box.fill("half a message");
     await box.evaluate(el=>el.setSelectionRange(4,4));
+    if(process.env.FRAME_STORY){
+      await p.locator("main .story [role=log]").waitFor();
+      for(const mode of ["Chat","Canvas"]){
+        await box.press("Control+n");
+        await p.locator(".frame-error").filter({hasText:mode+":"}).waitFor();
+        assert.equal(await box.inputValue(),"half a message");
+        assert.equal(await box.evaluate(el=>el.selectionStart),4);
+      }
+    }
     for(const [key,count] of [["Control+q",20],["Control+z",29]]){
       await p.keyboard.press(key);
       await menu.locator("button").first().waitFor();
@@ -80,6 +97,16 @@ if (process.env.FRAME_URL) {
       await right.locator(".frame-pages button").nth(1).click();
       await field(right).fill("only in second");
       assert.equal(await field(left).inputValue(),"keep in first");
+      if(process.env.FRAME_STORY){
+        await dropPicture(right);
+        const view=right.getByRole("button",{name:"View plot.png"});
+        await view.click();
+        await right.getByRole("dialog",{name:"plot.png"}).waitFor();
+        await p.keyboard.press("Escape");
+        assert.equal(await left.locator(".added li").count(),0);
+        await right.getByRole("button",{name:"Remove plot.png"}).click();
+        await field(right).focus();
+      }
       await paneKey("z");
       await button("Zoomed").waitFor();
       assert(!await left.isVisible());
@@ -207,6 +234,50 @@ if (process.env.FRAME_URL) {
         await p.keyboard.type("exit");
         await p.keyboard.press("Enter");
       }
+    }
+    if(process.env.FRAME_BEGIN){
+      // Only with a scripted Claude that answers "Everything is in order".
+      await p.setViewportSize({width:1440,height:900});
+      if(await tools.isVisible())await button("Close the right side").click();
+      await box.fill("A draft to return to");
+      await box.evaluate(t=>t.setSelectionRange(4,4));
+      const last=p.locator('main [role=tab][aria-selected=true]').first();
+      const original=await last.getAttribute("title");
+      await button("Add to Conversations").click();
+      const field=p.locator("main .first textarea");
+      await field.waitFor();
+      await p.waitForFunction(()=>document.querySelector('select[aria-label="Where it works"]')?.value==="folder");
+      await field.fill("Check the search results");
+      const first=await field.boundingBox();
+      await field.press("Enter");
+      const answer=p.locator("main .story-agent").filter({hasText:"Everything is in order"});
+      await answer.first().waitFor({timeout:12000});
+      assert(Math.abs((await p.locator("main .story .person").first().boundingBox()).y-first.y)<=3);
+      assert.equal(await p.getByRole("tab",{name:"New thread"}).count(),0);
+      await box.fill("Second line");
+      const typed=await box.boundingBox();
+      await box.press("Enter");
+      const sent=p.locator(".story .person").filter({hasText:"Second line"}).first();
+      await sent.waitFor();
+      const checkLine=async()=>{
+        const top=(await sent.boundingBox()).y;
+        assert(Math.abs(top-typed.y)<=3,`Line moved from ${typed.y} to ${top}`);
+      };
+      await checkLine();
+      await answer.nth(1).waitFor({timeout:10000});
+      await checkLine();
+      await dropPicture(p.locator("main .frame-pane").first());
+      await p.locator("main .dock").getByRole("button",{name:"View plot.png"}).waitFor();
+      assert.equal(await box.inputValue(),"");
+      await box.press("Enter");
+      await answer.nth(2).waitFor({timeout:10000});
+      await p.context().setOffline(true);
+      await box.fill("Offline draft");
+      await p.context().setOffline(false);
+      assert.equal(await box.inputValue(),"Offline draft");
+      await p.getByRole("tab",{name:original,exact:true}).first().click();
+      await p.waitForFunction(()=>document.querySelector("main .dock textarea")?.value==="A draft to return to");
+      assert.equal(await box.evaluate(t=>t.selectionStart),4);
     }
     assert.deepEqual(errors,[]);
     console.log("ok     Frame");

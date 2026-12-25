@@ -27,7 +27,7 @@ const wanted = new Map<string, Promise<void>>();
 function useBitmap(id: string, name: string): ImageBitmap | undefined {
   const [, came] = useState(0);
   useEffect(() => {
-    if (pictures.has(id) || !get || !/\.(png|jpe?g|gif|webp)$/i.test(name)) return;
+    if (id.startsWith("waits-") || pictures.has(id) || !get || !/\.(png|jpe?g|gif|webp)$/i.test(name)) return;
     const want = wanted.get(id) ?? (asked = asked.then(async () => { const blob = await get?.(id); if (blob) await pictureOf(id, blob); }).catch(() => {}));
     wanted.set(id, want);
     let on = true;
@@ -43,11 +43,28 @@ function Picture({ of }: { of: ImageBitmap | undefined }) {
 
 function One({ f, onRemove }: { f: { id: string; name: string; size?: number }; onRemove?: (id: string) => void }) {
   const picture = useBitmap(f.id, f.name);
+  const viewer=useRef<HTMLDialogElement>(null);
+  const [full,paint]=useState<ImageBitmap>();
+  useEffect(()=>()=>full?.close(),[full]);
+  const expand=async()=>{
+    const dialog=viewer.current;
+    if(!dialog||dialog.open)return;
+    dialog.showModal();
+    const blob=await get?.(f.id);
+    if(!blob||!dialog.open)return;
+    const image=await createImageBitmap(blob);
+    if(dialog.open)paint(image);else image.close();
+  };
     // a picture that can still be taken out is its own name: the words are for those who can't see it
     const alone = onRemove !== undefined && picture !== undefined;
     return (
     <li class={alone ? "alone" : undefined} title={alone ? f.name : undefined}>
-      <Picture of={picture} />
+      {picture&&document.querySelector("[data-new-layout]") ? <>
+        <button type="button" class="picture-open" aria-label={`View ${f.name}`} onClick={()=>void expand().catch(()=>{})}><Picture of={picture}/></button>
+        <dialog ref={viewer} class="picture-view" aria-label={f.name} onClose={()=>paint(undefined)} onClick={()=>viewer.current?.close()}>
+          <Picture of={full??picture}/><button type="button" aria-label="Close picture"><Icon of="close"/></button>
+        </dialog>
+      </> : <Picture of={picture} />}
       <span class={alone ? "hidden" : "cut"} title={f.name}>{f.name}</span>
       {f.size !== undefined && <span class={alone ? "hidden" : "count"}>{sizeOf(f.size)}</span>}
       {onRemove && <button type="button" class="tic" aria-label={`Remove ${f.name}`} title="Remove" onClick={(e) => {
@@ -101,19 +118,28 @@ export function keepsDrops(): void {
 }
 
 /** Files dropped anywhere on the page. The browser never opens one in the page's place. */
-export function useDrop(take: (files: File[]) => void): void {
+export function useDrop(take: (files: File[]) => void, box: {current: HTMLElement|null}): void {
   const now = useRef(take);
   now.current = take;
   useEffect(() => {
+    const pane = box.current?.closest(".frame-pane");
+    const clear = () => pane?.removeAttribute("data-dropping");
     const over = (e: DragEvent): void => {
+      if (pane && (!(e.target instanceof Node) || !pane.contains(e.target))) { clear(); return; }
+      if (e.type === "dragleave" || e.type === "drop") clear();
+      if (e.type === "dragleave") return;
       if (!e.dataTransfer?.types.includes("Files")) return;
       e.preventDefault();
+      if (e.type === "dragover") pane?.setAttribute("data-dropping","");
       if (e.type === "drop") now.current([...e.dataTransfer.files]);
     };
     takers += 1;
     window.addEventListener("dragover", over);
     window.addEventListener("drop", over);
+    window.addEventListener("dragleave", over);
     return () => {
+      clear();
+      window.removeEventListener("dragleave", over);
       takers -= 1;
       window.removeEventListener("dragover", over);
       window.removeEventListener("drop", over);

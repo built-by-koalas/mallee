@@ -12,6 +12,7 @@ export interface Entry {
 
 /** The thread on the page. */
 export interface Open {
+  source?: import("./wire.ts").ThreadKey;
   thread: ThreadId;
   /** The id it was asked for by: its agent can name the conversation later, and `thread` is then that name. */
   by: ThreadId;
@@ -174,4 +175,11 @@ export function whyWaits({ state }: Open, failed: boolean, holds: string | undef
 
 export function find(threads: readonly Row[] | undefined, id: ThreadId): Row | undefined {
   return threads?.find((t) => t.thread === id || t.was === id);
+}
+
+/** The open state's cwd may be abbreviated for display. Use the canonical sidebar key. */
+export function storyKey(open: Open) {
+  const source=open.source;
+  if(open.asked||open.refused||!source||open.thread!==source.agent+":"+source.id)return undefined;
+  return source;
 }

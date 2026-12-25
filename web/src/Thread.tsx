@@ -1,4 +1,5 @@
 import type { ComponentChildren } from "preact";
+import { Story, type useStory } from "./Story.tsx";
 import { Added } from "./Added.tsx";
 import { memo } from "preact/compat";
 import { createContext, Fragment } from "preact";
@@ -37,7 +38,7 @@ const PAGE = 60;
 /** As many are drawn at most, around what is read: a long thread read back to its beginning stays light. */
 const MOST = 4 * PAGE;
 
-export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk; /** its agent ended before it was done */ failed: boolean }) {
+export function Thread({ story, open, koala, now, ask, up, desk, failed }: { story?:ReturnType<typeof useStory>; open: Open; koala: boolean; now: number; ask: Link["ask"]; up: boolean; desk: Desk; /** its agent ended before it was done */ failed: boolean }) {
   const { entries, state } = open;
   const rules = useRules();
   const told = useMemo(() => gathered(blocks(entries ?? []), rules), [entries, rules?.tools, rules?.thoughts]);
@@ -54,7 +55,7 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
     return now;
   }), []);
   const going = sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
-  if (!entries) {
+  if (!entries && !story?.page) {
     // Its state without a conversation: nothing was said in it yet. A moment is left for the conversation to come.
     if (!open.asked && !open.coming && state && sent.length === 0) return <div class="scroll late"><Nothing kept={state.transcript !== false} /></div>;
     return <div class="scroll"><div class="column">{sent.length > 0 && !open.coming ? going : <><Rows count={7} label="Reading the thread" /><p class="now late">Still opening. Words sent just before may still be on their way there.</p></>}</div></div>;
@@ -79,18 +80,19 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
   const lone = (b: Block) => { const said = rules ? undefined : footOf(b); return said !== undefined && !(b.kind === "prose" && whole.has(b.id)) && <p class="turn-foot">{said}</p>; };
   const folder = state?.cwd ?? "";
   const hidden = rules ? folded(all, shut) : undefined;
-  const writing = state && !open.asked && !open.refused ? writingOf(state, entries, sent.map((s) => s.text).join(" ")) : undefined;
-  return (
-    <Helpers.Provider value={state?.helpers ?? []}>
-    <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => hidden?.has(b.id) ? null : <Fragment key={b.id}><BlockView block={b} inQuestion={b.id === twice} {...(b.kind === "person" && { shut: shut.has(b.id), onFold: fold })} reply={whole.get(b.id)} stats={rules ? heads.get(b.id) : footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
-      {all.length === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
+  const writing = state && !open.asked && !open.refused ? writingOf(state, entries ?? [], sent.map((s) => s.text).join(" ")) : undefined;
+  const tail=<>
+      {story?.error && <p role="alert" class="story-note">{story.error}</p>}
+      {(story?.page?.items.length ?? all.length) === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {writing !== undefined && <Writing text={writing} />}
       {state && !open.asked && !open.refused && <QuestionCard onPlan={setAsked} thread={open.thread} state={state} question={state.asks} ask={ask} up={up} />}
       {state?.plan && state.target && !open.asked && !open.refused && !state.asks && !state.busy && !state.starting && !state.stopping && state.pending === undefined && sent.length === 0
         && <RestPlan thread={open.thread} state={state} target={state.target} ask={ask} up={up} />}
-      {state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
+      {story?.page && state?.busy && !state.asks && !state.sign_in && up
+        ? <span class="story-busy" role="status" aria-label={state.agent+" is working"}>●</span>
+        : state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
       {failed && state?.busy === false && !open.refused && (
         <div class="ending">
           <p><b><span class="failed" aria-hidden="true">✕</span> {state.agent} ended before it was done</b></p>
@@ -98,7 +100,12 @@ export function Thread({ open, koala, now, ask, up, desk, failed }: { open: Open
           {sent.length === 0 && !goes?.length && state.pending === undefined && goesFrom(open) !== undefined && <button class="b pri" disabled={!up || !mayWrite(open)} onClick={() => desk.goOn(open)}>Go on from here</button>}
         </div>
       )}
-    </Log>
+  </>;
+  return (
+    <Helpers.Provider value={state?.helpers ?? []}>
+    {story?.page ? <Story open={open} page={story.page} earlier={story.earlier}>{tail}</Story> : <Log view={open.view} all={all} own={sent.findLast((s) => !s.alone)?.key} asks={state?.asks && !open.asked && !open.refused ? state.agent : undefined} draw={(b) => hidden?.has(b.id) ? null : <Fragment key={b.id}><BlockView block={b} inQuestion={b.id === twice} {...(b.kind === "person" && { shut: shut.has(b.id), onFold: fold })} reply={whole.get(b.id)} stats={rules ? heads.get(b.id) : footOf(b)} folder={folder} live={b === last && state?.busy === true} agent={state?.agent ?? ""} />{lone(b)}</Fragment>}>
+      {tail}
+    </Log>}
     </Helpers.Provider>
   );
 }
