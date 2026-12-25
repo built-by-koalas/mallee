@@ -58,6 +58,20 @@ if (process.env.FRAME_URL) {
       await nodes.first().waitFor();
       await p.waitForTimeout(500);
       await shot("graph");
+      if(process.env.BUILD_MODE==="shared"){
+        await nodes.first().click();
+        const field=p.locator(".app-sheet").getByLabel("Name",{exact:true});
+        await field.fill("Browser edit");
+        await field.press("Tab");
+        await nodes.first().getByText("Browser edit").waitFor();
+        await nodes.nth(1).getByText("Terminal edit").waitFor({timeout:18000});
+        await nodes.first().getByText("Browser edit").waitFor();
+        await shot("shared");
+        assert.deepEqual(errors,[]);
+        console.log("Both live clients saw both edits");
+        await browser.close();
+        process.exit(0);
+      }
       if(!phone){
         const tile=p.locator(".app-kinds").first().getByRole("button",{name:/Your decision/});
         await tile.dragTo(board.locator(".app-plus").last());

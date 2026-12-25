@@ -77,7 +77,29 @@ def play():
         url=re.search(r'https?://\S+',ui.mallee("web","--no-open")).group()
         env={**ui.env(),"BUILD_MODE":os.getenv("BUILD_MODE",""),"FRAME_BUILDER":os.getenv("FRAME_BUILDER",""),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
              "PW":os.environ.get("PW","playwright-core"),"OUT":str(ui.OUT),"BIN":ui.BIN,"PROJECT":str(root)}
-        subprocess.run(["node","web/src/check.mjs"],env=env,timeout=165,check=True)
+        play = ["node","web/src/check.mjs"]
+        if env["BUILD_MODE"]=="shared":
+            screen.keys("C-z","e","G","Up","Up","Up","Enter")
+            screen.wait("2 steps",secs=10)
+            screen.keys("Enter")
+            screen.wait("Same as installed",secs=10)
+            with subprocess.Popen(play,env=env) as browser:
+                try:
+                    screen.wait("Browser edit",secs=22)
+                    screen.keys("Down","Enter")
+                    screen.wait("t  Question",secs=7)
+                    screen.keys("n")
+                    screen.wait("Enter save",secs=7)
+                    screen.keys("C-u","lit:Terminal edit","Enter")
+                    screen.wait("Terminal edit","Enter save",secs=7)
+                    assert browser.wait(timeout=20)==0
+                    source=ui.run_api(op="draft")["source"]
+                    assert "Browser edit" in source and "Terminal edit" in source
+                finally:
+                    if browser.poll() is None:
+                        browser.terminate()
+        else:
+            subprocess.run(play,env=env,timeout=165,check=True)
     finally:
         ui.mallee("web","stop",check=False)
         if screen:
