@@ -286,6 +286,8 @@ fn two_texts_never_share_a_place_on_the_top_line() {
     for w in 60..=160 {
         // koala's home: how the turn went, or the folder's end where both don't fit
         let mut app = app("thread");
+        // A long worktree name can hide the folder label even at 160 columns.
+        app.session.root = "/tmp/koala".into();
         app.opened_in = Some("/tmp/garden".into());
         app.session.done = Some((Instant::now(), 1));
         app.session.done_quiet = false;
