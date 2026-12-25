@@ -128,3 +128,12 @@
 .focus-reason {resize:vertical;min-height:48px;background:var(--bg);color:var(--t1)}
 .focus-reason + [role=alert] {color:var(--fail)}
 [data-new-layout] main .frame-pane:has(.focus-reason) .story-page {display:none}
+.pane-state,.machine-list {padding:24px;overflow-wrap:anywhere}
+.pane-state > * {margin:0 8px 12px 0}
+.machine-list h2 {color:var(--t1);font:600 var(--read)/var(--read-l) var(--sans);margin-bottom:12px}
+.machine-row,.machine-detail button {display:flex;align-items:center;width:100%;min-height:40px;padding:8px 12px;gap:12px;border-radius:var(--row-radius);text-align:left}
+.machine-row:hover,.machine-detail button:hover,.machine-row[aria-expanded=true]{background:var(--sel)}
+.machine-folders {flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.machine-detail {padding-left:24px}
+.machine-row strong {color:var(--t1)}
+.pane-state h2 {font:600 15px/23px var(--sans,inherit)} .pane-state p {color:var(--t2)}

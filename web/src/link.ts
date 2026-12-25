@@ -54,6 +54,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     const shells=new TerminalSocket(()=>stream?{key,stream}:undefined);
     let since: number | undefined;
     let tries = 0;
+    let frame=false;
     let wake = (): void => {};
     let full = false;
     let alive = 0;
@@ -95,6 +96,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           const line = readable(text);
           if (!line) continue;
           if (line.event === "hello") {
+            frame=!!line.layout?.new_layout;
             stream = line.stream;
             shells.connect();
             since = undefined;
@@ -142,7 +144,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           continue;
         }
         rests = full;
-        const wait = WAITS[Math.min(tries++, WAITS.length - 1)];
+        const wait = frame?Math.min(30000,1000*2**tries++):WAITS[Math.min(tries++, WAITS.length - 1)];
         await new Promise<void>((done) => {
           wake = done;
           if (!full) setTimeout(done, wait);
@@ -154,6 +156,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     // A computer that wakes, or a window looked at again, need not wait.
     signal?.addEventListener("abort",()=>wake(),{once:true});
     const lifetime=signal?{signal}:{};
+    addEventListener("focus",()=>{if(frame&&!rests)wake()},lifetime);
     addEventListener("online", () => rests || wake(),lifetime);
     document.addEventListener("visibilitychange", () => document.hidden || rests || wake(),lifetime);
     void run();

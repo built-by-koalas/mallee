@@ -1,3 +1,4 @@
+import {disconnected} from "./words.ts";
 import { Documents } from "./docs/Documents.tsx";
 import { EditorContext } from "./Focus.tsx";
 import type { ComponentChildren, ComponentProps } from "preact";
@@ -221,7 +222,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
     : name === "koala" ? "Ask koala…"
     : desk.newLayout ? `Message ${told}, or type / to run an app` : `Message ${told}…`;
   const says =
-    !up ? "Not connected. Your words are kept."
+    !up ? desk.newLayout?disconnected:"Not connected. Your words are kept."
     : !typed ? undefined
     : two ? "Kept here until you’ve chosen which agent stays."
     : going ? "Kept here until it has switched."

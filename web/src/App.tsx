@@ -1,3 +1,4 @@
+import {Machines} from "./ui/Machines.tsx";
 import type { VNode } from "preact";
 import { Added } from "./Added.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -130,13 +131,24 @@ export function App({ world, status, route, projects, listed, came, now, does }:
           ? <SecondConversation source={source} key={id} parent={does} thread={id} now={now}/>
           : <Page {...{world,now,does,up,source}} thread={id} />}
           begin={(draft,began) => <New key={draft.id} project={draft.project??undefined} {...(draft.provider&&{provider:draft.provider})} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={params=>does.start(params,began)} />}
-          content={page => page === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.at === "inbox" ? route.thread : undefined} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
+          content={page => page === "empty" && none && listed && projects.length===0 ?
+            <div class="pane-state"><h2>No projects yet</h2>
+              <p>A project is a folder your agents work in. It doesn't need git.</p>
+              <button class="b" disabled={!up} onClick={()=>setAdds(true)}>Open a folder</button>
+            </div>
+            : page === "empty" && none && world.agents && !offered(world.agents).length ?
+            <div class="pane-state"><h2>No agents here yet</h2>
+              <p>Mallee works with claude, codex, agy, grok, opencode and pi.</p>
+              <button class="b" onClick={()=>does.go({at:"start"})}>How to install one</button>
+            </div>
+            : page === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.at === "inbox" ? route.thread : undefined} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : page === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : page === "apps" ? <Apps route={route.at==="apps" ? route : {at:"apps"}} ask={does.ask} up={up} />
             : page === "build" ? <Builder ask={does.ask} up={up} threads={(world.threads ?? []).map(t=>({id:t.thread,title:nameOf(t)}))} add={onSay} />
-            : page === "machines" ? world.machines?.map(m=><p key={m.name}>{m.name}</p>)
+            : page === "machines" ? <Machines world={world} does={does} up={up} add={()=>setAdds(true)}/>
             : page === "start" ? <Start {...(world.os && {os:world.os})} agents={world.agents} ask={does.ask} up={up} go={does.go} /> : undefined} />
-        <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />
+        <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
+        {status.at==="full"&&<Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />}
       </> : <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
         <Sidebar runs={runs} agents={world.agents} ask={does.ask} over={narrow && !none ? home : undefined} threads={listed} projects={projects} machines={world.machines} came={came} open={here?.thread} host={world.host} now={new Date(now)} route={route} onAdd={() => setAdds(true)} />

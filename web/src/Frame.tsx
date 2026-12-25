@@ -1,3 +1,5 @@
+import {Opening,SafePane} from "./ui/Pane.tsx";
+import {failureText} from "./words.ts";
 import {SearchPanel,SettingsPanel} from "./find/Panels.tsx";
 import {Popup} from "./tells/Popup.tsx";
 import {Plan} from "./usage/Plan.tsx";
@@ -127,7 +129,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     async function load(){
       const reply=await ask("side",{});
       if(done)return;
-      if("error" in reply)fail(reply.error);
+      if("error" in reply)fail(failureText(reply));
       else setRows(reply.result);
       timer=window.setTimeout(load,3000);
     }
@@ -139,7 +141,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const change=(checkout:string,action?:Action,after?:(p:Panes)=>void)=>{
     order.current=order.current.then(async()=>{
       const reply=action?await ask("pane_action",{checkout,action}):await ask("panes",{checkout});
-      if("error" in reply){fail(reply.error);return}
+      if("error" in reply){fail(failureText(reply));return}
       fail("");
       const p=reply.result.panes;
       display({checkout,panes:p});
@@ -200,7 +202,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       opening.current=true;
       const reply=await ask("open_offer",{checkout,opens:file.opens},crypto.randomUUID());
       opening.current=false;
-      if("error" in reply){fail(reply.error);return}
+      if("error" in reply){fail(failureText(reply));return}
       if(reply.result.kind!=="terminal")return;
       reviewTabs.current.add(reply.result.tab);
       choose(reply.result);
@@ -210,7 +212,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   }
   async function editChanged(path:string){
     const reply=await ask("offers",{checkout,side:"review",words:""});
-    if("error" in reply){fail(reply.error);return}
+    if("error" in reply){fail(failureText(reply));return}
     const i=reply.result.findIndex(r=>r.name===path);
     if(i<0){fail("That file is no longer available to edit.");return}
     setFiles(reply.result);
@@ -223,7 +225,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     if(mode==="prompt"){focusRight(false);focusMode(mode);return}
     if(mode==="review"){
       const reply=await ask("offers",{checkout,side:"review",words:""});
-      if("error" in reply){fail(reply.error);return}
+      if("error" in reply){fail(failureText(reply));return}
       if(!reply.result.length){fail("Nothing has changed yet.");return}
       setFiles(reply.result);
       await reviewFile(reply.result,0);return;
@@ -250,7 +252,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       if(reply.code==="busy"){
         warned.current={tab:tab.tab,until:performance.now()+5000};
         announce(reply.error);
-      }else fail(reply.error);
+      }else fail(failureText(reply));
       return;
     }
     announce("");
@@ -258,7 +260,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   }
   async function restart(tab:string){
     const reply=await ask("terminal_tab",{checkout,op:"restart",tab},crypto.randomUUID());
-    if("error" in reply)fail(reply.error);
+    if("error" in reply)fail(failureText(reply));
   }
   const restore=(p:Panes)=>{
     const pane=p.left.panes[0];
@@ -427,7 +429,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     let done=false;
     void ask("actions",{at}).then(reply=>{
       if(done)return;
-      if("error" in reply)fail(reply.error);else list(reply.result);
+      if("error" in reply)fail(failureText(reply));else list(reply.result);
     });
     return ()=>{done=true};
   },[up,catalog,checkout,tab,active,single,opened,room.width,high]);
@@ -445,7 +447,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   async function shell(){
     const id=crypto.randomUUID();
     const reply=await ask("terminal_tab",{op:"create",checkout},id);
-    if("error" in reply){fail(reply.error);return}
+    if("error" in reply){fail(failureText(reply));return}
     if(!reply.result.some(t=>t.id===id)){fail("The terminal didn’t open. Check the terminal list.");return}
     choose({kind:"terminal",tab:id});return true;
   }
@@ -618,7 +620,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     if(t?.kind==="begin")return begin(t,thread=>{pending.current={draft:t,checkout,thread};refresh(n=>n+1)});
     if(t?.kind==="thread"&&id&&id!==primaryId)return conversation(id,true,t);
     if(t?.kind==="thread"&&id&&id===world.open?.thread)return conversation(id,false,t);
-    return !t&&<button class="frame-new" onClick={()=>does.go({at:"new"})}>New thread</button>;
+    if(t?.kind==="thread")return <Opening text="Opening the thread…"/>;
+    return !t&&(content("empty")??<button class="frame-new" onClick={()=>does.go({at:"new"})}>New thread</button>);
   }
   function sections(toRight:boolean){
     const side=toRight?panes?.right:panes?.left;
@@ -651,7 +654,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         </div>)}
         <Runs.Provider value={{ask,open:choose,single,back:()=>focusRight(false)}}>
         <Documents.Provider value={front||toRight?docs:undefined}>
-        {toRight?tools(t,front):<EditorContext.Provider value={front&&place?{kind:"line",file:place.file,line:place.line}:undefined}>{chat(t)}</EditorContext.Provider>}
+        <SafePane body={()=>toRight?tools(t,front):<EditorContext.Provider value={front&&place?{kind:"line",file:place.file,line:place.line}:undefined}>{chat(t)}</EditorContext.Provider>}/>
         </Documents.Provider></Runs.Provider>
       </section>
     });

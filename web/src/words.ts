@@ -310,3 +310,19 @@ export function writingOf(state: OpenState, entries: readonly Entry[], extraSent
   if (head !== "" && entries.filter((e) => e.turn.kind === "said").slice(-3).some((e) => saidMatches(e.turn.text, head))) return undefined;
   return text;
 }
+
+/** Recovery text never claims an operation was rolled back unless the server confirmed it. */
+export const disconnected = "Not connected. Your words are kept. Trying again…";
+export function failureText(reply:{error:string;kind?:import("./wire.ts").FailureKind;undo?:string}):string {
+  const {error,kind,undo}=reply;
+  let text=error;
+  switch(kind){
+    case "offline":text=disconnected;break;
+    case "gone":text="That isn’t here any more.";break;
+    case "full":text="The disk is full.";break;
+    case "conflict":text="Couldn’t save: "+error;break;
+    case "broken":text="This didn’t work: "+error;break;
+    case "signed_out":case "not_allowed":case "limit":break;
+  }
+  return undo&&!text.includes(undo)?text+" "+undo:text;
+}

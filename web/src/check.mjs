@@ -123,6 +123,12 @@ if (process.env.FRAME_URL) {
         await field.fill("Tasks");
         await search.getByRole("button",{name:/Tasks.*Page/}).first().click();
         await p.locator(".task-sheet").waitFor();
+        await p.keyboard.press("Control+k");
+        await field.fill("Machines");
+        await search.getByRole("button",{name:/Machines.*Page/}).first().click();
+        await p.locator(".machine-row").first().click();
+        await p.getByRole("button",{name:"Add a project"}).waitFor();
+        await shot("machines");
         assert.deepEqual(errors,[]);
         console.log("Search, Settings, live edit and undo",width);
         await browser.close();

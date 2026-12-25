@@ -1,3 +1,4 @@
+import {disconnected} from "./words.ts";
 import type { ComponentChildren, VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Added, Attach, pasted, useDrop } from "./Added.tsx";
@@ -158,7 +159,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
               </div>
               {adds === true && <Attach off={!up || starting} onAdd={take} />}
               {box.adding && <span class="count" role="status">Adding…</span>}
-              {!up && <span class="hint">Not connected. Your words are kept.</span>}
+              {!up && <span class="hint">{frame?disconnected:"Not connected. Your words are kept."}</span>}
               <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button aria-label="Start" class={frame?"b sq":ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{frame?<Icon of="send"/>:starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>

@@ -1,0 +1,53 @@
+import {useEffect,useState} from "preact/hooks";
+import type {Does} from "../App.tsx";
+import type {World} from "../world.ts";
+import type {Places} from "../wire.ts";
+import {nameOf} from "../list.ts";
+import {failureText} from "../words.ts";
+import {Opening} from "./Pane.tsx";
+
+export function Machines({world,does,add,up}:{world:World;does:Does;add:()=>void;up:boolean}){
+  const [places,show]=useState<Places>();
+  const [error,fail]=useState("");
+  const [selected,select]=useState("");
+  const [reload,retry]=useState(0);
+  useEffect(()=>{
+    if(!up)return;
+    let done=false,timer=0;
+    async function load(){
+      const reply=await does.ask("places",{});
+      if(done)return;
+      if("error" in reply)fail(failureText(reply));
+      else{fail("");show(reply.result)}
+      timer=window.setTimeout(load,4000);
+    }
+    void load();
+    return ()=>{done=true;clearTimeout(timer)};
+  },[does.ask,up,reload]);
+  if(error)return <div role="alert" class="pane-state">{error} <button class="b" onClick={()=>retry(reload+1)}>Try again</button></div>;
+  if(!places)return <Opening text="Reading machines…"/>;
+  return <div class="machine-list scroll">
+    <h2>Machines</h2>
+    {places.machines.map((machine,index)=>{
+      const open=selected===machine.name;
+      const here=index===0;
+      const online=machine.state==="ok";
+      const threads=world.threads?.filter(t=>t.machine===machine.name||here&&t.machine===world.host)??[];
+      const name=here&&["localhost","127.0.0.1"].includes(location.hostname)?"This Mac":machine.name;
+      return <section key={machine.name}>
+        <button class="machine-row" aria-expanded={open} onClick={()=>select(open?"":machine.name)}>
+          <span aria-hidden="true">{online?"●":"○"}</span>
+          <strong>{name}</strong>
+          <span class="machine-folders">{machine.projects.map(p=>p.name).join(", ")}</span>
+          <span>{online?threads.length+(threads.length===1?" thread":" threads"):machine.state==="connecting"?"Connecting…":"No answer"}</span>
+        </button>
+        {open&&<div class="machine-detail">
+          {machine.projects.map(project=><button key={project.id} disabled={!online}
+            onClick={()=>does.go({at:"new",project:project.id})}>{project.name}</button>)}
+          {threads.map(t=><button key={t.thread} onClick={()=>does.go({at:"thread",thread:t.thread})}>{nameOf(t)}</button>)}
+          {here&&<button class="b" onClick={add}>Add a project</button>}
+        </div>}
+      </section>
+    })}
+  </div>;
+}
