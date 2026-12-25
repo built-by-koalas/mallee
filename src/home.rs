@@ -238,7 +238,7 @@ impl Home {
         (self.last, self.changes, self.marks) = (Value::Null, changes, marks);
         if std::mem::replace(&mut self.watched, true) { return; }
         self.only_here = only_here;
-        read(self.project.clone(), self.host.clone(), marks, self.front.clone(), tx.clone());
+        read(self.project.clone(), self.host.clone(), marks, self.new_layout, self.front.clone(), tx.clone());
         if only_here { return; }
         // ponytail: the machines as they are now; one added later shows when the phone connects again
         for m in mallee_machines::Store::mallee().all().unwrap_or_default() {
@@ -410,12 +410,26 @@ pub(crate) fn latest(threads: &[&Thread]) -> (Vec<Row>, u64) {
 }
 
 /// Reads this machine's threads until nobody listens: their transcripts as they change, their panes every 2 s.
-fn read(project: PathBuf, host: String, marks: bool, front: Arc<Mutex<String>>, tx: Sender<Msg>) {
+fn read(project: PathBuf, host: String, marks: bool, new_layout: bool, front: Arc<Mutex<String>>, tx: Sender<Msg>) {
     let latest: Arc<Mutex<Option<(Sources, Vec<Conversation>)>>> = Arc::default();
     let listening = Arc::new(());
     let (tell, told) = std::sync::mpsc::channel();
     let (heard, open) = (latest.clone(), Arc::downgrade(&listening));
-    thread::spawn(move || session::watch_all_histories(|| Sources::read(&project), |sources, conversations| {
+    thread::spawn(move || session::watch_all_histories(|| {
+        let (mut paths, mut sources) = Sources::read(&project);
+        // A saved folder can disappear while its transcript still exists. Never take a path from a browser link.
+        if new_layout {
+            let saved = std::fs::read_to_string(crate::config_file("projects")).unwrap_or_default();
+            for path in saved.lines() {
+                if !sources.folders.contains_key(path) && crate::api::panes::missing_checkout(std::path::Path::new(path)) {
+                    sources.folders.insert(path.to_owned(), sources.roots.len());
+                    sources.roots.push(path.to_owned());
+                    paths.push(path.to_owned());
+                }
+            }
+        }
+        (paths, sources)
+    }, |sources, conversations| {
         *heard.lock().unwrap() = Some((sources.clone(), conversations));
         let _ = tell.send(());
         open.strong_count() > 0
