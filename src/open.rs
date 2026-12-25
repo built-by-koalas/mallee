@@ -45,11 +45,7 @@ impl Opened {
 
     fn missing_folder(&self) -> bool {
         if self.t.away || self.t.row.koala || self.elsewhere().is_some() { return false; }
-        let path = Path::new(self.folder());
-        path.is_absolute() && match path.metadata() {
-            Ok(info) => !info.is_dir(),
-            Err(e) => matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
-        }
+        crate::api::panes::missing_checkout(Path::new(self.folder()))
     }
 
     /// Where a command it asks leave for runs, unless its call names another: a thread's own folder can be one inside
