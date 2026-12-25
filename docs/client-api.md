@@ -301,3 +301,7 @@ The client command and the browser method are both called `graph`. The browser s
 - `run` reads the saved definition and attempts. Draw each group in `rows` together. Use each step's `id` for selection and its `can` list for controls. The attempt's `thread` is a ThreadKey only when a conversation exists. A retry adds history to the same step. `back` describes the return paths.
 - `waits` is null or a question. Keep its `key` and `seen` together. A selection is local until the person sends the answer. `ends` is the saved outcome when the run is over.
 - When New layout is enabled, subscribing to `workflows` also supplies `graph_revisions`, a map of run ID to revision. Replace that map on receipt. Reread open runs whose revision changed. After a stream reset, the installed-app list and the revision map are both present.
+
+Use `graph_answer` only on the separate Send answer action. Send `run`, the displayed question's `key` and `seen`, the choice ID as `pick`, and `reason` when required. For the browser, the outer request also needs a unique action key. The nested question key belongs to the question and is distinct from that outer request key. The reply is the updated graph.
+
+A mismatched change returns “The change is newer than this question. Look again.” An old attempt or an already answered question is also refused. Read the graph again and show its current `waits` or the decision in `answers`. Each answer records its source when known. Never replay an old choice on a new question.

@@ -1886,4 +1886,35 @@ steps=[
     b.call(json!({"op":"desk","action":{"op":"connect"}}));
     let browser=b.call(json!({"op":"desk","action":{"op":"request","method":"graph","params":{"of":{"run":id}}}}));
     assert_eq!(browser["result"],waiting);
+    let answer=|q:&Value,pick:&str,reason:&str|json!({
+        "op":"graph_answer","run":id,"key":q["key"],"seen":q["seen"],"pick":pick,"reason":reason
+    });
+    let q=&waiting["waits"];
+    let mut stale=answer(q,"approve","");
+    stale["seen"]=json!("superseded");
+    assert_eq!(a.request(stale)["error"]["message"],"The change is newer than this question. Look again.");
+    let mut stale=answer(q,"approve","");
+    stale["key"]=json!(format!("{}0",q["key"].as_str().unwrap()));
+    assert!(a.request(stale)["error"]["message"].is_string());
+    assert!(a.request(answer(q,"send_back"," "))["error"].is_object());
+    assert_eq!(b.call(read.clone()),waiting);
+    let mut current=waiting.clone();
+    for attempt in 2..=3 {
+        let sent=a.call(answer(&current["waits"],"send_back","Try the empty query again"));
+        assert_eq!(sent["back"][0]["taken"],true);
+        assert!(b.request(answer(q,"approve",""))["error"].is_object());
+        for step in ["fix","tests","review"] {
+            let mut cmd=worker(step,json!({"complete":{"output":"OK"}}));
+            cmd["action"]["attempt"]=json!(attempt);
+            a.call(cmd);
+        }
+        current=b.call(read.clone());
+        assert_eq!(current["rows"][0][0]["attempts"].as_array().unwrap().len(),attempt);
+        assert_eq!(current["waits"]["step"],"approve");
+    }
+    let last=answer(&current["waits"],"approve","");
+    let done=b.call(last.clone());
+    assert_eq!(done["state"],"done");
+    assert!(a.request(last)["error"].is_object());
+    assert_eq!(a.call(read)["answers"].as_array().unwrap().len(),3);
 }

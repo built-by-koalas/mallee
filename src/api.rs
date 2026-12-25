@@ -40,6 +40,7 @@ const METHODS: &[&str] = &[
     "story",
     "documents",
     "graph",
+    "graph_answer",
     "actions",
     "do",
     "panes",
@@ -80,6 +81,10 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Graph { of: graph::GraphOf },
+    GraphAnswer {
+        run: String, key: String, seen: String, pick: factory::Pick,
+        #[serde(default)] reason: String,
+    },
     Documents { checkout: String, thread: Option<ThreadKey> },
     CheckoutDiff { checkout: String },
     ResolveFinding { checkout: String, id: String },
@@ -583,6 +588,10 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::GraphAnswer { run, key, seen, pick, reason } => {
+                let screen=if self.all {factory::Screen::Browser}else{factory::Screen::Api};
+                Reply::Graph(Box::new(self.graph_answer(run,key,seen,pick,reason,screen)?))
+            }
             Command::Graph { of } => Reply::Graph(Box::new(self.graph(of)?)),
             Command::Documents { checkout, thread } => {
                 if thread.as_ref().is_some_and(|t| t.cwd != checkout) {

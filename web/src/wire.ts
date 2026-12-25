@@ -539,6 +539,7 @@ export type Graph = {
   id:string;app:string;factory:string;record:string|null;title:string;icon:string;revision:string;
   state:SideState;done:number;total:number;rows:StepView[][];
   back:{from:string;to:string;why:string;taken:boolean}[];
+  answers:{key:FactoryKey;title:string;pick:string;reason:string;at:number;from:"browser"|"terminal"|"api"|null;bound:string[]}[];
   waits:{key:string;step:string;words:string;seen:string;about:string[];
     choices:{id:string;name:string;note:string;needs_words:boolean}[]}|null;
   ends:string|null;about:[string,string][];gaps:string[];
@@ -553,6 +554,7 @@ export type TextEdit = {op:"text";slug:string;base:number;frame:string;path:numb
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
   graph: {params:{of:GraphOf};result:Graph};
+  graph_answer: {params:{run:string;key:string;seen:string;pick:string;reason?:string};result:Graph};
   documents: {params:{checkout:string;thread?:ThreadKey};result:DocumentSummary[]};
   note: {params:{checkout:string;action:ReadRevision|{op:"write";slug:string;base:number;body:string}};result:NoteRevision};
   design: {params:{checkout:string;action:ReadRevision|TextEdit;preview?:boolean};result:DesignRevision};

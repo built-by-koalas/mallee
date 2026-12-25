@@ -30,6 +30,7 @@ pub struct Graph {
     pub rows: Vec<Vec<StepView>>,
     pub back: Vec<Back>,
     pub waits: Option<Question>,
+    pub answers: Vec<factory::Answered>,
     pub ends: Option<String>,
     pub about: Vec<(String, String)>,
     pub gaps: Vec<String>,
@@ -324,6 +325,7 @@ impl Graph {
             total,
             rows,
             back,
+            answers: run.map(|r| r.answered.clone()).unwrap_or_default(),
             waits: run.and_then(|r| r.ask.as_ref().map(question)),
             ends,
             about,
@@ -342,6 +344,67 @@ fn select<'a>(m: &'a apps::Manifest, id: Option<&str>) -> Result<&'a Factory, St
     }
 }
 impl Backend {
+    fn project_run(&self, id: &str) -> Result<(std::path::PathBuf, Run), String> {
+        let mut found = None;
+        for root in crate::catalog::Sources::read(&self.root).1.roots {
+            if let Ok(run) = factory::show(std::path::Path::new(&root), id) {
+                if let Some((_, other)) = &found {
+                    let other: &Run = other;
+                    if other.root != run.root {
+                        return Err("Ambiguous run id.".into());
+                    }
+                }
+                found = Some((std::path::PathBuf::from(root), run));
+            }
+        }
+        found.ok_or_else(|| "Unknown project run.".into())
+    }
+
+    pub fn graph_answer(
+        &mut self,
+        run: String,
+        key: String,
+        seen: String,
+        pick: factory::Pick,
+        reason: String,
+        screen: factory::Screen,
+    ) -> Result<Graph, String> {
+        if !side::enabled() {
+            return Err("Turn on New layout first.".into());
+        }
+        let key: factory::AskKey = key.parse()?;
+        if key.run != run {
+            return Err("This question belongs to another run.".into());
+        }
+        let check = |r: &Run| -> Result<(), String> {
+            let a = r.ask.as_ref().ok_or("This question is no longer waiting. Look again.")?;
+            if a.key.step != key.step || a.key.attempt != key.attempt {
+                return Err("This question changed. Look again.".into());
+            }
+            if a.key.inputs != seen || a.key != key {
+                return Err("The change is newer than this question. Look again.".into());
+            }
+            Ok(())
+        };
+        if run.starts_with("app-") {
+            let app = self
+                .registry
+                .installed()?
+                .into_iter()
+                .find_map(|(m, state)| {
+                    state.records.iter().any(|rec| rec.runs.iter().any(|job| job.run.id == run)).then_some(m.id)
+                })
+                .ok_or("Unknown app run.")?;
+            check(&self.registry.show(&app, &run)?)?;
+            self.registry.answer(&app, &key, pick, &reason, screen)?;
+        } else {
+            let (root, r) = self.project_run(&run)?;
+            check(&r)?;
+            factory::answer(&root, &key, pick, &reason, screen).map_err(|e| e.to_string())?;
+        }
+        self.graph(GraphOf::Run(run))
+    }
+
     pub fn graph(&mut self, of: GraphOf) -> Result<Graph, String> {
         if !side::enabled() {
             return Err("Turn on New layout first.".into());
@@ -361,16 +424,7 @@ impl Backend {
                     }
                     return Err("Unknown app run.".into());
                 }
-                let mut found = None;
-                for root in crate::catalog::Sources::read(&self.root).1.roots {
-                    if let Ok(run) = factory::show(std::path::Path::new(&root), &id) {
-                        if found.as_ref().is_some_and(|other: &Run| other.root != run.root) {
-                            return Err("Ambiguous run id.".into());
-                        }
-                        found = Some(run);
-                    }
-                }
-                let r = found.ok_or("Unknown project run.")?;
+                let (_, r) = self.project_run(&id)?;
                 Graph::draw(&r.setup.workflow, None, Some(&r.setup), Some(&r))
             }
             GraphOf::Draft { app, factory } => {
