@@ -500,7 +500,7 @@ export type AppHistory = {
 };
 export type AppView = { revision: number; rows: AppRow[] };
 
-export type TerminalTab = { id: string; n: number; title: string };
+export type TerminalTab = { id: string; n: number; title: string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
   story: {params:{of:StoryOf;before?:string;limit:number};result:{items:StoryItem[];more:boolean;usage:{name:string;used_percent:number}|null}};
@@ -512,7 +512,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   side: { params: { group?: SideGroup }; result: SideRow[] };
   side_set: { params: { group?: SideGroup; fold?: [string, boolean] }; result: true };
   terminals: { params: { thread: ThreadId; op: "list" }; result: TerminalTab[] };
-  terminal_tab: { params: { thread: ThreadId } & ({op:"create"} | {op:"end"; tab:string}); result: TerminalTab[] };
+  terminal_tab: { params: { thread: ThreadId } & ({op:"create"} | {op:"end"; tab:string} | {op:"close"; tab:string; sure:boolean}); result: TerminalTab[] };
   terminal: { params: { thread: ThreadId; id: string; tab: string; op: "start"; second?: true; rows: number; cols: number }; result: true };
   terminal_io: { params: { thread: ThreadId; id: string } & (
     | { op: "resize"; rows: number; cols: number; seq: number }

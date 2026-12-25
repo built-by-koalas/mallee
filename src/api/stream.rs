@@ -194,6 +194,7 @@ impl Feed {
                 let watcher = watch(&backend.root, pending.clone());
                 let mut initial = true;
                 let mut failed = false;
+                let mut last_workspace: Option<std::time::Instant> = None;
                 while let Some(shared) = weak.upgrade() {
                     let sample = sample(&mut backend);
                     let mut history = shared.history.lock().unwrap();
@@ -213,6 +214,12 @@ impl Feed {
                                 updates.push(Update::Recovered);
                             }
                             for update in updates {
+                                if matches!(update, Update::Workspace(_)) {
+                                    if !failed && last_workspace.is_some_and(|at| at.elapsed() < Duration::from_millis(500)) {
+                                        continue;
+                                    }
+                                    last_workspace = Some(std::time::Instant::now());
+                                }
                                 if let Err(e) = history.publish(update) {
                                     let _ = history.publish(Update::Unavailable(e));
                                     break;

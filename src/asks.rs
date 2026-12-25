@@ -243,7 +243,7 @@ fn redraws(pane: &str) -> Option<Appearance> {
     // (not mallee's own label of its conversation: that can come while it asks, and the question is the same one. After /clear
     // the hook's session and request, an agy's call or the redraws tell the next one from it)
     let stamp = crate::tmux::run(&["display", "-p", "-t", pane, concat!(
-        "#{pid}:#{pane_id}:#{pane_pid}:#{pane_current_command}:#{@mallee_agent}:#{@mallee_session}:",
+        "#{pid}:#{pane_id}:#{pane_pid}:", crate::terminal::foreground!(), ":#{@mallee_agent}:#{@mallee_session}:",
         "#{@mallee_parent}:#{@mallee_machine}:#{@mallee_since}:#{@mallee_worktree}:",
         "#{@mallee_stream}:#{pane_current_path}\t#{@mallee_state}\t#{@mallee_permission}\t#{pane_output_generation}"
     )]).ok()?;

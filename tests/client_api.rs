@@ -85,6 +85,15 @@ impl Client {
         panic!("missing {word}: {}", String::from_utf8_lossy(&bytes));
     }
 }
+struct Guard(Client, Value);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .request(json!({"op":"terminal","action":{"op":"terminate","tab":self.1}}));
+    }
+}
+
 #[test]
 fn two_clients_reconnect_and_drive_one_agent() {
     let dir = tempfile::Builder::new()
@@ -125,14 +134,6 @@ fn two_clients_reconnect_and_drive_one_agent() {
     a.call(accept.clone());
     assert!(b.request(accept).get("error").is_some());
     let tab=a.term(json!({"op":"launch","argv":["/bin/sh","-c","echo READY; while read -r msg; do echo reply-$msg; done"]}))["id"].clone();
-    struct Guard(Client, Value);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let _ = self
-                .0
-                .request(json!({"op":"terminal","action":{"op":"terminate","tab":self.1}}));
-        }
-    }
     let _guard = Guard(Client::new(&root), tab.clone());
     let attach = json!({"op":"attach","tab":tab,"cols":100,"rows":30});
     let conn = a.term(attach.clone())["connection"].clone();
@@ -1382,4 +1383,100 @@ fn split_checks_room_and_the_original_tab_and_restores_across_clients() {
         kept["panes"]["right"]["panes"][0]["tabs"],
         json!([page("inbox")])
     );
+}
+
+#[test]
+fn closing_shared_terminals_follows_the_foreground_program() {
+    let (_tmp, root) = project();
+    let home = root.parent().unwrap();
+    let config = home.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
+    let mut a = Client::at(&root, home);
+    let mut b = Client::at(&root, home);
+    let shell = a.term(json!({"op":"create"}));
+    let tab = &shell["id"];
+    let _guard = Guard(Client::at(&root, home), tab.clone());
+    assert_eq!(shell["ours"], true);
+    assert_eq!(shell["cwd"], json!(root));
+    let conn = a.term(json!({"op":"attach","tab":tab,"cols":80,"rows":24}))["connection"].clone();
+    let wait = |client: &mut Client, field: &str, expected: Value| {
+        for _ in 0..40 {
+            let state = client.call(json!({"op":"sync"}));
+            let actual = &state["workspace"]["terminals"][0];
+            if actual.get(field) == Some(&expected) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("Expected {field}={expected}");
+    };
+    wait(&mut b, "running", Value::Null);
+    let start = |seq: u32| json!({"op":"write","connection":conn,"seq":seq,"data":STANDARD.encode("sleep 30\r")});
+    a.term(start(0));
+    wait(&mut b, "running", json!("sleep"));
+    let close = |sure: bool| json!({"op":"terminal","action":{"op":"close","tab":tab,"sure":sure}});
+    let refused = b.request(close(false));
+    assert!(
+        refused
+            .to_string()
+            .contains("sleep is running. Close again to stop it."),
+        "{refused}"
+    );
+    a.term(json!({"op":"interrupt","tab":tab}));
+    wait(&mut b, "running", Value::Null);
+    a.term(start(1));
+    wait(&mut b, "running", json!("sleep"));
+    std::thread::scope(|s| {
+        let one = s.spawn(|| a.call(close(true)));
+        let two = b.call(close(true));
+        assert_eq!(one.join().unwrap(), json!([]));
+        assert_eq!(two, json!([]));
+    });
+    let job = a.term(json!({"op":"launch","argv":["/bin/sh","-c","echo finished; exit 7"]}));
+    let _job = Guard(Client::at(&root, home), job["id"].clone());
+    wait(&mut b, "ended", json!(7));
+    assert!(
+        b.term(json!({"op":"screen","tab":job["id"]}))
+            .as_str()
+            .unwrap()
+            .contains("finished")
+    );
+    assert_eq!(
+        a.term(json!({"op":"close","tab":job["id"],"sure":false})),
+        json!([])
+    );
+
+    let other = a.term(json!({"op":"create"}))["id"].clone();
+    let _other = Guard(Client::at(&root, home), other.clone());
+    let conn = a.term(json!({"op":"attach","tab":other,"cols":80,"rows":24}))["connection"].clone();
+    let socket = std::fs::read_dir(config.join("web"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("pty-"))
+        .unwrap()
+        .path();
+    assert!(
+        Command::new("tmux")
+            .arg("-S")
+            .arg(socket)
+            .args([
+                "set-option",
+                "-u",
+                "-t",
+                &format!("tab-{}", other.as_str().unwrap()),
+                "@mallee_ours"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let left = a.term(json!({"op":"close","tab":other,"sure":true}));
+    assert_eq!(left[0]["ours"], false);
+    assert!(
+        a.request(json!({"op":"terminal","action":{"op":"read","connection":conn}}))
+            .get("error")
+            .is_some()
+    );
+    assert!(b.term(json!({"op":"screen","tab":other})).is_string());
 }

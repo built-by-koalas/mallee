@@ -282,6 +282,10 @@ pub enum Terminal {
     Interrupt {
         tab: String,
     },
+    Close {
+        tab: String,
+        sure: bool,
+    },
     Terminate {
         tab: String,
     },
@@ -839,6 +843,11 @@ impl Backend {
                 }
                 Terminal::Interrupt { tab } => {
                     terminal::interrupt(&self.root, &tab)?;
+                    Reply::Terminals(terminal::list(&self.root)?)
+                }
+                Terminal::Close { tab, sure } => {
+                    terminal::close(&self.root, &tab, sure)?;
+                    self.panes.retain(|_, connection| connection.tab != tab);
                     Reply::Terminals(terminal::list(&self.root)?)
                 }
                 Terminal::Terminate { tab } => {

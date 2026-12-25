@@ -47,6 +47,12 @@ pub struct Shared {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    #[serde(default)]
+    pub cwd: String,
+    pub running: Option<String>,
+    pub ended: Option<i32>,
+    #[serde(default)]
+    pub ours: bool,
 }
 
 pub(crate) fn create(cwd: &Path, key: &str) -> Result<(), String> {
@@ -100,6 +106,20 @@ fn create_program(
         "10",
     ];
     let mut args = args.to_vec();
+    args.extend([";", "set-option", "-t", &name, "@mallee_ours", "1"]);
+    if crate::api::side::enabled() {
+        // tmux's own exit banner clears the last screen on macOS.
+        args.extend([
+            ";",
+            "set-option",
+            "-qw",
+            "-t",
+            &name,
+            "remain-on-exit-format",
+            "",
+        ]);
+        args.extend([";", "set-option", "-w", "-t", &name, "remain-on-exit", "on"]);
+    }
     if let Some(first) = program.first() {
         if first.is_empty()
             || first.starts_with('-')
@@ -143,6 +163,13 @@ pub(crate) fn launch_as(
         .ok_or_else(|| "The shell exited.".into())
 }
 
+macro_rules! foreground {
+    () => {
+        "#{pane_current_command}"
+    };
+}
+pub(crate) use foreground;
+
 pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
     let socket = socket(cwd)?;
     if !socket.exists() {
@@ -153,7 +180,12 @@ pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
         &[
             "list-sessions",
             "-F",
-            "#{session_id} #{session_name} #{@mallee_provider} #{pane_current_command}",
+            concat!(
+                "#{session_id} #{session_name} #{@mallee_provider} #{@mallee_ours} ",
+                "#{pane_dead} #{pane_dead_status} #{pane_dead_signal} #{b:default-shell} ",
+                foreground!(),
+                "\t#{?pane_current_path,#{pane_current_path},#{session_path}}"
+            ),
         ],
     )?;
     let mut tabs = Vec::new();
@@ -170,12 +202,29 @@ pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
         let Some(n) = index.strip_prefix('$').and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
-        let (provider, title) = title.split_once(' ').unwrap_or(("", title));
+        let Some((fields, path)) = title.split_once('\t') else {
+            continue;
+        };
+        let fields: Vec<_> = fields.splitn(7, ' ').collect();
+        let [provider, ours, dead, status, signal, shell, title] = fields[..] else {
+            continue;
+        };
+        let ended = (dead == "1").then(|| {
+            status
+                .parse()
+                .unwrap_or_else(|_| 128 + signal.parse::<i32>().unwrap_or(0))
+        });
+        let idle = title == shell || (shell == "sh" && title == "bash");
+        let running = (ended.is_none() && !idle && !title.is_empty()).then(|| title.to_owned());
         tabs.push(Shared {
             provider: (!provider.is_empty()).then(|| provider.to_owned()),
             id: tab.into(),
             n: n + 1,
             title: title.into(),
+            cwd: path.into(),
+            ours: ours == "1",
+            running,
+            ended,
         });
     }
     tabs.sort_by_key(|t| t.n);
@@ -214,6 +263,22 @@ pub fn interrupt(cwd: &Path, tab: &str) -> Result<(), String> {
     )
     .map(drop)
 }
+pub fn close(cwd: &Path, tab: &str, sure: bool) -> Result<(), String> {
+    target(tab)?;
+    let Some(found) = list(cwd)?.into_iter().find(|t| t.id == tab && t.ours) else {
+        return Ok(());
+    };
+    if !sure && let Some(command) = found.running {
+        return Err(format!("{command} is running. Close again to stop it."));
+    }
+    if let Err(error) = terminate(cwd, tab)
+        && list(cwd)?.iter().any(|t| t.id == tab)
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn terminate(cwd: &Path, tab: &str) -> Result<(), String> {
     tmux(&socket(cwd)?, &["kill-session", "-t", &target(tab)?]).map(drop)
 }
@@ -224,6 +289,7 @@ use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 
 pub struct Attachment {
+    pub(crate) tab: String,
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     output: Receiver<Vec<u8>>,
@@ -277,6 +343,7 @@ impl Attachment {
             }
         });
         Ok(Self {
+            tab: tab.into(),
             master: pair.master,
             child: Some(child),
             keys,

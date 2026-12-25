@@ -19,6 +19,7 @@ pub(super) struct Panel {
 }
 
 struct Shell {
+    tab: String,
     id: String,
     seq: u64,
     master: Box<dyn MasterPty + Send>,
@@ -99,11 +100,22 @@ impl Panel {
             .ok_or_else(|| "Open a local thread first.".into())
     }
 
-    pub(super) fn tabs(&self, p: &Value, key: &str) -> Result<Vec<Shared>, String> {
+    pub(super) fn tabs(&mut self, p: &Value, key: &str) -> Result<Vec<Shared>, String> {
         let cwd = self.folder(p)?;
         match p["op"].as_str() {
             Some("list") if key.is_empty() => {}
             Some("create") if !key.is_empty() => create(cwd, key)?,
+            Some("close") if !key.is_empty() => {
+                let tab = p["tab"].as_str().unwrap_or("");
+                crate::terminal::close(cwd, tab, p["sure"] == true)?;
+                let tabs = list(cwd)?;
+                for slot in &mut self.shells {
+                    if slot.as_ref().is_some_and(|shell| shell.tab == tab) {
+                        *slot = None;
+                    }
+                }
+                return Ok(tabs);
+            }
             Some("end") if !key.is_empty() => {
                 terminate(cwd, p["tab"].as_str().unwrap_or(""))?;
             }
@@ -143,6 +155,7 @@ impl Panel {
                 .map_err(|e| e.to_string())?;
             let (keys, inputs) = sync_channel::<String>(16);
             self.shells[usize::from(second)] = Some(Shell {
+                tab,
                 id: key.into(),
                 seq: 0,
                 master: pair.master,
