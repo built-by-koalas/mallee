@@ -124,6 +124,8 @@ def play():
     cwd = ui.HOME if os.getenv("BUILD_MODE") in ("first","ended","missing-folder","signed-out","no-agents") else ui.SHOP
     screen = None
     try:
+        if os.getenv("BUILD_MODE")=="large-search":
+            ui.COLS,ui.ROWS={"390":(80,30),"1180":(120,30)}.get(os.getenv("RUN_WIDTH"),(200,50))
         if os.getenv("BUILD_MODE") not in ("first","ended","missing-folder","signed-out","no-agents"):screen=ui.new_frame()
         url=re.search(r'https?://\S+',ui.mallee("web","--no-open",cwd=cwd)).group()
         env={**ui.env(),"BUILD_MODE":os.getenv("BUILD_MODE",""),"FRAME_BUILDER":os.getenv("FRAME_BUILDER",""),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
@@ -147,7 +149,18 @@ def play():
             screen.wait("Thread",secs=6)
             assert any("Catalogue entry 4999" in line and "Thread" in line for line in screen.text().splitlines()),screen.text()
             screen.shot("large-search")
-            screen.keys("Escape")
+            screen.keys("C-u","lit:narwhal")
+            screen.wait("In older threads",secs=15)
+            screen.shot("older-match")
+            if ui.COLS==120:
+                y,line=next((n,line) for n,line in enumerate(screen.text().splitlines(),1) if "In older threads" in line)
+                x=line.index("Catalogue entry 0001")+2
+                screen.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+            else:
+                screen.keys("Enter")
+            opened=screen.wait("The blue narwhal is in stock.",gone="In older threads",secs=12)
+            assert "Catalogue entry 0001" in opened.splitlines()[0],opened
+            screen.shot("older-open")
             subprocess.run(play,env=env,timeout=90,check=True)
             assert elapsed<100,elapsed
         elif env["BUILD_MODE"]=="all-settings":

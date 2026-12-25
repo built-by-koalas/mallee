@@ -96,7 +96,8 @@ impl Worker {
             let mut watch=around::Watch::default();
             let mut local: Option<Panes> = None;
             let mut pin = None;
-            let mut request = Request::Refresh;
+            // A checkout opened on a thread must never draw the default tab over that transcript.
+            let Ok(mut request) = requests.recv() else { return };
             loop {
                 // Reading a modal must not rebuild every pane after each key.
                 loop {
@@ -472,6 +473,9 @@ impl App {
             self.frame =
                 Window { worker: Some(Worker::start(checkout)), hidden: !self.layout.sidebar_open,
                     loading_since: Some(std::time::Instant::now()), ..Default::default() };
+            if self.session.conv.is_none() {
+                self.request_frame(Request::Refresh);
+            }
         }
         if self.frame.loading_since.is_some_and(|at| at.elapsed() >= Duration::from_millis(300)) {
             self.frame.loading_since = None;
