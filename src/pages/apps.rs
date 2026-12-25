@@ -35,6 +35,8 @@ pub fn open(app: &mut App) -> Option<Box<dyn Page>> {
         vec![]
     });
     let mut view = Apps::new(apps, &app.app_location);
+    view.selected = app.app_record.clone();
+    view.detail = !view.selected.is_empty();
     view.refresh(None);
     Some(Box::new(view))
 }
@@ -81,7 +83,12 @@ impl Apps {
         let acted = action.is_some();
         match Registry::open().and_then(|mut reg| reg.view(m, action)) {
             Ok(view) => {
-                let changed = view.revision != self.view.revision;
+                let changed = view.revision != self.view.revision
+                    || view
+                        .rows
+                        .iter()
+                        .zip(&self.view.rows)
+                        .any(|(a, b)| a.work != b.work || a.unavailable != b.unavailable);
                 self.view = view;
                 if acted {
                     self.pending = None;
@@ -189,6 +196,30 @@ impl Apps {
                 }
                 for (k, v) in &r.fields {
                     lines.push(Line::from(format!("{k}  {v}")));
+                }
+                for problem in &r.unavailable {
+                    lines.push(Line::from(problem.clone()).red());
+                }
+                for work in &r.work {
+                    lines.push(
+                        Line::from(format!("{} · {} · {}", work.title, work.branch, work.state))
+                            .bold(),
+                    );
+                    lines.push(Line::from(work.checkout.clone()));
+                    lines.push(Line::from("a Agent   t Terminal   d Review").yellow());
+                    for agent in &work.agents {
+                        lines.push(Line::from(format!(
+                            "{} · {}",
+                            agent.name, agent.choice.agent
+                        )));
+                    }
+                    if p.layout != Layout::Evidence {
+                        lines.extend(work.steps.iter().cloned().map(Line::from));
+                    }
+                    if p.layout != Layout::Timeline {
+                        lines.extend(work.evidence.iter().flat_map(|s| s.lines()).map(Line::from));
+                    }
+                    lines.extend(work.decisions.iter().cloned().map(Line::from));
                 }
                 for h in &r.history {
                     lines.push(Line::from(format!("{} · {}", h.title, h.status)).bold());
@@ -421,12 +452,53 @@ impl Page for Apps {
     fn draw(&mut self, _: &App, f: &mut Frame, area: Rect) {
         self.render(f, area);
     }
-    fn key(&mut self, _: &mut App, key: KeyEvent) -> Did {
+    fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
         if key
             .modifiers
             .intersects(super::KeyModifiers::CONTROL | super::KeyModifiers::ALT)
         {
             return Did::Passed;
+        }
+        if self.detail
+            && self.form.is_none()
+            && self.pending.is_none()
+            && let Some(w) = self.row().and_then(|r| r.work.first())
+        {
+            if key.code == KeyCode::Char('d')
+                && let Some(slug) = &w.review
+            {
+                return Did::Review {
+                    checkout: w.checkout.clone().into(),
+                    slug: slug.clone(),
+                };
+            }
+            if let KeyCode::Char(c @ ('a' | 't')) = key.code {
+                for a in w.agents.iter().rev() {
+                    let pane = a.pane.as_ref().filter(|id| {
+                        app.sidebar
+                            .panes
+                            .iter()
+                            .any(|p| p.id == **id && p.factory == w.id)
+                    });
+                    if c == 't'
+                        && let Some(pane) = pane
+                    {
+                        return Did::Terminal {
+                            at: None,
+                            pane: pane.clone(),
+                        };
+                    }
+                    if c == 'a' && (pane.is_some() || a.conversation.is_some()) {
+                        return Did::Thread {
+                            pane: pane.cloned().unwrap_or_default(),
+                            conversation: a.conversation.clone().unwrap_or_default(),
+                            folder: w.checkout.clone(),
+                        };
+                    }
+                }
+                app.session.note = "No matching agent or terminal is available".into();
+                return Did::Kept;
+            }
         }
         self.handle(key.code)
     }
@@ -473,6 +545,11 @@ impl Page for Apps {
             return false;
         }
         if let Some(m) = self.apps.get(self.at) {
+            app.app_record = if self.detail {
+                self.selected.clone()
+            } else {
+                String::new()
+            };
             app.app_location = (m.id.clone(), m.pages[self.page].id.clone());
         }
         true

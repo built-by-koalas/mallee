@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { Link } from "./link.ts";
 import type { AppAction, AppPage, AppView, LocalApp, AppRow } from "./wire.ts";
 import { Go } from "./Go.tsx";
+import { session } from "./store.ts";
 import "./apps.css";
 
 type Props = { app: LocalApp; page: AppPage; up: boolean; ask: Link["ask"] };
@@ -11,7 +12,12 @@ export function Records({ app, page, up, ask }: Props) {
   const [error, tell] = useState("");
   const [busy, wait] = useState(false);
   const [query, search] = useState("");
-  const [selected, select] = useState("");
+  const selectionKey = "apps:selected:" + app.id;
+  const [selected, setSelected] = useState(() => session.get(selectionKey) ?? "");
+  function select(id: string) {
+    session.set(selectionKey, id);
+    setSelected(id);
+  }
   const [draft, edit] = useState<Extract<AppAction, {op:"create"|"update"}>>();
   const [preview, confirm] = useState<Extract<AppAction, {op:"start"}>>();
   const accept = (v: AppView) => show(old => old && old.revision > v.revision ? old : v);
@@ -74,6 +80,22 @@ export function Records({ app, page, up, ask }: Props) {
         <button class="b" disabled={busy || !up} onClick={() => void send(preview)}>Start run</button>
         <button class="b" onClick={() => confirm(undefined)}>Cancel</button>
       </div>}
+      {row.unavailable.map(problem => <p role="alert" key={problem}>{problem}</p>)}
+      {row.work.map(work => <section key={work.id}>
+        <h3>{work.title} · {work.state}</h3>
+        <p>{work.branch} · {work.checkout}</p>
+        {work.agents.map((agent,i) => {
+          const thread=agent.conversation && agent.choice.agent+":"+agent.conversation;
+          return <p key={i}>{agent.name} · {agent.choice.agent} {thread && <>
+            <Go class="b" to={{at:"thread",thread}}>Open agent</Go>
+            <Go class="b" to={{at:"changes",thread}}>Diff</Go>
+          </>}</p>;
+        })}
+        {page.layout!=="evidence" && <ol>{work.steps.map((step,i)=><li key={i}>{step}</li>)}</ol>}
+        {page.layout!=="timeline" && work.evidence.map((v,i)=><pre key={i}>{v}</pre>)}
+        {work.decisions.map((v,i)=><p key={i}>{v}</p>)}
+        {work.state==="Needs you" && <Go class="b" to={{at:"inbox"}}>Review in Inbox</Go>}
+      </section>)}
       {row.history.map(h => <section key={h.id}>
         <h3>{h.title} · {h.status}</h3>
         {h.active && <button class="b" disabled={busy || !up} onClick={() => void send({op:"stop",id:row.id,run:h.id})}>Stop run</button>}

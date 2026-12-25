@@ -13,6 +13,8 @@ pub struct Record {
     pub title: String,
     pub fields: BTreeMap<String, String>,
     pub runs: Vec<Job>,
+    #[serde(default)]
+    pub linked: Vec<RepositoryRun>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -92,6 +94,7 @@ impl Snapshot {
                     fields,
                     version: 1,
                     runs: vec![],
+                    linked: vec![],
                 });
             }
             Action::Update {
@@ -218,6 +221,20 @@ impl Registry {
             .unwrap_or_default();
         if let Some(change) = change {
             match change {
+                Change::Attach(record, link) => {
+                    if !m.permissions.contains(&Permission::Engineering) {
+                        return Err("Engineering permission required".into());
+                    }
+                    let r = snap.record(&record)?;
+                    if !r
+                        .linked
+                        .iter()
+                        .any(|l| l.id == link.id && l.folder == link.folder)
+                    {
+                        r.linked.push(link);
+                        snap.revision += 1;
+                    }
+                }
                 Change::Act(action) => snap.apply(&m, action)?,
                 Change::Answer(key, pick, reason, screen) => {
                     if !m.permissions.contains(&Permission::Factories)
@@ -242,7 +259,24 @@ impl Registry {
             .map_err(err)?;
             tx.commit().map_err(err)?;
         }
+        if !m.permissions.contains(&Permission::Engineering) {
+            for r in &mut snap.records {
+                r.linked.clear();
+            }
+        }
         Ok(snap)
+    }
+    pub fn attach(&mut self, app: &str, record: &str, folder: &Path, id: String) -> Result<()> {
+        if id.len() != 8 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Expected a repository run ID".into());
+        }
+        let link = RepositoryRun {
+            folder: folder.canonicalize().map_err(err)?,
+            id,
+        };
+        link.work()?;
+        self.access(app, Some(Change::Attach(record.into(), link)))?;
+        Ok(())
     }
     pub fn read(&mut self, id: &str) -> Result<Snapshot> {
         self.access(id, None)
@@ -290,6 +324,7 @@ impl Registry {
     }
 }
 enum Change {
+    Attach(String, RepositoryRun),
     Act(Action),
     Answer(factory::AskKey, factory::Pick, String, factory::Screen),
 }

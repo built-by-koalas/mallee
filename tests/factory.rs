@@ -1108,3 +1108,34 @@ exec {0} "$@"
     lab.asked(&id, "plan", "approve");
     assert_eq!((std::fs::read_to_string(lab.dir.join("tries")).unwrap().lines().count(), lab.launched("reproduce")), (3, 1));
 }
+
+#[test]
+fn engineering_app_follows_a_real_local_repair() {
+    let lab = Lab::new("");
+    let cli = |args: &[&str]| {
+        let out = lab.try_mallee(&[&["apps"], args].concat());
+        assert!(out.status.success(), "{args:?} {out:?}");
+        out.stdout
+    };
+    cli(&["install", concat!(env!("CARGO_MANIFEST_DIR"), "/examples/apps/engineering"), "--grant"]);
+    cli(&["act", "engineering", r#"{"op":"create","id":"issue","title":"value is wrong","fields":{}}"#]);
+    let issue = || serde_json::from_slice::<Value>(&cli(&["view", "engineering"])).unwrap()["rows"][0].clone();
+    let base = git(&lab.repo, &["rev-parse", "main"]);
+    lab.play("fix", &FIX.replace("echo right > value", "if [ ! -e tries ]; then echo wrong > value; else echo right > value; fi"));
+    let id = lab.start();
+    cli(&["attach", "engineering", "issue", &id]);
+    let plan = lab.asked(&id, "plan", "approve");
+    assert_eq!(issue()["status"], "Needs you");
+    lab.answer(&plan, "approve", "");
+    let approval = lab.asked(&id, "accept", "approve");
+    assert_eq!(approval["returns_used"], 1);
+    let linked = &issue()["work"][0];
+    assert_eq!(linked["id"], id);
+    assert_eq!(linked["checkout"], approval["worktree"]);
+    assert!(linked["evidence"].to_string().contains("regression"));
+    assert!(linked["agents"].as_array().unwrap().iter().any(|a| a["name"].as_str().unwrap().contains("review")));
+    lab.answer(&approval, "approve", "");
+    lab.until(&id, "finished", |r| r["state"]["kind"] == "finished");
+    assert_eq!(issue()["status"], "Ready for PR");
+    assert_eq!(git(&lab.repo, &["rev-parse", "main"]), base);
+}

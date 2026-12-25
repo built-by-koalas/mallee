@@ -1,0 +1,38 @@
+version = 1
+id = "engineering"
+name = "Engineering"
+entry = "issues"
+permissions = ["records", "factories", "engineering"]
+
+[[pages]]
+id = "issues"
+title = "Issues"
+text = "Open an issue to inspect its evidence or start a repair."
+layout = "board"
+fields = ["reproduction", "expected"]
+actions = ["repair"]
+
+[[pages]]
+id = "timeline"
+title = "Timeline"
+layout = "timeline"
+fields = ["reproduction", "expected"]
+
+[[pages]]
+id = "proof"
+title = "Evidence"
+layout = "evidence"
+fields = ["reproduction", "expected"]
+
+[[factories]]
+id = "repair"
+title = "Repair"
+retries = 2
+steps = [
+  { id = "plan", title = "Plan", owner = "Planner", action = "compose", text = "{title}\n{source}\nReproduce the failure, fix it in isolation and verify the regression. {feedback}" },
+  { id = "consent", title = "Plan", owner = "You", action = "review", text = "Is this the right scope?", back = "plan" },
+  { id = "fix", title = "Implementation", owner = "Builder", action = "worker", text = "Work in a separate checkout. Supply the candidate and test evidence. Do not push." },
+  { id = "check", title = "Check report", owner = "Mallee", action = "require", text = "Tests: passed", back = "fix" },
+  { id = "review", title = "Independent review", owner = "Reviewer", action = "worker", text = "Review the local change independently. Record findings or a clear verdict." },
+  { id = "accept", title = "Review findings", owner = "You", action = "review", text = "Keep this local change for final inspection?", back = "fix" }
+]

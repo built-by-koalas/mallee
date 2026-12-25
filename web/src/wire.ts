@@ -434,7 +434,9 @@ export type AppAction =
   | { op: "update"; id: string; version: number; title: string; fields: Record<string,string> }
   | { op: "start"; id: string; factory: string; stamp: string; request: string }
   | { op: "stop"; id: string; run: string };
-export type AppRow = { id: string; version: number; title: string; fields: Record<string,string>; status: string; previews: Record<string,string>;
+export type AppWork = {id:string; title:string; state:string; branch:string; checkout:string; steps:string[]; evidence:string[]; decisions:string[];
+  agents:{ name:string; conversation?:string; choice:{agent:string} }[]};
+export type AppRow = { work:AppWork[]; unavailable:string[]; id: string; version: number; title: string; fields: Record<string,string>; status: string; previews: Record<string,string>;
   history: {id: string; title: string; active: boolean; status: string; events: string[]; artifacts: string[]; decisions: string[]}[] };
 export type AppView = { revision: number; rows: AppRow[] };
 

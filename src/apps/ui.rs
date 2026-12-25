@@ -35,6 +35,8 @@ pub struct Row {
     pub status: String,
     pub previews: std::collections::BTreeMap<String, String>,
     pub history: Vec<History>,
+    pub work: Vec<Work>,
+    pub unavailable: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -84,16 +86,30 @@ impl View {
                     }
                 })
                 .collect();
+            let mut work = vec![];
+            let mut unavailable = vec![];
+            if m.permissions.contains(&Permission::Engineering) {
+                for link in r.linked.iter().rev() {
+                    match link.work() {
+                        Ok(w) => work.push(w),
+                        Err(e) => unavailable.push(format!("Run {} unavailable: {e}", link.id)),
+                    }
+                }
+            }
             rows.push(Row {
                 id: r.id,
                 title: r.title,
                 version: r.version,
                 fields: r.fields,
-                status: history
-                    .iter()
-                    .find(|h| h.active)
-                    .or_else(|| history.first())
-                    .map_or("New".into(), |h| h.status.clone()),
+                status: work.first().map(|w| w.state.clone()).unwrap_or_else(|| {
+                    history
+                        .iter()
+                        .find(|h| h.active)
+                        .or_else(|| history.first())
+                        .map_or("New".into(), |h| h.status.clone())
+                }),
+                work,
+                unavailable,
                 previews,
                 history,
             });

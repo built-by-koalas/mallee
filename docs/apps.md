@@ -67,3 +67,37 @@ Use the revision returned by draft in place of 3. The save response includes val
 Use p or f to simulate success or failure with sample inputs. Synthetic worker responses and approvals exist only in memory. Literal checks still evaluate the sample output. A failed check can exhaust its retry budget and show a pending decision. Real runs happen in the installed app after a separate preview.
 
 Review permissions before installing. In the terminal press Shift+I then Enter. Change the ID and name to install a separate copy with fresh records. Export its current source with `mallee apps export <id>`. Export includes no private records or worker output.
+
+## Engineering and Research
+
+Install either folder from examples/apps after reviewing its manifest.
+
+```sh
+mallee apps install examples/apps/engineering --grant
+mallee apps install examples/apps/research --grant
+```
+
+### Engineering
+
+Create an issue such as “Disconnect loses the last message”. Fill in reproduction and expected behavior. Preview Repair, confirm, and review the plan in Inbox. A builder and a reviewer can submit artifacts using the worker protocol above. Try submitting “Tests: failed” before a successful report. The failure returns to the builder. After two automatic returns the Inbox asks for a decision. The three pages show the same records, timeline and evidence.
+
+A report containing “Tests: passed” satisfies the example’s text check only. It is not proof that Mallee ran a test. To see commands, exit statuses, commits and review findings from an actual checkout, use an existing repository factory. Preview and start the project's reviewed bug_fix workflow with the usual confirmation stamp. From that repository, link the run to the app record.
+
+```sh
+mallee apps read engineering
+mallee factory show
+mallee apps attach engineering <record-id> <run-id>
+mallee apps view engineering
+```
+
+This is a host operation. A manifest cannot pick a checkout. The link follows the repository run from then on and stays in local app data. In the TUI a opens the latest available agent, t its live terminal, and d the named review when available. In the browser, follow the agent and Diff links for recorded conversations. Repository decisions stay with the repository's Inbox. No automatic push, merge or PR.
+
+### Research
+
+No checkout is needed. Create “When did the trial begin?” with “Source A, minutes, 7 May. The pilot opened 5 May.” as the document. Collect sources and review them. On the same topic, start Draft report and submit “The pilot opened 5 May. Source: minutes”. Send it back asking for a date in the citation. Submit the revision with the new run revision number. Approve it and open Report history to compare both versions.
+
+### Remix
+
+In the builder, open either starter. Change its ID, name, a step's instructions and add a page to the pages array. Save, simulate and install. The new ID gets its own empty records. Inspect and export the source with the CLI to move it to another host.
+
+The browser tests in tests/web_apps.py use the same CLI as an external worker, a private tmux session for the TUI and Chromium for decisions. The engineering_app_follows_a_real_local_repair test in tests/factory.rs exercises a real temporary repository with scripted agents.

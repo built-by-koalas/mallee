@@ -1047,6 +1047,7 @@ struct App {
     pub dash: bool,
     /// a page in the thread's place (pages.rs)
     app_location: (String,String),
+    app_record: String,
     pub(crate) page: Option<(pages::Kind, Box<dyn pages::Page>)>,
     /// The note a page gave to its last key, click or paste: the next one takes it off, and no other note.
     page_said: String,
@@ -1299,6 +1300,7 @@ impl App {
             world: None,
             dash: false,
             app_location: Default::default(),
+            app_record:String::new(),
             page: None,
             page_said: String::new(),
             factory: Default::default(),

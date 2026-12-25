@@ -1,6 +1,8 @@
 //! Local applications. Installed definitions are snapshots, never executable code.
 mod builder;
 pub use builder::{Draft, Edit, GUIDE};
+mod repository;
+pub use repository::{RepositoryRun, Work};
 mod sdk;
 use crate::factory::app::Factory;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -208,6 +210,14 @@ fn inspect(folder: &Path) -> Result<(PathBuf, String, Manifest)> {
 #[command(name = "mallee apps")]
 enum Command {
     List,
+    Attach {
+        id: String,
+        record: String,
+        run: String,
+    },
+    View {
+        id: String,
+    },
     Draft,
     Save {
         revision: u64,
@@ -313,6 +323,24 @@ pub fn run(args: &[String]) -> Result<()> {
                 .find(|r| r.id == record)
                 .ok_or("Unknown record")?;
             println!("{}", serde_json::json!({"factory":f,"stamp":r.preview(f)?}));
+            return Ok(());
+        }
+        Command::Attach { id, record, run } => {
+            let mut reg = Registry::open()?;
+            reg.attach(&id, &record, &std::env::current_dir().map_err(err)?, run)?;
+            return Ok(());
+        }
+        Command::View { id } => {
+            let mut reg = Registry::open()?;
+            let app = reg
+                .list()?
+                .into_iter()
+                .find(|a| a.id == id)
+                .ok_or("App unavailable")?;
+            println!(
+                "{}",
+                serde_json::to_string(&reg.view(&app, None)?).map_err(err)?
+            );
             return Ok(());
         }
         Command::Export { id } => {
