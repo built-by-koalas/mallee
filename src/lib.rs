@@ -14,6 +14,7 @@ pub use mallee_driver::{accounts, commands, headless, live};
 #[cfg(test)]
 mod no_tmux;
 pub mod acts;
+pub mod apps;
 pub mod agents;
 pub mod alone;
 pub mod asks;

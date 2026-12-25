@@ -44,6 +44,7 @@ pub enum Item {
     Pane(String),
     New,
     Notes,
+    Apps,
     Designs,
     Machines,
 }
@@ -674,7 +675,7 @@ pub fn rows(koala: Thread, mut projects: Vec<Project>, now: i64, folds: &Folds, 
         if thread && !options.logo { row.agent = None; }
         if thread && !options.sub_count { row.count = None; }
     }
-    rows.extend([Row::new(Item::Notes, "Notes"), Row::new(Item::Designs, "Designs"), Row::new(Item::Machines, "Machines")]);
+    rows.extend([Row::new(Item::Notes, "Notes"), Row::new(Item::Apps, "Apps"), Row::new(Item::Designs, "Designs"), Row::new(Item::Machines, "Machines")]);
     rows
 }
 
@@ -1544,6 +1545,7 @@ impl App {
             Item::Pane(id) => self.host(&["select-pane", "-t", &id], &[]),
             Item::New => self.new_thread(self.checkout().to_string_lossy().into_owned()),
             Item::Notes if self.open_page(&Kind::Notes) => {}
+            Item::Apps => { self.open_page(&Kind::Apps); }
             Item::Designs if self.open_page(&Kind::Designs) => {}
             Item::Machines if self.open_page(&Kind::Machines) => {}
             Item::Notes | Item::Designs => {
@@ -1670,6 +1672,7 @@ impl Row {
             Item::Search => at(grid::ICON, Span::styled("⌕", dim)),
             Item::Inbox => at(grid::ICON, Span::styled("⌸", dim)),
             Item::Notes => at(grid::ICON, Span::styled("≡", dim)),
+            Item::Apps => at(grid::ICON, Span::styled("▦", dim)),
             Item::Designs => at(grid::ICON, Span::styled("⧉", dim)),
             Item::Machines => at(grid::ICON, Span::styled("⌂", dim)),
             Item::Project(_) => if let Some(arrow) = arrow { at(grid::ICON, arrow) },
@@ -1855,18 +1858,18 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame) {
         for row in &mut rows {
             row.selected = match (&row.item, kind) {
                 (Item::Run(id), Kind::Run(shown)) => id == shown,
-                (Item::Inbox, Kind::Inbox) | (Item::Notes, Kind::Notes | Kind::Note(..)) | (Item::Designs, Kind::Designs) | (Item::Machines, Kind::Machines) => true,
+                (Item::Apps, Kind::Apps) | (Item::Inbox, Kind::Inbox) | (Item::Notes, Kind::Notes | Kind::Note(..)) | (Item::Designs, Kind::Designs) | (Item::Machines, Kind::Machines) => true,
                 _ => false,
             };
         }
     }
-    let footer = rows.len() - 3;
+    let footer = rows.len() - 4;
     let tall = full.height >= 16;
     let top = if tall { grid::RULE + 1 } else { 1 };
     // over the projects: what is stopped, else who works and how to stop them all
     let mut halt = crate::stop_all::line(app, rows.iter().filter(|r| r.glyph == Some(sub::State::Working) && r.item != Item::Inbox).count());
-    let end = bottom - 3 - u16::from(tall);
-    let room = (end - top) as usize;
+    let end = bottom.saturating_sub(4 + u16::from(tall));
+    let room = end.saturating_sub(top) as usize;
     let at = rows.iter().position(|r| Some(&r.item) == app.left_at.as_ref());
     let anchor = at.filter(|&i| i < footer).or_else(|| rows.iter().position(|r| r.selected)).unwrap_or(0);
     // the blank row over PROJECTS: kept unless the window is too short to spare it
@@ -2087,7 +2090,7 @@ mod tests {
         let by_proj = ListOptions { by_worktree: false, ..Default::default() };
         let tree = rows(koala(), projects, NOW, &Folds::default(), &by_proj);
         assert_eq!(labels(&tree), ["Search", "Inbox", "koala", "Projects", "mallee", "Pinned", "Review", "Today",
-            "Save", "Relay plan", "relay-tests", "New thread", "wazo", "Notes", "Designs", "Machines"]);
+            "Save", "Relay plan", "relay-tests", "New thread", "wazo", "Notes", "Apps", "Designs", "Machines"]);
         assert_eq!(tree[12].count, Some(1));
     }
 
@@ -2107,7 +2110,7 @@ mod tests {
         let by_proj = ListOptions { by_worktree: false, ..Default::default() };
         let tree = rows(koala(), vec![project(threads())], NOW, &folds, &by_proj);
         assert_eq!(&labels(&tree)[4..], ["mallee", "Pinned", "Match", "Phone app", "Phone", "Release 0.3", "Rotate keys",
-            "Ship notes", "Today", "Save", "Yesterday", "Docs", "Hidden", "New thread", "Notes", "Designs", "Machines"]);
+            "Ship notes", "Today", "Save", "Yesterday", "Docs", "Hidden", "New thread", "Notes", "Apps", "Designs", "Machines"]);
         // A section folds to its count; Hidden opens dim, each row saying it waits for a reply.
         folds.set(Item::Section { project: "/mallee".into(), name: "Release 0.3".into() }, false);
         folds.set(Item::Hidden("/mallee".into()), true);

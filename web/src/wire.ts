@@ -424,6 +424,8 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
+export type LocalApp = { id: string; name: string; entry: string; pages: { id: string; title: string }[] };
+
 export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
@@ -546,6 +548,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** One file of the open thread's checkout, read only (never kept shut, ignored or outside the checkout). */
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
+  apps: { params: Record<string, never>; result: LocalApp[] };
   factory_runs: { params: Record<string, never>; result: FactoryRun[] };
   factory_answer: { params: {project: string; question: FactoryKey; pick: string; reason: string}; result: true };
   usage_decisions: { params: Record<string, never>; result: string[] };

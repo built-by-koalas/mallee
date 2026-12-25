@@ -13,6 +13,7 @@ use std::time::Instant;
 use crate::App;
 use crate::tabs::Tab;
 
+mod apps;
 mod designs;
 pub mod factory;
 mod inbox;
@@ -47,6 +48,7 @@ pub enum Kind {
     /// all worktrees of a project across machines
     Worktrees(String),
     /// plan limits and token counts at API rates
+    Apps,
     Usage,
 }
 
@@ -66,6 +68,7 @@ impl Kind {
             Kind::SignIn => ("⚇", "Mallee Relay · Sign in"),
             Kind::Team => ("◇", "Team"),
             Kind::Worktrees(_) => ("⑂", "Worktrees"),
+            Kind::Apps => ("▦", "Apps"),
             Kind::Usage => ("", "Usage"),
         }
     }
@@ -148,6 +151,7 @@ impl App {
             Kind::SignIn => sign_in::open(self),
             Kind::Team => team::open(self),
             Kind::Worktrees(project) => worktrees::open(self, project),
+            Kind::Apps => apps::open(self),
             Kind::Usage => usage::open(self),
         };
         let Some(page) = made else { return false };

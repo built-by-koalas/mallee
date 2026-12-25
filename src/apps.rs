@@ -1,0 +1,229 @@
+//! Local applications. Installed definitions are snapshots, never executable code.
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+type Result<T> = std::result::Result<T, String>;
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Records,
+    Factories,
+    Engineering,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub version: u32,
+    pub id: String,
+    pub name: String,
+    pub entry: String,
+    pub pages: Vec<Page>,
+    pub factories: Vec<String>,
+    pub permissions: Vec<Permission>,
+}
+
+fn identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn label(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 160 && !s.contains(char::is_control)
+}
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Self> {
+        let m: Self = toml::from_str(text).map_err(err)?;
+        if m.version != 1 {
+            return Err("Unsupported app version. Expected version 1.".into());
+        }
+        if !identifier(&m.id) || !label(&m.name) {
+            return Err("Invalid app id or name".into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for p in &m.pages {
+            if !identifier(&p.id) || !label(&p.title) || !seen.insert(&p.id) {
+                return Err(format!("Invalid or duplicate page {}", p.id));
+            }
+        }
+        if !seen.contains(&m.entry) {
+            return Err("Entry must name a page".into());
+        }
+        if !m.factories.iter().all(|f| identifier(f)) {
+            return Err("Use local factory IDs, not paths".into());
+        }
+        Ok(m)
+    }
+}
+
+pub struct Registry(Connection);
+
+impl Registry {
+    pub fn open() -> Result<Self> {
+        Self::at(&crate::config_file("apps.sqlite"))
+    }
+    fn at(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(err)?;
+        }
+        let db = Connection::open(path).map_err(err)?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS apps(id TEXT PRIMARY KEY, folder TEXT UNIQUE NOT NULL, source TEXT NOT NULL, installed INTEGER NOT NULL)").map_err(err)?;
+        Ok(Self(db))
+    }
+
+    pub fn list(&self) -> Result<Vec<Manifest>> {
+        let mut q = self
+            .0
+            .prepare("SELECT source FROM apps WHERE installed ORDER BY id")
+            .map_err(err)?;
+        q.query_map([], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .map(|r| Manifest::parse(&r.map_err(err)?))
+            .collect()
+    }
+
+    fn install(&mut self, folder: &Path, update: bool, grant: bool) -> Result<Manifest> {
+        let (root, text, m) = inspect(folder)?;
+        if !grant && !m.permissions.is_empty() {
+            return Err(format!(
+                "Review {:?} with mallee apps inspect, then pass --grant",
+                m.permissions
+            ));
+        }
+        let tx = self.0.transaction().map_err(err)?;
+        let previous: Option<(PathBuf, bool)> = tx
+            .query_row(
+                "SELECT folder, installed FROM apps WHERE id=?1",
+                [&m.id],
+                |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        if previous.as_ref().is_some_and(|(dir, _)| dir != &root) {
+            return Err("That app ID belongs to another folder. Choose a new ID.".into());
+        }
+        if previous.is_some_and(|(_, installed)| installed) != update {
+            return Err("Use update for an installed app, install for a new one".into());
+        }
+        tx.execute("INSERT INTO apps VALUES(?1,?2,?3,1) ON CONFLICT(id) DO UPDATE SET source=excluded.source, installed=1",
+            params![m.id,root.to_str().ok_or("Expected a UTF-8 folder")?,text]).map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(m)
+    }
+    fn remove(&self, id: &str) -> Result<()> {
+        if self
+            .0
+            .execute(
+                "UPDATE apps SET installed=0 WHERE id=?1 AND installed",
+                [id],
+            )
+            .map_err(err)?
+            == 0
+        {
+            return Err("App is not installed".into());
+        }
+        Ok(())
+    }
+}
+
+fn inspect(folder: &Path) -> Result<(PathBuf, String, Manifest)> {
+    let root = folder
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    let file = root.join("mallee.toml");
+    let meta = file
+        .symlink_metadata()
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    if !meta.is_file() || meta.len() > 1_048_576 {
+        return Err("Expected a regular mallee.toml under 1 MiB inside the app folder".into());
+    }
+    let text = fs::read_to_string(file).map_err(err)?;
+    let m = Manifest::parse(&text)?;
+    Ok((root, text, m))
+}
+
+#[derive(clap::Parser)]
+#[command(name = "mallee apps")]
+enum Command {
+    List,
+    Inspect {
+        folder: PathBuf,
+    },
+    Install {
+        folder: PathBuf,
+        #[arg(long)]
+        grant: bool,
+    },
+    Update {
+        folder: PathBuf,
+        #[arg(long)]
+        grant: bool,
+    },
+    Remove {
+        id: String,
+    },
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    use clap::Parser;
+    let command = Command::parse_from(args);
+    let result = match command {
+        Command::Inspect { folder } => vec![inspect(&folder)?.2],
+        Command::List => Registry::open()?.list()?,
+        Command::Install { folder, grant } => {
+            vec![Registry::open()?.install(&folder, false, grant)?]
+        }
+        Command::Update { folder, grant } => vec![Registry::open()?.install(&folder, true, grant)?],
+        Command::Remove { id } => return Registry::open()?.remove(&id),
+    };
+    println!("{}", serde_json::to_string_pretty(&result).map_err(err)?);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SAMPLE: &str = include_str!("../examples/apps/notebook/mallee.toml");
+    #[test]
+    fn installed_snapshot_survives_invalid_updates_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let db = root.join("db");
+        let file = root.join("mallee.toml");
+        fs::write(&file, SAMPLE).unwrap();
+        let mut reg = Registry::at(&db).unwrap();
+        assert!(reg.install(root, false, false).is_err());
+        reg.install(root, false, true).unwrap();
+        assert!(reg.install(root, false, true).is_err());
+        for invalid in [
+            SAMPLE.replace("version = 1", "version = 2"),
+            SAMPLE.replace("reports", "../reports"),
+        ] {
+            fs::write(&file, invalid).unwrap();
+            assert!(reg.install(root, true, true).is_err());
+        }
+        fs::rename(&file, root.join("original")).unwrap();
+        std::os::unix::fs::symlink(root.join("original"), &file).unwrap();
+        assert!(inspect(root).is_err());
+        assert_eq!(Registry::at(&db).unwrap().list().unwrap()[0].pages.len(), 2);
+        reg.remove("notebook").unwrap();
+        assert!(reg.list().unwrap().is_empty() && file.exists());
+    }
+}

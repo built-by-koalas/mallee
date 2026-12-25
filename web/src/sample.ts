@@ -888,7 +888,7 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
-    if (method === "factory_runs") return { result: [] } as Told<M>;
+    if (method === "apps" || method === "factory_runs") return { result: [] } as Told<M>;
     if (method === "usage_decisions") return { result: ["Compact factory reports", "Global · on (default)"] } as Told<M>;
     if (method === "usage" || method === "usage_ask") return (await this.usage(method, params)) as Told<M>;
     if (this.cut && method === "kept") return { error: "Not connected. Nothing was sent.", code: "stream" };

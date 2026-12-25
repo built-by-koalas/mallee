@@ -82,6 +82,7 @@ export function Sidebar(props: { runs: readonly import("./wire.ts").FactoryRun[]
               {waits > 0 && <><span class="count">{waits}</span><Glyph state="asks" /></>}
             </Go>}
             {/* (limits and what was used are there without a thread too) */}
+            <Go class="row" to={{ at: "apps" }} current={route.at === "apps" && "page"}><span aria-hidden="true">▦</span><span class="name">Apps</span></Go>
             <Go class="row" to={{ at: "usage" }} current={route.at === "usage" && "page"}>
               <Icon of="usage" /><span class="name">Usage</span>
             </Go>

@@ -8,6 +8,7 @@ import { FileLeads } from "./pieces/Cards.tsx";
 import { useFactories } from "./inbox/Factory.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { opensHere } from "./inbox/inbox.ts";
+import { Apps } from "./Apps.tsx";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
 import { mayWrite, NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
@@ -127,6 +128,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
                 {...(route.at === "thread" && { side, onSide: setSide, agents: row ? [row, ...(open?.state?.helpers ?? [])] : [], entries: open?.entries ?? [], live: up && open?.state?.busy === true })} /> : undefined} />
             : route.at === "changes" ? <Work {...(onSay && { onSay })} thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} {...(route.file !== undefined && { file: route.file })} />
             : route.at === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
+            : route.at === "apps" ? <Apps route={route} ask={does.ask} up={up} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
@@ -311,6 +313,7 @@ export function titleOf({ world, route }: Shown): string {
   const waits = (world.threads ?? []).filter((t) => t.state === "asks");
   const [one] = waits;
   if (one) return `◆ ${waits.length === 1 ? (one.koala ? "koala" : nameOf(one)) : `${waits.length} threads`} ${waits.length === 1 ? "waits" : "wait"} for you · mallee`;
+  if (route.at === "apps") return "Apps · mallee";
   if (route.at === "usage") return "Usage · mallee";
   if (route.at === "inbox") return "Inbox · mallee";
   const thread = threadOf(route);

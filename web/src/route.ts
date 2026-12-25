@@ -8,6 +8,7 @@ export type Route =
   | { at: "new"; project?: string }
   /** `thread`: the one whose question is open there */
   | { at: "inbox"; thread?: ThreadId }
+  | { at: "apps"; app?: string; page?: string }
   | { at: "usage" }
   | { at: "start" };
 
@@ -27,6 +28,8 @@ export function route(path: string): Route {
       return name === undefined ? { at: "new" } : { at: "new", project: name };
     case "inbox":
       return name ? { at: "inbox", thread: name } : { at: "inbox" };
+    case "apps":
+      return { at: "apps", ...(name && { app: name }), ...(second && { page: second }) };
     case "usage":
     case "start":
       return { at: kind };
@@ -37,6 +40,8 @@ export function route(path: string): Route {
 
 export function href(to: Route): string {
   switch (to.at) {
+    case "apps":
+      return to.app ? `/apps/${encodeURIComponent(to.app)}${to.page ? "/" + encodeURIComponent(to.page) : ""}` : "/apps";
     case "thread":
       return `/t/${encodeURIComponent(to.thread)}`;
     case "changes":
