@@ -43,7 +43,7 @@ if grep -q 'Check spaces too'; then sleep 1; echo 'Spaces handled'; else sleep 1
     pi.chmod(0o755)
     root = ui.HOME/"code/sydney"
     source = REPAIR
-    if os.getenv("BUILD_MODE") == "around":
+    if os.getenv("BUILD_MODE") in ("around","game"):
         popup = root/".mallee/popups/probe"
         popup.parent.mkdir(parents=True,exist_ok=True)
         popup.write_text('#!/bin/sh\necho ready > "$MALLEE_ROOT/popup-result"\nwhile read -r line; do echo "$line" >> "$MALLEE_ROOT/popup-result"; done\n')

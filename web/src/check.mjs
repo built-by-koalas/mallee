@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(process.env.BUILD_MODE==="around"){
+  if(["around","game"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -79,6 +79,39 @@ if (process.env.FRAME_URL) {
       const marker=process.env.PROJECT+"/popup-result";
       const pop=p.locator(".popup-card");
       const probe=pop.getByRole("button",{name:/probe/});
+      if(process.env.BUILD_MODE==="game"){
+        const game=pop.getByRole("button",{name:/Typing game/i});
+        const screen=pop.locator(".shell-screen[data-ready=true]");
+        await p.waitForTimeout(1800);
+        await chord("u");
+        await game.click();
+        await screen.waitFor();
+        await p.waitForTimeout(600);
+        await p.keyboard.type("testing");
+        const id=()=>call({op:"popups",checkout:process.env.PROJECT}).find(row=>row.name==="type").open;
+        const session=id();
+        assert(session);
+        review("interrupt");
+        await pop.getByText(/asks you something/).waitFor({timeout:12000});
+        await shot("game");
+        await p.keyboard.press("Control+q");await p.keyboard.press("a");
+        const question=p.locator(".run-step .run-question");
+        await question.locator("[aria-pressed]").first().press("Enter");
+        await question.getByText("Send answer",{exact:true}).click();
+        await question.waitFor({state:"hidden"});
+        await chord("u");
+        await game.click();
+        await screen.waitFor();
+        assert.equal(id(),session);
+        await p.waitForTimeout(500);
+        await shot("resumed");
+        await p.keyboard.press("Escape");
+        await pop.waitFor({state:"hidden"});
+        assert.deepEqual(errors,[]);
+        console.log("Returned to the same game after answering",width);
+        await browser.close();
+        process.exit(0);
+      }
       await chord("u");
       await probe.click();
       await button("Not now").click();
