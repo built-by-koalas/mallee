@@ -40,7 +40,8 @@ def play():
         ssh.write_text("""#!/bin/sh
 case "$*" in
   *slow.invalid*) exec sleep 15 ;;
-  *fast.invalid*) echo '[{"path":"/shop","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
+  *fast.invalid*inbox-open*) echo "$*" > "$HOME/opened" ;;
+  *fast.invalid*) echo '[{"name":"demo","path":"/shop","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
   *) exit 255 ;;
 esac
 """)
@@ -61,6 +62,18 @@ esac
             s.keys("Down","Enter")
             s.wait("Sample",secs=6)
             s.shot("offline")
+            s.keys("Down","Down","Enter")
+            import time
+            opened=ui.HOME/"opened"
+            s.wait("could answer for you",secs=4)
+            assert not opened.exists()
+            s.keys("C-\\")
+            for _ in range(100):
+                if opened.exists(): break
+                time.sleep(.05)
+            assert opened.exists(),s.text()
+            args=opened.read_text()
+            assert all(word in args for word in ("fast.invalid","demo","%1","inbox-open")),args
             print("Responsive peer remains readable while the other times out",ui.COLS)
             return
         s.keys("lit:Keep this draft","C-k","lit:zzzxxyy")

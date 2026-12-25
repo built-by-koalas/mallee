@@ -792,6 +792,19 @@ impl App {
                     return;
                 }
                 if let Tab::Thread(t) = &tab {
+                    if let Some((root, machine, remote)) = self.frame.data.as_ref()
+                        .and_then(|data| data.rows.iter().find(|r| r.thread.as_ref() == Some(t) && r.remote.is_some()))
+                        .and_then(|row| Some((row.project.clone(), row.machine.clone()?, row.remote.clone()?)))
+                    {
+                        if remote.offline {
+                            self.session.note = format!("{machine} doesn't answer. Your words are kept.");
+                        } else if remote.pane.is_empty() {
+                            self.session.note = "That isn't here any more.".into();
+                        } else {
+                            self.go_pane_at(root.as_ref(), &remote.target, &remote.pane);
+                        }
+                        return;
+                    }
                     if !self.leave_page() {
                         return;
                     }
@@ -1789,7 +1802,9 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
         held.1.draw(app, f, body);
         app.frame.other_page = Some(held);
     }
-    let hint = if app.layout.hints && app.frame.picker.is_none() && w >= 61 {
+    let hint = if front && !app.page_said.is_empty() && app.session.note == app.page_said {
+        &app.page_said
+    } else if app.layout.hints && app.frame.picker.is_none() && w >= 61 {
         "↑↓ choose  Enter open  Esc back to the agent  q close tab"
     } else if app.layout.hints && w >= 47 {
         "↑↓ choose  Enter open  Esc back to the agent"

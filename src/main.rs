@@ -938,7 +938,7 @@ struct App {
     /// the terminal ⌃\ opens while the note that offers it stands: its pane, and the note
     offered: Option<(String, String)>,
     /// the machine it is on, if not this one
-    offered_at: Option<String>,
+    offered_at: Option<(String, PathBuf)>,
     /// the key in hand is an Enter, or a number that answers: held, it goes on into whatever terminal it opens
     entered: bool,
     /// the thread in hand and its tabs, as last written (in_hand.rs)
@@ -2928,7 +2928,7 @@ impl App {
     /// Whether an agent's live terminal is not opened by the key in hand: an Enter held a moment too long, or pressed twice, would
     /// be a yes to whatever it asks there, a folder to trust as well. It is offered, for ⌃\ to open. Of another agent than the
     /// thread's own it isn't known here whether it asks just now.
-    fn kept_out(&mut self, pane: &str, at: Option<&str>) -> bool {
+    fn kept_out(&mut self, pane: &str, at: Option<(&str, &Path)>) -> bool {
         // (a thread with no terminal has none an Enter could go into)
         if !self.entered || mallee::wired::is(pane) { return false; }
         let own = at.is_none() && pane == self.session.pane();
@@ -2936,7 +2936,7 @@ impl App {
         if own && self.session.state.asks.is_none() && !self.session.state.sign_in && !self.session.target().may_ask_now() { return false; }
         let note = self.keys.hint("ctrl-\\", "opens this agent's terminal, where Enter could answer for you");
         if own { self.question.error = Some(note.clone()); }
-        (self.offered, self.offered_at) = (Some((pane.into(), note.clone())), at.map(Into::into));
+        (self.offered, self.offered_at) = (Some((pane.into(), note.clone())), at.map(|(target, root)| (target.into(), root.into())));
         self.session.note = note;
         self.session.dirty = true;
         true
@@ -5286,7 +5286,7 @@ impl App {
     fn offered_screen(&mut self) {
         let at = self.offered_at.take();
         match (self.takes_offer(), at) {
-            (Some(pane), Some(at)) => self.go_pane(&at, &pane),
+            (Some(pane), Some((at, root))) => self.go_pane_at(&root, &at, &pane),
             (Some(pane), None) => self.screen_of(&pane),
             (None, _) => self.own_screen(),
         }
@@ -6413,9 +6413,13 @@ impl App {
 
     /// This terminal on an agent's pane on another machine (`mallee go`), mallee back after.
     fn go_pane(&mut self, target: &str, pane: &str) {
-        if self.kept_out(pane, Some(target)) { return; }
+        self.go_pane_at(&self.checkout().to_owned(), target, pane);
+    }
+
+    fn go_pane_at(&mut self, root: &Path, target: &str, pane: &str) {
+        if self.kept_out(pane, Some((target, root))) { return; }
         let mut cmd = Command::new(mallee::executable().unwrap_or_else(|_| "mallee".into()));
-        cmd.current_dir(self.checkout()).args(["go", target, "--pane", pane]);
+        cmd.current_dir(root).args(["go", target, "--pane", pane]);
         self.foreground = Some(cmd);
     }
 
@@ -7781,6 +7785,10 @@ impl App {
         // an overlay over a file or diff tab has the keys, not the review behind it
         if matches!(self.overlay, Overlay::Palette | Overlay::Ribbon) || self.overlay != Overlay::None && self.review.is_some() && !self.split_review() {
             return self.overlay_key(key);
+        }
+        if self.uses_frame() && self.offered_at.is_some() && ctrl && matches!(key.code, KeyCode::Char('\\' | '4'))
+            && self.offered.as_ref().is_some_and(|(_, note)| self.session.note.starts_with(note)) {
+            return self.offered_screen();
         }
         if self.page_key(key) { return; }
         // (over the thread the right sidebar closes for a chord: ⌃K is still not the draft's)
