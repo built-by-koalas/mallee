@@ -54,7 +54,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   });
   const [error,fail]=useState("");
   const [panel,showPanel]=useState<"settings"|"find">();
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     const search=()=>showPanel("find");
     window.addEventListener("mallee-find",search);
     return ()=>window.removeEventListener("mallee-find",search);
