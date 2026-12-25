@@ -131,7 +131,20 @@ if (process.env.FRAME_URL) {
           process.exit(0);
         }
         await shot("new");
-        await message.press("Enter");
+        if(process.env.BUILD_MODE==="first"){
+          const ready=Promise.withResolvers();
+          await p.route("**/api/do",async route=>{
+            if(route.request().postDataJSON().method==="begin")await ready.promise;
+            return route.continue();
+          });
+          try{
+            await message.press("Enter");
+            const progress=p.getByText("Starting claude…",{exact:true});
+            assert.equal(await progress.count(),0);
+            await progress.waitFor({timeout:5000});
+            await shot("starting");
+          }finally{ready.resolve()}
+        }else await message.press("Enter");
         await p.getByText("Done: Describe the library",{exact:true}).first().waitFor({timeout:18000});
         await shot("answered");
         const draft=p.locator("main .dock textarea").first();
