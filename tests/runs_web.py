@@ -68,7 +68,8 @@ def prepare():
     if os.getenv("BUILD_MODE")=="large-search":
         for i in range(5000):
             name=f"Catalogue entry {i:04}"
-            ui.Thread(ui.SHOP,f"12345678-0000-4000-8000-{i:012}",name).you(name).says("Recorded").write()
+            answer={1:"The blue narwhal is in stock.",4998:"The red kite is back in stock."}.get(i,"Recorded")
+            ui.Thread(ui.SHOP,f"12345678-0000-4000-8000-{i:012}",name).you(name).says(answer).write()
     if os.getenv("BUILD_MODE")=="states":
         ssh=ui.HOME/"bin/ssh"
         assert " " not in str(ssh)
