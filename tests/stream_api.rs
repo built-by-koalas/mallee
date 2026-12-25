@@ -445,3 +445,32 @@ fn standalone_agent_prompt_points_to_live_tab() {
     driver.terminal(json!({"op":"terminate","tab":tab["id"]}));
     assert_eq!(observer.next()["params"]["updates"][0]["data"], json!([]));
 }
+
+#[test]
+fn workspace_observer_can_refresh_documents_without_polling() {
+    let h = Host::start("--ws", false);
+    let info = h.next();
+    let mut a = Peer::open(&info);
+    let mut b = Peer::open(&info);
+    let first = b.sub("workspace", Value::Null);
+    let old = &first["updates"][0]["data"]["documents"];
+    assert!(old.is_string());
+    a.call(
+        "call",
+        json!({"op":"note","action":{"op":"write","slug":"shared","base":0,"body":"available"}}),
+    );
+    loop {
+        let next = b.next();
+        if next["params"]["updates"][0]["data"]["documents"]
+            .as_str()
+            .is_some_and(|d| old != d)
+        {
+            break;
+        }
+    }
+    let read = b.call(
+        "call",
+        json!({"op":"note","action":{"op":"read","slug":"shared","peek":true}}),
+    );
+    assert_eq!(read["note"]["body"], "available", "{read}");
+}

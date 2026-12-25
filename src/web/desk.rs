@@ -38,7 +38,7 @@ impl Drop for Desk {
 }
 
 impl Desk {
-    fn open() -> Result<Self, String> {
+    fn open(root: &std::path::Path) -> Result<Self, String> {
         // Share retry keys and thread ownership across connections to this host.
         static SERVER: OnceLock<Result<Arc<Server>, String>> = OnceLock::new();
         let server = SERVER
@@ -51,7 +51,7 @@ impl Desk {
             })
             .clone()?;
         let name = http::key()?;
-        let (mut child, stream) = begin(&name, server.takes_now())?;
+        let (mut child, stream) = begin(&name, server.takes_now(), Some(root))?;
         let out = child.stdout.take().unwrap();
         let _errors = alone::last_words(child.stderr.take().unwrap());
         let (send, events) = mpsc::sync_channel(256);
@@ -67,7 +67,7 @@ impl Desk {
             events,
         };
         std::thread::spawn(move || {
-            hear(&stream, out, &name, &server.words, send);
+            hear_with(&stream, out, &name, &server.words, send, true);
             server.gone(&name, &stream);
             ended(&mut child);
             server.ending.lock().unwrap().remove(&name);
@@ -85,12 +85,16 @@ impl Desk {
     }
 }
 
-pub(crate) fn execute(slot: &mut Option<Desk>, action: Action) -> Result<Value, String> {
+pub(crate) fn execute(
+    root: &std::path::Path,
+    slot: &mut Option<Desk>,
+    action: Action,
+) -> Result<Value, String> {
     if matches!(action, Action::Connect) {
         if slot.is_some() {
             return Err("Session already open".into());
         }
-        let d = Desk::open()?;
+        let d = Desk::open(root)?;
         let hello = d.next(10000)?.ok_or("Session startup timed out")?;
         if hello["event"] != "hello" {
             return Err("Session did not start".into());

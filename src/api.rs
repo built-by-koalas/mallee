@@ -249,6 +249,10 @@ pub struct Workspace {
     pub threads: Vec<Thread>,
     pub recipients: Vec<PaneTarget>,
     pub tasks: Vec<board::Task>,
+    #[serde(default)]
+    pub jobs: Option<Vec<crate::job::Job>>,
+    #[serde(default)]
+    pub documents: String,
     pub runs: Vec<factory::Run>,
     pub links: Vec<artifacts::Link>,
     pub terminals: Vec<terminal::Shared>,
@@ -392,7 +396,19 @@ impl Backend {
         } else {
             vec![]
         };
+        let dir = artifacts::Store::directory(&self.root)?;
         let workspace = Workspace {
+            jobs: workspace::jobs_in(&root).ok(),
+            documents: stamp(&(
+                crate::notes::stamp(&dir.join("mallee-notes"), None),
+                crate::notes::stamp(&crate::notes::global_dir(), None),
+                crate::notes_view::document_stamp(
+                    &dir.join("mallee-designs"),
+                    None,
+                    "designs.db",
+                    ".mled",
+                ),
+            ))?,
             recipients: recipients(&root).into_iter().map(|(t, _)| t).collect(),
             tasks: board::read(&board::file(&root)),
             projects,
@@ -414,9 +430,11 @@ impl Backend {
     }
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
-            Command::Desk { action } => {
-                Reply::Desk(crate::web::desk::execute(&mut self.desk, action)?)
-            }
+            Command::Desk { action } => Reply::Desk(crate::web::desk::execute(
+                &self.root,
+                &mut self.desk,
+                action,
+            )?),
             Command::Note { mine, action } => Reply::Document(action.execute(&self.root, mine)?),
             Command::Design { action } => Reply::Document(action.execute(&self.root)?),
             Command::Team { log, action } => Reply::Team(action.execute(log)?),

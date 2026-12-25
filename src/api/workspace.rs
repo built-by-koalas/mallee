@@ -97,6 +97,10 @@ pub enum Action {
     },
 }
 
+pub(super) fn jobs_in(wt: &str) -> Result<Vec<crate::job::Job>,String>{
+ Ok(jobs::list()?.into_iter().filter(|j| j.run.wt == wt).collect())
+}
+
 impl Action {
     pub(super) fn execute(self, root: &Path) -> Result<Value, String> {
         let wt = root.to_str().ok_or("Invalid workspace")?;
@@ -161,7 +165,7 @@ impl Action {
                     .collect(),
             ),
             Self::Inbox => json!(alone::inbox(&[wt.to_string()])),
-            Self::Jobs => json!(jobs::list()?.into_iter().filter(|j| j.run.wt == wt).collect::<Vec<_>>()),
+            Self::Jobs => json!(jobs_in(wt)?),
             Self::Launch { name, argv, cwd } => json!(jobs::launch(wt, &name, Some(cwd.as_deref().unwrap_or(".")), &[], &argv)?),
             Self::Logs { name, run } => json!(jobs::output(&current(&name, &run)?, "-")?),
             Self::History { name, run } => json!(jobs::history(&current(&name, &run)?)?),

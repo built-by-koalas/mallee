@@ -1331,7 +1331,7 @@ impl Server {
                 // (tried again by itself it would be refused for ever)
                 Err(json!({"event": "over", "code": "windows", "error": format!("Mallee is open in {WINDOWS} windows already. Close one of them first.")}))
             } else {
-                begin(tab, self.takes_now()).map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
+                begin(tab, self.takes_now(), None).map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
             }
         };
         let (mut child, stream) = match started {
@@ -1396,11 +1396,13 @@ impl Server {
     }
 }
 
-fn begin(tab: &str, takes: Option<&'static [&'static str]>) -> Result<(Child, Arc<Stream>), String> {
+fn begin(tab: &str, takes: Option<&'static [&'static str]>, root: Option<&std::path::Path>) -> Result<(Child, Arc<Stream>), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
     // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
     // on their way are said. In the terminal's group they could stay half typed
-    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions", "--web"]).process_group(0)
+    let mut command = Command::new(exe);
+    if let Some(root) = root { command.current_dir(root); }
+    let mut child = command.args(["connect", "--koala", "--sessions", "--web"]).process_group(0)
         // (`mallee web` can be started over ssh itself: its child is this computer's browser's all the same)
         .env_remove("SSH_CONNECTION").env_remove("SSH_ORIGINAL_COMMAND")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
@@ -1514,7 +1516,13 @@ fn layout_told(source: &str, write: &str) -> Value {
 
 /// All the child says, until it ends or nobody takes it.
 fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>) {
+    hear_with(stream, out, name, words, send, false)
+}
+
+fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>, headless: bool) {
     let send = Arc::new(send);
+    // An API caller waiting for a reply cannot drain its own queue. Disconnect on overflow.
+    let offer = |line| if headless { send.try_send(line).is_ok() } else { send.send(line).is_ok() };
     let mut out = BufReader::new(out);
     let mut line = String::new();
     let mut first = true;
@@ -1538,7 +1546,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             let file = |name: &str| std::fs::read_to_string(crate::config_file(name)).unwrap_or_default();
             hello["layout"] = layout_told(&file("tui.toml"), &file("write"));
             // only this computer's threads
-            if send.send(hello.to_string()).is_err() || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
+            if !offer(hello.to_string()) || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
             continue;
         }
         let Ok(head) = serde_json::from_str::<Line>(&line) else { continue };
@@ -1614,7 +1622,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             }
             _ => continue,
         };
-        if send.send(told).is_err() { return; }
+        if !offer(told) { return; }
     }
 }
 
