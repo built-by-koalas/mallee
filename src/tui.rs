@@ -1,6 +1,7 @@
 //! Personal terminal layout. The old width and composer files supply defaults until a field is
 //! set in tui.toml.
 use crate::config_file;
+pub mod settings;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -184,7 +185,7 @@ pub struct Layout {
     pub hints: bool,
     pub mode: Mode,
     pub new_layout: bool,
-    pub notices: mallee::api::news::Notices,
+    pub notices: crate::api::news::Notices,
     /// Esc at rest reads the thread, or edits the message, with vim's keys
     pub vim_keys: bool,
     pub width: u16,
@@ -286,7 +287,7 @@ pub fn parse(text: &str) -> Result<Layout, String> {
     if l.questions.rows != 0 && !(6..=40).contains(&l.questions.rows) {
         return Err("tui.toml · questions.rows needs 6–40 rows or 0 for auto".into());
     }
-    if !l.accent.is_empty() && mallee::look::rgb(&l.accent).is_none() {
+    if !l.accent.is_empty() && crate::look::rgb(&l.accent).is_none() {
         return Err("tui.toml · accent needs #rrggbb".into());
     }
     for thread in [&l.canvas, &l.chat] {
@@ -325,7 +326,7 @@ fn edited(text: &str, before: &Layout, after: &Layout) -> Result<String, String>
     let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| e.to_string())?;
     let old = toml::Table::try_from(before).map_err(|e| e.to_string())?;
     let new = toml::Table::try_from(after).map_err(|e| e.to_string())?;
-    mallee::patch::patch(doc.as_table_mut(), &old, &new)?;
+    crate::patch::patch(doc.as_table_mut(), &old, &new)?;
     let out = doc.to_string();
     if &parse(&out)? != after { return Err("Could not preserve the layout. Reload and try again.".into()); }
     Ok(out)
@@ -338,18 +339,35 @@ struct Undo {
     saved: String,
 }
 
-fn lock_layout(text: &str) -> Result<fs::File, String> {
+fn lock_file() -> Result<fs::File, String> {
     let file = config_file("tui.toml");
     let dir = file.parent().unwrap();
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let lock = fs::File::open(dir).map_err(|e| e.to_string())?;
-    lock.try_lock().map_err(|_| "Layout is being saved. Try again.".to_string())?;
+    let start = std::time::Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed().as_millis() < 500 =>
+                std::thread::sleep(std::time::Duration::from_millis(5)),
+            Err(_) => return Err("Layout is being saved. Try again.".into()),
+        }
+    }
     if file.is_symlink() { return Err("Edit the linked tui.toml directly".into()); }
+    Ok(lock)
+}
+
+fn lock_layout(text: &str) -> Result<fs::File, String> {
+    let lock = lock_file()?;
     if source()? != text { return Err("tui.toml changed elsewhere. Cancel and reopen Layout.".into()); }
     Ok(lock)
 }
 
-pub(crate) fn replace(name: &str, data: &[u8]) -> Result<(), String> {
+pub fn review_diff(split: bool) -> Result<(), String> {
+    replace("review-diff", if split { b"split\n" } else { b"unified\n" })
+}
+
+fn replace(name: &str, data: &[u8]) -> Result<(), String> {
     let file = config_file(name);
     if file.is_symlink() { return Err(format!("Edit the linked {name} directly")); }
     let dir = file.parent().unwrap();
@@ -364,6 +382,10 @@ pub fn save(text: &str, before: &Layout, after: &Layout) -> Result<(), String> {
     let saved = edited(text, before, after)?;
     if saved == text { return Ok(()); }
     let _lock = lock_layout(text)?;
+    save_locked(text, saved)
+}
+
+fn save_locked(text: &str, saved: String) -> Result<(), String> {
     let previous = config_file("tui.toml").exists().then(|| text.to_owned());
     let undo = Undo { previous, saved };
     replace("tui.undo.json", &serde_json::to_vec(&undo).map_err(|e| e.to_string())?)?;
@@ -384,6 +406,10 @@ fn previous(text: &str) -> Result<Option<String>, String> {
 
 pub fn undo(text: &str) -> Result<Layout, String> {
     let _lock = lock_layout(text)?;
+    restore_locked(text)
+}
+
+fn restore_locked(text: &str) -> Result<Layout,String> {
     let old = previous(text)?;
     let layout = parse(old.as_deref().unwrap_or_default())?;
     if let Some(old) = old {
@@ -472,7 +498,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             use std::os::unix::process::CommandExt;
             let err = std::process::Command::new("python3")
                 .args(["-I", "-u", "-c", include_str!("../tests/tui_terminal.py")])
-                .arg(mallee::executable().map_err(|e| e.to_string())?)
+                .arg(crate::executable().map_err(|e| e.to_string())?)
                 .arg(if layout.questions.preview() { "preview" } else { "direct" })
                 .stdin(std::process::Stdio::null())
                 .exec();
@@ -616,6 +642,10 @@ impl Editor {
     }
 
     fn rows_for(&self, layout: &Layout, page: Page) -> Result<Vec<Row>, String> {
+        Self::fields(layout, page, &self.tools, &self.events)
+    }
+
+    fn fields(layout: &Layout, page: Page, tools: &BTreeSet<String>, events: &BTreeSet<String>) -> Result<Vec<Row>, String> {
         let mut rows = Vec::new();
         let section = match page {
             Page::Window => "",
@@ -635,14 +665,14 @@ impl Editor {
         }
         if matches!(page, Page::Canvas | Page::Chat) {
             let rules = values[section]["tool"].as_table().ok_or("Missing tool rules")?;
-            for name in &self.tools {
+            for name in tools {
                 let value = rules.get(name).and_then(toml::Value::as_str).unwrap_or("inherit");
                 rows.push(Row { label: name.clone(), path: format!("{section}.tool.{name}"), value: value.into(),
                     choices: &["inherit", "folded", "expanded", "hidden", "text", "markdown", "diff"] });
             }
-            let events = values[section]["event"].as_table().ok_or("Missing event rules")?;
-            for name in &self.events {
-                let value = events.get(name).and_then(toml::Value::as_str).unwrap_or("inherit");
+            let rules = values[section]["event"].as_table().ok_or("Missing event rules")?;
+            for name in events {
+                let value = rules.get(name).and_then(toml::Value::as_str).unwrap_or("inherit");
                 rows.push(Row { label: format!("Event · {name}"), path: format!("{section}.event.{name}"), value: value.into(),
                     choices: &["inherit", "text", "markdown", "diff"] });
             }
@@ -722,7 +752,7 @@ mod tests {
     fn notices_default_to_inside_only_and_keep_comments() {
         let source = "[notices]\nasks = true # questions\n";
         let initial = parse(source).unwrap();
-        assert_eq!(initial.notices, mallee::api::news::Notices::default());
+        assert_eq!(initial.notices, crate::api::news::Notices::default());
         let next = set(&initial, &["notices.asks","false","notices.out","true"]).unwrap();
         let saved = edited(source,&initial,&next).unwrap();
         assert!(saved.contains("# questions"));

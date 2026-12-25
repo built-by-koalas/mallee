@@ -264,27 +264,21 @@ impl Action {
                 let exe = exe.to_str().ok_or("Invalid CLI path")?;
                 json!(crate::terminal::launch(root, &["/usr/bin/env".into(), "-u".into(), "TMUX".into(), "-u".into(), "TMUX_PANE".into(), exe.into(), "popup".into(), "open".into(), name])?)
             }
-            Self::Popups | Self::Layout | Self::Keys | Self::SaveLayout { .. } | Self::UndoLayout => {
+            Self::Layout => Value::String(crate::tui::settings::legacy(None,false)?),
+            Self::SaveLayout { settings } => {
+                let args=settings.into_iter().flat_map(|(id,value)|[id,value]).collect();
+                Value::String(crate::tui::settings::legacy(Some(args),false)?)
+            }
+            Self::UndoLayout => Value::String(crate::tui::settings::legacy(None,true)?),
+            Self::Popups | Self::Keys => {
                 // Configuration validation and undo live in the CLI alongside the bindings.
                 let mut cli = std::process::Command::new(crate::executable().map_err(super::err)?);
                 match self {
                     Self::Popups => {
                         cli.args(["popup", "list"]);
                     }
-                    Self::Layout => {
-                        cli.args(["layout", "show"]);
-                    }
                     Self::Keys => {
                         cli.args(["keys", "show"]);
-                    }
-                    Self::SaveLayout { settings } => {
-                        cli.args(["layout", "set"]);
-                        for (key, value) in settings {
-                            cli.args([key, value]);
-                        }
-                    }
-                    Self::UndoLayout => {
-                        cli.args(["layout", "undo"]);
                     }
                     _ => unreachable!(),
                 }

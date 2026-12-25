@@ -1,4 +1,4 @@
-use mallee::keys::{PREFIX, WORKSPACE_PREFIX, file, source, effective};
+use crate::keys::{PREFIX, WORKSPACE_PREFIX, file, source, effective};
 
 /// "Edit keys…": the file, written with a guide first if there is none, opened in the text editor
 /// (macOS's open -t, else xdg-open). What was done, said; saved, it is read again at once.

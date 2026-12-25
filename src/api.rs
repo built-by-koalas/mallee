@@ -57,6 +57,7 @@ const METHODS: &[&str] = &[
     "used",
     "limits",
     "looks",
+    "settings", "set", "undo_setting",
     "news",
     "popups",
     "popup",
@@ -97,6 +98,9 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Settings { words: Option<String> },
+    Set { id: String, value: String },
+    UndoSetting,
     Graph { of: graph::GraphOf },
     GraphControl { run: String, revision: String, action: graph::GraphAction },
     GraphStart { of: graph::GraphOf, revision: String, request: String, origin_thread: Option<ThreadKey> },
@@ -369,6 +373,8 @@ pub struct App {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Workspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_revision: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub side_revisions: BTreeMap<String, String>,
@@ -413,6 +419,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Settings { pages: Vec<crate::tui::settings::SettingsPage>, problem: Option<String>, can_undo: bool },
     Graph(Box<graph::Graph>),
     Documents(Vec<documents::Summary>),
     CheckoutDiff(remarks::CheckoutDiff),
@@ -480,6 +487,7 @@ pub enum Outcome {
     Error { code: String, message: String },
 }
 pub struct Backend {
+    pub(crate) last_layout: Option<crate::tui::Layout>,
     pub(crate) notices: news::Client,
     all: bool,
     background: Option<side::Background>,
@@ -498,6 +506,7 @@ impl Backend {
             return Err("Expected a workspace directory".into());
         }
         Ok(Self {
+            last_layout: None,
             all: false,
             background: None,
             notices: news::Client::default(),
@@ -595,6 +604,7 @@ impl Backend {
             None
         };
         let workspace = Workspace {
+            settings_revision: crate::tui::source().ok().map(|text| crate::notes::hash(text.as_bytes())),
             action_revision,
             side_revisions,
             jobs: workspace::jobs_in(&root).ok(),
@@ -635,6 +645,15 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Settings { words } => self.settings(words)?,
+            Command::Set { id, value } => {
+                crate::tui::settings::change(&[id,value])?;
+                self.settings(None)?
+            }
+            Command::UndoSetting => {
+                crate::tui::settings::restore()?;
+                self.settings(None)?
+            }
             Command::GraphControl { run, revision, action } =>
                 Reply::Graph(Box::new(self.graph_control(run,revision,action)?)),
             Command::GraphStart { of, revision, request, origin_thread } =>

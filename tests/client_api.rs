@@ -2535,3 +2535,42 @@ fn news_routes_a_run_to_one_window_and_skips_reconnects() {
     c.call(json!({"op":"looks","thread":"other"}));
     assert_eq!(c.call(news),json!([]));
 }
+
+#[test]
+fn settings_round_trip_and_two_concurrent_clients() {
+    let (home, root) = project();
+    let dir = home.path().join("mallee");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tui.toml");
+    std::fs::write(&path, "# keep this\nnew-layout = true\n").unwrap();
+    let mut a = Client::at(&root,home.path());
+    let mut b = Client::at(&root,home.path());
+    let read = json!({"op":"settings"});
+    let set = |id:&str,value:&str|json!({"op":"set","id":id,"value":value});
+    let initial = a.call(read.clone());
+    let pages = initial["pages"].as_array().unwrap();
+    assert_eq!(pages.iter().map(|p|p["name"].as_str().unwrap()).collect::<Vec<_>>(),["Window","Canvas","Chat","Notices","Questions"]);
+    let value = |settings:&Value,id:&str| settings["pages"].as_array().unwrap().iter()
+        .flat_map(|p|p["rows"].as_array().unwrap()).find(|r|r["id"]==id).unwrap()["value"].clone();
+    for row in pages.iter().flat_map(|p|p["rows"].as_array().unwrap()) {
+        let id=row["id"].as_str().unwrap();
+        let next=row["choices"].as_array().unwrap().iter().find(|pair|pair[0]!=row["value"]).unwrap()[0].as_str().unwrap();
+        let changed=a.call(set(id,next));
+        assert_eq!(value(&changed,id),next,"{id}");
+        let restored=a.call(json!({"op":"undo_setting"}));
+        assert_eq!(value(&restored,id),row["value"],"{id}");
+    }
+    std::thread::scope(|s|{
+        s.spawn(||a.call(set("sidebar-width","43")));
+        s.spawn(||b.call(set("theme","light")));
+    });
+    let saved=a.call(read.clone());
+    assert_eq!(value(&saved,"sidebar-width"),"43");
+    assert_eq!(value(&saved,"theme"),"light");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("# keep this"));
+    assert!(b.request(set("sidebar-width","1")).get("error").is_some());
+    std::fs::write(&path,"# bad\ntheme = ]\n").unwrap();
+    let failed=a.call(read);
+    assert!(failed["problem"].as_str().unwrap().contains("Line 2"),"{:?}",failed["problem"]);
+    assert_eq!(value(&failed,"theme"),"light");
+}

@@ -42,6 +42,8 @@ pub mod impact;
 pub mod job;
 pub mod jobs;
 pub mod keys;
+pub mod key_cli;
+pub mod tui;
 mod koala;
 mod ends;
 mod find;

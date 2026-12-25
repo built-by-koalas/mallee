@@ -21,7 +21,7 @@ mod frame;
 mod grid;
 mod hosted;
 mod in_hand;
-mod key_cli;
+use mallee::key_cli;
 use mallee::keys;
 mod nav;
 mod next;
@@ -36,7 +36,7 @@ mod stop_all;
 mod subs;
 mod tabs;
 mod terminals;
-mod tui;
+use mallee::tui;
 mod update;
 mod usage_cmd;
 mod view;
@@ -7900,7 +7900,7 @@ impl App {
                 review::Out::Stay => {}
                 review::Out::Pass => r.pick_reviewer(&self.session.agents),
                 review::Out::Split => {
-                    if let Err(e) = tui::replace("review-diff", if r.split { b"split\n" } else { b"unified\n" }) {
+                    if let Err(e) = tui::review_diff(r.split) {
                         r.note = format!("could not save diff layout: {e}");
                     }
                 }
