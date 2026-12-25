@@ -12,6 +12,7 @@ pub enum Topic {
     Workspace,
     Workflows,
     Git,
+    Files,
     Notifications,
 }
 
@@ -21,6 +22,11 @@ pub enum Update {
     Workspace(Box<Workspace>),
     Workflows(Vec<App>),
     Git(Option<Git>),
+    Files {
+        paths: BTreeSet<String>,
+        rescan: bool,
+        watching: bool,
+    },
     Notifications(Vec<Notice>),
     Unavailable(String),
     Recovered,
@@ -30,6 +36,7 @@ impl Update {
         Some(match self {
             Self::Workspace(_) => Topic::Workspace,
             Self::Workflows(_) => Topic::Workflows,
+            Self::Files { .. } => Topic::Files,
             Self::Git(_) => Topic::Git,
             Self::Notifications(_) => Topic::Notifications,
             Self::Recovered | Self::Unavailable(_) => return None,
@@ -87,11 +94,20 @@ impl History {
         let key = update.topic();
         let bytes = serde_json::to_vec(&update).map_err(err)?;
         let hash = crate::notes::hash(&bytes);
-        if self.state.get(&key).is_some_and(|(old, _)| *old == hash) {
+        if key != Some(Topic::Files) && self.state.get(&key).is_some_and(|(old, _)| *old == hash) {
             return Ok(());
         }
         let value = Arc::new(update);
-        self.state.insert(key, (hash, value.clone()));
+        // Paths invalidate cached entries. A fresh snapshot must invalidate the entire listing.
+        let snapshot = match value.as_ref() {
+            Update::Files { watching, .. } => Arc::new(Update::Files {
+                paths: BTreeSet::new(),
+                rescan: true,
+                watching: *watching,
+            }),
+            _ => value.clone(),
+        };
+        self.state.insert(key, (hash, snapshot));
         self.seq += 1;
         self.bytes += bytes.len();
         self.log.push_back((self.seq, bytes.len(), value));
@@ -162,11 +178,23 @@ impl Feed {
         std::thread::Builder::new()
             .name("workspace-stream".into())
             .spawn(move || {
+                let pending = Arc::new(Mutex::new(Some(BTreeSet::new())));
+                let watcher = watch(&backend.root, pending.clone());
+                let mut initial = true;
                 let mut failed = false;
                 while let Some(shared) = weak.upgrade() {
                     let sample = sample(&mut backend);
                     let mut history = shared.history.lock().unwrap();
                     let before = history.seq;
+                    let files = pending.lock().unwrap().replace(BTreeSet::new());
+                    if initial || files.as_ref().is_none_or(|p| !p.is_empty()) {
+                        let _ = history.publish(Update::Files {
+                            watching: watcher.is_some(),
+                            rescan: initial || files.is_none(),
+                            paths: files.unwrap_or_default(),
+                        });
+                        initial = false;
+                    }
                     match sample {
                         Ok(mut updates) => {
                             if failed {
@@ -223,6 +251,49 @@ impl Subscription {
             history = shared.ready.wait_timeout(history, left).unwrap().0;
         }
     }
+}
+
+// Coalesce file invalidations. A burst or OS overflow requires a fresh listing.
+fn watch(
+    root: &std::path::Path,
+    pending: Arc<Mutex<Option<BTreeSet<String>>>>,
+) -> Option<notify::RecommendedWatcher> {
+    use notify::Watcher;
+    let base = root.to_owned();
+    let mut watcher = notify::RecommendedWatcher::new(
+        move |result: notify::Result<notify::Event>| {
+            let mut guard = pending.lock().unwrap();
+            let Some(paths) = guard.as_mut() else { return };
+            let Ok(event) = result else {
+                *guard = None;
+                return;
+            };
+            if event.need_rescan() {
+                *guard = None;
+                return;
+            }
+            if event.kind.is_access() {
+                return;
+            }
+            for path in event.paths {
+                let Ok(relative) = path.strip_prefix(&base) else {
+                    continue;
+                };
+                if relative.starts_with(".git") {
+                    continue;
+                }
+                if paths.len() >= 256 || relative.as_os_str().is_empty() {
+                    *guard = None;
+                    return;
+                }
+                paths.insert(relative.to_string_lossy().into_owned());
+            }
+        },
+        notify::Config::default().with_follow_symlinks(false),
+    )
+    .ok()?;
+    watcher.watch(root, notify::RecursiveMode::Recursive).ok()?;
+    Some(watcher)
 }
 
 fn sample(backend: &mut Backend) -> Result<Vec<Update>> {

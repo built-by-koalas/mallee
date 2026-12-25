@@ -11,12 +11,13 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
-pub mod stream;
 pub mod rpc;
+pub mod stream;
 pub const VERSION: u32 = 1;
 const METHODS: &[&str] = &[
     "hello",
     "sync",
+    "files",
     "thread",
     "draft",
     "edit",
@@ -42,6 +43,7 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Hello,
+    Files,
     Repository {
         action: Repository,
     },
@@ -243,6 +245,7 @@ pub struct Changes {
 pub enum Reply {
     Hello { methods: Vec<String>, version: u32 },
     Changes(Box<Changes>),
+    Files(Vec<String>),
     Turns(Vec<readers::Turn>),
     Screen(String),
     Workflows(factory::Listing),
@@ -410,6 +413,11 @@ impl Backend {
                 }
                 Repository::Stop { run } => Reply::Run(Box::new(factory::stop(&self.root, &run)?)),
             },
+            Command::Files => Reply::Files(if crate::notes::repo_dir_in(&self.root).is_some() {
+                crate::alone::checkout_files(&self.root)?
+            } else {
+                crate::alone::files_under(&self.root)
+            }),
             Command::Sync { cursor } => Reply::Changes(Box::new(self.sync(cursor)?)),
             Command::Thread { agent, id, cwd } => {
                 if !session::project_checkouts(self.root.to_str().ok_or("Invalid root")?)

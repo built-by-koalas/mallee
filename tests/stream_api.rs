@@ -327,3 +327,33 @@ fn live_gatherly_reconnect() {
         }
     }
 }
+
+#[test]
+fn files_outside_git_are_invalidated_twice() {
+    let h = Host::new("--ws");
+    let info = h.next();
+    let mut p = Peer::open(&info);
+    let initial = p.sub("files", Value::Null);
+    assert_eq!(initial["updates"][0]["data"]["watching"], true);
+    for data in ["one", "two"] {
+        std::fs::write(h.root.join("chapter.txt"), data).unwrap();
+        loop {
+            let v = p.next();
+            let files = &v["params"]["updates"][0]["data"];
+            if files["rescan"] == true
+                || files["paths"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("chapter.txt"))
+            {
+                break;
+            }
+        }
+    }
+    assert!(
+        p.call("call", json!({"op":"files"}))
+            .as_array()
+            .unwrap()
+            .contains(&json!("chapter.txt"))
+    );
+}
