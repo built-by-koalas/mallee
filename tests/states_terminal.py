@@ -1,0 +1,64 @@
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside]"""
+import sys
+from frame_terminal import ui
+
+
+def play():
+    ui.COLS=int(sys.argv[2])
+    ui.ROWS=50 if ui.COLS==200 else 30
+    ui.make_home()
+    s=ui.new_frame(outside="--outside" in sys.argv)
+    try:
+        s.keys("lit:Keep this draft","C-k","lit:zzzxxyy")
+        s.wait("Nothing matches.",secs=6)
+        s.keys("C-u","lit:Tasks")
+        s.wait("Tasks",secs=6)
+        s.shot("search")
+        s.keys("Escape")
+        s.wait("Keep this draft",gone="Enter open",secs=5)
+        s.keys("C-z",",")
+        s.wait("Sidebar side",secs=8)
+        s.shot("settings")
+        def click(text):
+            y,line=next((n,line) for n,line in enumerate(s.text().splitlines(),1) if text in line)
+            x=line.index(text)+2
+            s.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+        s.keys("Tab")
+        s.wait("[Canvas]",secs=5)
+        click("Questions")
+        s.wait("[Questions]",secs=5)
+        s.keys("lit:\x1b[200~notfoundzz\x1b[201~")
+        s.wait("Nothing matches.",secs=6)
+        s.keys("C-u")
+        s.keys("lit:notices.asks")
+        s.wait("Notices · Questions",secs=5)
+        def enabled():
+            return ui.run_api(op="settings",words="notices.asks")["pages"][0]["rows"][0]["value"]
+        before=enabled()
+        s.keys("Right")
+        assert enabled()!=before
+        s.shot("notices")
+        ui.run_api(op="set",id="notices.asks",value=before)
+        s.wait("‹ on ›" if before=="true" else "‹ off ›",secs=1)
+        s.keys("C-u")
+        s.wait("Sidebar side",secs=5)
+        s.keys("Escape","C-k","lit:Machines")
+        s.wait("Page",secs=6)
+        click("Page")
+        s.wait("This Mac",secs=6)
+        s.keys("Enter")
+        s.wait("Add a project",secs=5)
+        s.shot("machines")
+        print("Search, settings, cross-client change, machines",ui.COLS)
+    finally:
+        s.close()
+
+
+if __name__=="__main__":
+    with ui.TEMP:
+        try:
+            play()
+        finally:
+            for socket in [*ui.ROOT.glob("tmux-*/mallee-ui-*"),*ui.ROOT.rglob("pty-*"),ui.SOCK,ui.HOME/"private.sock"]:
+                if socket.is_socket():
+                    ui.sh("tmux","-S",str(socket),"kill-server",env=ui.env(),check=False)

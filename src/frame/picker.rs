@@ -135,7 +135,6 @@ impl App {
         match opens {
             Opens::Tab { tab: Tab::Page { page } } => match page {
                 Page::Worktrees => self.leader_key('p'),
-                Page::Machines => self.open_places(),
                 Page::Agents => self.leader_key('l'),
                 other => self.frame_choose(Target::Tool(other)),
             },

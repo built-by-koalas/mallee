@@ -1,5 +1,6 @@
 //! The opt-in terminal frame. Only focus, the sidebar cursor and hit targets live here.
 mod begin;
+mod panels;
 mod around;
 mod program;
 mod tasks;
@@ -52,6 +53,7 @@ enum Request {
     Fold(String, bool),
 }
 struct Snapshot {
+    machines: Vec<mallee::api::machines::Machine>,
     around: around::Around,
     tasks: Result<Vec<mallee::api::inbox::Task>,String>,
     builder: Result<Option<builder::View>,String>,
@@ -190,9 +192,7 @@ impl Worker {
                         }
                     };
                     local = Some(panes.clone());
-                    let Reply::Side(rows) = backend.execute(Command::Side { group: None })? else {
-                        return Err("Expected sidebar rows.".into());
-                    };
+                    let (rows,machines) = backend.side_and_machines()?;
                     let thread = match current(&panes.left) {
                         Some(Tab::Thread(t)) => Some(t.clone()),
                         _ => None,
@@ -253,7 +253,7 @@ impl Worker {
                     let builder = builder::read(&mut backend, &panes);
                     let around=watch.read(&mut backend, if covered {None} else {at.tab.as_ref()})?;
                     let tasks=tasks::read(&mut backend,&root,&panes);
-                    Ok(Snapshot { tasks, around, builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
+                    Ok(Snapshot { machines, tasks, around, builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
                 let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty() || d.runs.active()) {
                     Duration::from_millis(500)
@@ -306,6 +306,7 @@ enum Target {
 }
 #[derive(Default)]
 pub(super) struct Window {
+    panel: Option<panels::Panel>,
     around: around::Local,
     program: program::Local,
     tasks: tasks::Local,
@@ -408,6 +409,13 @@ fn label(tab: &Tab, rows: &[Row]) -> String {
     }
 }
 impl App {
+    pub(super) fn draw_panel(&mut self, f: &mut Frame) { panels::draw(&mut self.frame, f); }
+    pub(super) fn machine_data(&self) -> Option<(&[mallee::api::machines::Machine], &[Row])> {
+        self.frame.data.as_ref().map(|d| (d.machines.as_slice(), d.rows.as_slice()))
+    }
+    pub(super) fn machine_thread(&mut self, thread: mallee::api::ThreadKey) {
+        self.frame_choose(Target::Open(Tab::Thread(thread)));
+    }
     pub(super) fn uses_frame(&self) -> bool {
         self.layout.new_layout
             && !self.dash
@@ -593,6 +601,7 @@ impl App {
         if self.frame.around.expired(){self.session.dirty=true;}
         self.usage_tick();
         self.task_tick();
+        self.panel_tick();
         self.program_tick();
         self.builder_tick();
         self.run_tick();
@@ -738,13 +747,11 @@ impl App {
                 self.frame.right = false;
                 self.frame.picker = None;
             }
-            Target::Search => self.open_palette(),
+            Target::Search => self.open_panel(false),
             Target::Notice => self.open_notice(),
             Target::Inbox => self.frame_choose(Target::Tool(Page::Inbox)),
             Target::Koala => self.koala_agent(),
-            Target::Settings => {
-                self.open_page(&pages::Kind::Settings);
-            }
+            Target::Settings => self.open_panel(true),
             Target::Tool(Page::Files) => {
                 self.toggle_right();
                 self.select_right(crate::right::Section::Files);
@@ -903,6 +910,10 @@ impl App {
             return false;
         }
         if self.frame.program.show && !self.prefix { return self.program_key(key); }
+        if !self.prefix && !self.leader && key.code == Char('k') && key.modifiers == ratatui::crossterm::event::KeyModifiers::CONTROL {
+            self.open_panel(false);
+            return true;
+        }
         if self.frame.docs.editing() && self.frame.right && !self.frame.program.show {
             self.frame_doc_key(key);
             return true;
@@ -1108,7 +1119,8 @@ impl App {
             "workspace.review" => self.frame_choose(Target::Tool(Page::Changes)),
             "workspace.jobs" => self.frame_choose(Target::Tool(Page::Jobs)),
             "workspace.usage" => self.frame_choose(Target::Tool(Page::Usage)),
-            "workspace.find" | "pane.commands" => self.open_palette(),
+            "workspace.find" | "pane.commands" => self.open_panel(false),
+            "workspace.layout" => self.open_panel(true),
             "pane.all_documents" => self.frame_choose(Target::Add(true)),
             "pane.new_tab" => self.frame_choose(Target::Add(self.frame.right)),
             "pane.zoom" | "workspace.zoom" => self.frame.zoom = !self.frame.zoom,
@@ -1206,6 +1218,7 @@ impl App {
         }
     }
     pub(super) fn frame_mouse(&mut self, event: MouseEvent) -> bool {
+        if self.panel_mouse(event) { return true; }
         if self.frame.program.show && !self.prefix {self.program_mouse(event);return true;}
         if self.uses_frame() && (self.prefix || self.leader) {
             match event.kind {
@@ -1868,6 +1881,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
         decision::draw(app, f);
     }else if !app.frame.program.show {around::notice(app,f)}
     if app.frame.program.show {program::draw(app,f)}
+
 }
 #[test]
 fn frame_sizes() {

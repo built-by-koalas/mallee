@@ -186,7 +186,7 @@ SOCK = ROOT / "outer.sock"
 
 def env():
     node = os.path.dirname(shutil.which("node") or "/usr/bin/node")
-    return {"PATH": f"{HOME / 'bin'}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:{node}", "HOME": str(HOME), "TERM": "xterm-256color",
+    return {**({"NO_COLOR":"1"} if os.getenv("MALLEE_SCREENS_THEME")=="mono" else {}), "PATH": f"{HOME / 'bin'}:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:{node}", "HOME": str(HOME), "TERM": "xterm-256color",
             "XDG_CONFIG_HOME": str(HOME / "config"), "XDG_DATA_HOME": str(HOME / "data"), "XDG_CACHE_HOME": str(HOME / ".cache"),
             "MALLEE_MUX_TMUX_SOCKET": str(HOME / "private.sock"), "TMUX_TMPDIR": str(ROOT), "SHELL": "/bin/sh", "LANG": "en_US.UTF-8"}
 
@@ -826,7 +826,7 @@ for more in sorted(Path(__file__).resolve().parent.glob("scenes_*.py")):
 
 def new_frame(*, outside=False):
     settings = HOME / "config/mallee/tui.toml"
-    settings.write_text("new-layout = true\n")
+    settings.write_text("new-layout = true\n" + ('theme = "light"\n' if os.getenv("MALLEE_SCREENS_THEME")=="light" else ""))
     projects = HOME / "config/mallee/projects"
     projects.write_text(f"{SHOP}\n")
     for name in ("codex", "pi", "opencode", "agy", "grok"):
@@ -886,6 +886,26 @@ def interrupt_repair():
     act(op="create",id="sample",title="Empty search returns every product",fields={"goal":"Fix search"})
     stamp=run_api(op="preview",app="repair",record="sample",factory="work")["stamp"]
     act(op="start",id="sample",factory="work",request="start-sample",stamp=stamp)
+
+
+@scene
+def frame_settings():
+    s=new_frame()
+    s.keys("C-z",",")
+    s.wait("Sidebar side",secs=10)
+    s.shot("frame-settings")
+    s.keys("Escape","C-k","lit:Tasks")
+    s.wait("Tasks",secs=8)
+    s.wait("Enter open",secs=8)
+    s.shot("frame-find")
+    s.keys("C-u","lit:Machines")
+    s.wait("Page",secs=8)
+    s.keys("Enter")
+    s.wait("This Mac",secs=8)
+    s.keys("Enter")
+    s.wait("Add a project",secs=8)
+    s.shot("frame-machines")
+    return s
 
 
 @scene

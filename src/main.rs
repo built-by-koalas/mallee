@@ -7651,6 +7651,7 @@ impl App {
     }
 
     fn key(&mut self, key: KeyEvent) {
+        if self.panel_key(key) { return; }
         self.entered = key.code == KeyCode::Enter || !key.modifiers.contains(KeyModifiers::CONTROL)
             && (matches!(key.code, KeyCode::Char('0'..='9')) || self.keys.questions.action(key.code) == Some(KeyCode::Enter));
         if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc) || !key.modifiers.is_empty() {
@@ -9620,6 +9621,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if let Some(pick) = app.home_pick && !app.home_rows().contains(&pick) { app.home_pick = None; }
             if app.uses_frame() && (app.prefix || app.leader) { frame::menu(app, f); }
             else if app.prefix || app.leader || app.jobs.is_some() { view::workspace_popup(app, f); }
+            if app.uses_frame() { app.draw_panel(f); }
             if let Some(help) = &mut app.help { view::help(help, &app.keys, app.layout.vim_keys, f); }
             if let Some(edit) = &app.layout_edit { view::layout_editor(app, edit, f); }
             if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
@@ -9636,6 +9638,15 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
             }
             view::lit(f.buffer_mut());
+            if app.layout.new_layout && std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+                for cell in &mut f.buffer_mut().content {
+                    if !cell.symbol().starts_with('\u{10EEEE}') {
+                        cell.fg = ratatui::style::Color::Reset;
+                        cell.bg = ratatui::style::Color::Reset;
+                        cell.underline_color = ratatui::style::Color::Reset;
+                    }
+                }
+            }
         }).map_err(|e| e.to_string())?;
             app.on_screen();
         }
@@ -9757,7 +9768,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
                 Term::Key(key) if key.kind == KeyEventKind::Press && app.shell_key(key) => {}
-                Term::Paste(text) if app.program_paste(&text) || app.task_paste(&text) => {}
+                Term::Paste(text) if app.panel_paste(&text) || app.program_paste(&text) || app.task_paste(&text) => {}
                 Term::Paste(text) if app.builder_paste(&text) || app.run_paste(&text) || app.picker_paste(&text) || app.document_paste(&text) || app.changes_paste(&text) || app.decision_paste(&text) || app.shell_paste(&text) || app.begin_paste(&text) || app.frame_waiting() => {}
                 Term::Key(key) if key.kind == KeyEventKind::Press => {
                     if app.selection.take().is_some() && key.code == KeyCode::Esc { break; }
