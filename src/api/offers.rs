@@ -32,9 +32,29 @@ pub enum Opens {
     Agent { provider: String },
     Run { argv: Vec<String> },
     Shell { command: String },
+    Remote { machine: String, tool: RemoteTool, route: String },
 }
 
-fn editor() -> Option<Vec<String>> {
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteTool { Shell, Editor, Workspace }
+
+impl RemoteTool {
+    fn name(self) -> &'static str {
+        match self { Self::Shell => "shell", Self::Editor => "editor", Self::Workspace => "workspace" }
+    }
+}
+
+pub(crate) fn route(checkout: &str, name: &str) -> Result<(String, String)> {
+    use crate::remote::machine;
+    machine::validate_name(name)?;
+    let host = machine::target(name)?;
+    machine::validate_ssh(&host.ssh)?;
+    let folder = machine::folder(checkout, name)?;
+    Ok((super::stamp(&(checkout, name, host.ssh, &folder))?, folder))
+}
+
+pub(crate) fn editor() -> Option<Vec<String>> {
     for var in ["VISUAL", "EDITOR"] {
         if let Ok(value) = env::var(var)
             && !value.trim().is_empty()
@@ -287,6 +307,15 @@ impl Backend {
                 }
             }
         }
+        if !left && crate::notes::repo_dir_in(&dir).is_some() {
+            for host in crate::remote::machine::list().unwrap_or_default() {
+                let Ok((route, folder)) = route(checkout, &host.name) else { continue };
+                for (label, tool) in [("Terminal", RemoteTool::Shell), ("Editor", RemoteTool::Editor), ("Mallee", RemoteTool::Workspace)] {
+                    add("Machines", "$", &format!("{label} on {}",host.name), &folder,
+                        Opens::Remote { machine: host.name.clone(), tool, route: route.clone() });
+                }
+            }
+        }
         for (file, argv) in scripts(&dir) {
             add(
                 if left { "Open" } else { "From this thread" },
@@ -312,6 +341,23 @@ impl Backend {
                     project: Some(checkout.into()),
                     provider: Some(provider),
                 });
+            }
+            Opens::Remote { machine, tool, route: seen } => {
+                use crate::remote::machine as hosts;
+                let (expected, folder) = route(checkout, &machine)?;
+                if seen != expected { return Err("The machine or folder changed. Choose it again.".into()); }
+                let guard = hosts::project_guard(checkout)?;
+                let id = crate::local_http::key()?;
+                let (host, command) = hosts::repo_command(&machine, &folder,
+                    &format!("{guard}; exec mallee api --peer-tab {} {id}",tool.name()))?;
+                if super::stamp(&(checkout, &machine, &host.ssh, &folder))? != seen {
+                    return Err("The machine changed. Choose it again.".into());
+                }
+                let mut argv = host.at().prefix();
+                argv.splice(1..1, ["-tt".into(), "-e".into(), "none".into()]);
+                argv.push(command);
+                terminal::remote(&dir, &id, &argv, &machine, &seen)?;
+                return Ok(Tab::Terminal { tab: id });
             }
             Opens::Run { argv } => argv,
             Opens::Shell { command } => {

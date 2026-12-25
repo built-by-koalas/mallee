@@ -8888,6 +8888,9 @@ fn run() -> Result<(), String> {
     if all.first().is_some_and(|a| a == "sub") {
         return sub::run(&all[1..]);
     }
+    if let [api, flag, tool, id] = all.as_slice() && api == "api" && flag == "--peer-tab" {
+        return mallee::terminal::peer(tool, id);
+    }
     if all.as_slice() == ["api", "--ws"] { return mallee::api::rpc::websocket(); }
     if all.as_slice() == ["api", "--rpc"] { return mallee::api::rpc::stdio(); }
     if all.as_slice() == ["api"] { return mallee::api::stdio(); }
