@@ -35,7 +35,11 @@ def hook(name, **more):
 def write(kind, content, **more):
     log.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-    with log.open("a") as f: f.write(json.dumps(dict(type=kind, cwd=cwd, sessionId=sid, uuid=str(uuid.uuid4()), timestamp=now, message=dict(role=kind, content=content, **more))) + "\n")
+    event = dict(type=kind, cwd=cwd, sessionId=sid, uuid=str(uuid.uuid4()), timestamp=now, message=dict(role=kind, content=content, **more))
+    if more.get("isApiErrorMessage") and (home / "usage-limit").exists():
+        event.update(isApiErrorMessage=True, error="rate_limit", apiError="usage_limit_reached",
+                     apiErrorParams=dict(rate_limit_info=dict(status="rejected",resetsAt=int(time.time())+3600,rateLimitType="five_hour")))
+    with log.open("a") as f: f.write(json.dumps(event) + "\n")
 def draw():
     rule = "─" * (os.get_terminal_size().columns - 1)
     out = said[-8:] + ([f"✶ Whirring… ({int(time.time()) % 60}s · ↓ 86 tokens)"] if busy else [])
@@ -62,7 +66,7 @@ while True:
             write("assistant", [dict(type="tool_use", id="t1", name="AskUserQuestion", input=dict(questions=[dict(question="Which suite should I run?", header="Suite", multiSelect=False, options=[dict(label=o, description="") for o in ("Unit", "Integration")])]))], model="claude-opus-5-6", stop_reason="tool_use")
             hook("PermissionRequest", tool_name="AskUserQuestion")
         else:
-            if (home / "limit").exists():
+            if (home / "limit").exists() or (home / "usage-limit").exists():
                 write("assistant", [dict(type="text", text="You've hit your limit · resets 4:59pm")], model="<synthetic>", stop_reason="stop_sequence", isApiErrorMessage=True); said.append("⏺ You've hit your limit · resets 4:59pm"); hook("StopFailure")
             else: reply("Done: " + words.splitlines()[0])
             if steered: begin(steered.pop(0))
