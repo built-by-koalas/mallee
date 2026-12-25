@@ -6,6 +6,7 @@ import { withAdded } from "./places.ts";
 import { comes, list, nothing } from "./list.ts";
 import { Laid, LIES } from "./find/find.ts";
 import { connect, type Connect, type Link, type Status } from "./link.ts";
+import { hasEdits } from "./editing.ts";
 import { laid } from "./talk/Mode.tsx";
 import { href, route, threadOf, type Route } from "./route.ts";
 import { read, type Enter, type Entered, type FromServer, type ThreadId } from "./wire.ts";
@@ -57,6 +58,7 @@ const SENT: Memory = { read: () => session.get("mallee-sent"), write: (text) => 
 
 class Page implements Does {
   private world: World = {};
+  private switchTimer=0;
   private status: Status = { at: "connecting" };
   private route: Route = route(location.pathname);
   private readonly link: Link;
@@ -257,6 +259,15 @@ class Page implements Does {
   }
 
   private hear(line: FromServer): void {
+    if(line.event==="layout"&&this.switchTimer)return;
+    if(line.event==="hello"){
+      clearTimeout(this.switchTimer);
+      this.switchTimer=0;
+      if(!!line.layout?.new_layout!==!!this.world.newLayout&&hasEdits()){
+        this.switchTimer=window.setTimeout(()=>this.hear(line),150);
+        return;
+      }
+    }
     if (line.event === "layout") { laid(line.layout); this.world=apply(this.world,line); this.draw(); return; }
     const was = this.world.open?.thread;
     const had = was !== undefined && find(this.world.threads, was) !== undefined;

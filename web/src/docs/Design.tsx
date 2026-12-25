@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEditing } from "../editing.ts";
 import { failureText } from "../words.ts";
 import { Versions, type Place } from "./Documents.tsx";
 import type { DesignFrame, DesignRevision, TextEdit } from "../wire.ts";
@@ -103,6 +104,7 @@ export function Canvas({place,name}:Picture){
   const [saving,pending]=useState(false);
   const [editor,setEditor]=useState<{retry:()=>void}>();
   const editing=!!editor;
+  useEditing(()=>editing||saving);
   function busy(next:typeof editor){
     fail("");
     setEditor(next);
