@@ -857,7 +857,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 63);
+    assert_eq!(count, 65);
 }
 
 #[test]
@@ -1174,4 +1174,38 @@ fn panes_conflict_retry_crash_and_removal() {
             .extension()
             .is_some_and(|x| x == "json")
     }));
+}
+
+#[test]
+fn layout_actions_rebind_and_close_only_the_named_tab() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().canonicalize().unwrap();
+    let config = root.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
+    let mut c = Client::new(&root);
+    let at = json!({"checkout":root,"sides":1,"tab":{"kind":"page","page":"usage"}});
+    let actions = json!({"op":"actions","at":at});
+    let before = c.call(json!({"op":"sync"}));
+    assert_eq!(c.call(actions.clone())[0]["key"], "x");
+    std::fs::write(config.join("keys.toml"), "[workspace]\ninbox='J'\n").unwrap();
+    let rows = c.call(actions);
+    assert_eq!(rows[0]["key"], "J");
+    let changed = c.call(json!({"op":"sync","cursor":before["cursor"]}));
+    assert_ne!(before["workspace"]["action_revision"],changed["workspace"]["action_revision"]);
+    let show=Command::new(env!("CARGO_BIN_EXE_mallee")).args(["keys","show"])
+        .env("HOME",&root).env("XDG_CONFIG_HOME",&root).current_dir(&root).output().unwrap();
+    assert!(show.status.success(), "{}",String::from_utf8_lossy(&show.stderr));
+    let bindings=std::str::from_utf8(&show.stdout).unwrap().parse::<toml::Table>().unwrap();
+    assert_eq!(bindings["workspace"]["inbox"].as_str(),Some("J"));
+    assert_eq!(bindings["panes"]["last-tab"].as_str(),Some(";"));
+    let row = |id:&str| rows.as_array().unwrap().iter().find(|r|r["id"]==id).unwrap();
+    assert!(row("workspace.stack")["blocked"].is_string());
+    let action=|id:&str|json!({"op":"do","id":id,"at":at});
+    assert!(c.request(action("workspace.focus"))["error"].to_string().contains("This is done in the client."));
+    c.call(action("workspace.usage"));
+    let mut close=action("pane.close_document");
+    assert!(c.request(close.clone()).get("error").is_some());
+    close["target"]=row("pane.close_document")["target"].clone();
+    assert_eq!(c.call(close)["panes"]["right_open"],false);
 }

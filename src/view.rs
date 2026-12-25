@@ -5278,7 +5278,7 @@ fn shortcut_rows(keys: &crate::keys::Keys, vim_keys: bool, query: &str, w: u16) 
     let mut chord_group = |title: &str, chords: &crate::keys::Chords, tabs: bool, local: bool| {
         let entries = chords.help(local.then_some(keys));
         let mut entries: Vec<_> = entries.iter().map(|(a, b)| (*a, b.as_str())).collect();
-        if tabs { entries.push(("Select tab", "0–9")); }
+        if tabs && !entries.iter().any(|(_, k)| *k == "1–9") { entries.push(("Select tab", "0–9")); }
         group(title, &entries, false);
     };
     let leader = keys.shown("ctrl-z");

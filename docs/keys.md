@@ -200,3 +200,26 @@ Your [popups](jobs.md) are in the menu too. **↑** **↓** and **Enter** or a c
 | **Esc** | Back |
 
 For the review screen, see [Review](review.md#read-it).
+
+## New layout
+
+The opt-in layout uses the same `keys.toml` in both clients. Run
+`mallee keys show` for the resolved bindings and `mallee keys check` after
+editing. Each leader has its own table. For example, this moves Inbox to
+Shift+J and leaves the pane bindings alone.
+
+```toml
+[workspace]
+inbox = "J"
+```
+
+| Leader | New layout defaults |
+| --- | --- |
+| Ctrl+Z | B sidebar, E enter sidebar, L group by state, P group by project, I right side |
+| Ctrl+Z | X Inbox, V Changes, % Usage, Space find, Enter notice, Z zoom, Shift+F focus, ? all keys |
+| Ctrl+Q | H J K L direction, O next pane, N P next and previous tab, ; last tab, 1–9 tab by number |
+| Ctrl+Q | C new tab, Shift+X close, Shift+T shell, &#124; split beside, - split below, Z zoom, Shift+F focus |
+
+The menus use lower-case letters unless Shift is specified. A grey action
+has a reason from the backend. Settings for the new layout do not change
+the default bindings of the old layout.

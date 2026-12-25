@@ -106,7 +106,8 @@ pub fn label((code, mods): (KeyCode, KeyModifiers)) -> String {
 type Binding = (KeyCode, KeyModifiers);
 
 /// The first binding is also the internal action key used by menu clicks.
-type Defaults = &'static [(&'static str, &'static str, &'static [KeyCode])];
+type BindingRow = (&'static str, &'static str, &'static [KeyCode]);
+type Defaults = &'static [BindingRow];
 use KeyCode::{Char, Down, Left, Right, Up};
 const PANES: Defaults = &[
     ("sidebar", "Toggle sidebar", &[Char('b')]),
@@ -179,6 +180,37 @@ const WORKSPACE: Defaults = &[
     ("layout", SETTINGS, &[Char(',')]),
     ("shortcuts", "Keyboard shortcuts", &[Char('?')]),
 ];
+
+// Keep the original tables intact for clients which haven't switched layouts.
+fn frame_defaults(panes: bool) -> Defaults {
+    use std::sync::LazyLock;
+    static Q: LazyLock<Vec<BindingRow>> = LazyLock::new(|| {
+        let mut rows = PANES.to_vec();
+        for (name, _, keys) in &mut rows {
+            match *name {
+                "last-tab" => *keys = &[Char(';')],
+                "right" => *keys = &[Right, Char('l')],
+                _ => (),
+            }
+        }
+        rows.extend_from_slice(&[
+            ("focus", "Focus on", &[Char('F')]),
+            ("notice", "The notice", &[Char('a')]),
+        ]);
+        rows
+    });
+    static Z: LazyLock<Vec<BindingRow>> = LazyLock::new(|| {
+        let mut rows = WORKSPACE.to_vec();
+        rows.extend_from_slice(&[
+            ("focus", "Focus on", &[Char('F')]),
+            ("zoom", "Zoom this pane", &[Char('z')]),
+            ("find", "Find anything", &[Char(' ')]),
+            ("notice", "Open the notice", &[KeyCode::Enter]),
+        ]);
+        rows
+    });
+    if panes { &Q } else { &Z }
+}
 
 /// Actions that came after files that may already bind their keys: each yields.
 const LATER: &[&str] = &["right-sidebar", "popups", "mode", "inbox", "agents", "shell", "agent-commands", "turn-stats", "usage", "commands", "browser", "stop-all"];
@@ -296,7 +328,7 @@ impl Chords {
                         Some((Char('0'..='9'), _)) if group == "questions" => return Err("digits select options".into()),
                         Some((key, KeyModifiers::NONE)) if matches!(group, "sidebar" | "layout" | "worktrees" | "questions") => key,
                         Some((key @ (Left | Right | Up | Down | KeyCode::Enter), KeyModifiers::NONE)) => key,
-                        Some((Char(c), KeyModifiers::NONE)) if c.is_ascii_graphic() && !c.is_ascii_digit() && c != ';' => Char(c),
+                        Some((Char(c), KeyModifiers::NONE)) if (c.is_ascii_graphic() && !c.is_ascii_digit() && c != ';') || matches!(c, ';' | ' ') && self.defaults.iter().any(|r| r.0 == "focus") => Char(c),
                         _ => return Err(format!("{name} needs a letter, symbol, arrow name, enter or \"none\"")),
                     };
                     chosen.push(code);
@@ -327,6 +359,10 @@ impl Chords {
         Ok(())
     }
 
+    pub(crate) fn names(&self, name: &str) -> Vec<String> {
+        self.defaults.iter().find(|r| r.0 == name).into_iter().flat_map(|r| self.captions(r.2[0], None)).collect()
+    }
+
     pub fn action(&self, key: KeyCode) -> Option<KeyCode> {
         self.keys.iter().find_map(|(&action, keys)| keys.contains(&key).then_some(action))
     }
@@ -349,6 +385,9 @@ impl Chords {
     }
 
     pub fn help(&self, terminal: Option<&Keys>) -> Vec<(&'static str, String)> {
+        if self.defaults.iter().any(|r|r.0=="focus") {
+            return crate::api::actions::help(self,self.defaults.iter().any(|r|r.0=="new-tab"));
+        }
         self.defaults.iter().map(|(_, title, codes)| {
             let keys = self.captions(codes[0], terminal).collect::<Vec<_>>().join(" / ");
             (*title, keys)
@@ -391,15 +430,24 @@ impl Keys {
     pub fn read() -> (Keys, Vec<String>) {
         match source() {
             Ok(text) => {
-                let (keys, errors) = Self::from(&text);
-                (if errors.is_empty() { keys } else { Self::default() }, errors)
+                let frame = crate::api::side::enabled();
+                let (keys, errors) = Self::configured(&text, frame);
+                (if errors.is_empty() { keys } else { Self::configured("", frame).0 }, errors)
             }
             Err(e) => (Self::default(), vec![e]),
         }
     }
 
     pub fn from(text: &str) -> (Keys, Vec<String>) {
+        Self::configured(text, crate::api::side::enabled())
+    }
+
+    pub(crate) fn configured(text: &str, frame: bool) -> (Keys, Vec<String>) {
         let (mut keys, mut wrong) = (Keys::default(), vec![]);
+        if frame {
+            keys.workspace = Chords::new(frame_defaults(false));
+            keys.panes = Chords::new(frame_defaults(true));
+        }
         let table: toml::Table = match text.parse() {
             Ok(t) => t,
             Err(e) => return (keys, vec![format!("keys.toml: {}", e.message())]),

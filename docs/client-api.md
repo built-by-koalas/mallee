@@ -153,3 +153,23 @@ one conflict using the tab identity. The reply has the same shape as `panes`.
 {"op":"pane_action","checkout":"/work/shop","action":{"action":"right","open":false}}
 {"op":"pane_action","checkout":"/work/shop","action":{"action":"close","tab":{"kind":"page","page":"usage"}}}
 ```
+
+### Keyboard actions with New layout
+
+Ask for the ordered list when focus, checkout, tab or available space changes,
+and when the workspace's `action_revision` changes. Pass one or two for
+`sides`. Supply a complete thread key and the tab under focus when present.
+
+```json
+{"op":"actions","at":{"checkout":"/work/shop","sides":2,"thread":{"agent":"claude","id":"story","cwd":"/work/shop"},"tab":{"kind":"page","page":"usage"}}}
+{"op":"do","id":"workspace.inbox","at":{"checkout":"/work/shop","sides":2}}
+```
+
+The browser uses `actions` and `do` with the same fields except `op`. Each
+action has an ID, name, group, menu (`space`, `q` or `none`), key, aliases,
+an optional blocked reason and a screen flag. Display the reason for a
+blocked action. Handle screen actions in the client. The backend rejects
+those if sent to `do`. For other actions use the returned ID, the original
+context and the exact target when supplied. Closing a tab without its target
+is refused. A grouping change returns sidebar rows. A tab change returns
+panes and the stale flag. Showing a menu never starts a program.

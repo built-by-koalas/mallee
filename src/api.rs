@@ -11,6 +11,7 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
+pub mod actions;
 pub mod documents;
 pub mod panes;
 pub mod review;
@@ -25,6 +26,8 @@ pub const VERSION: u32 = 1;
 const MAX: u64 = 28 * 1024 * 1024;
 const METHODS: &[&str] = &[
     "hello",
+    "actions",
+    "do",
     "panes",
     "save_panes",
     "pane_action",
@@ -62,6 +65,14 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Actions {
+        at: actions::Where,
+    },
+    Do {
+        id: String,
+        at: actions::Where,
+        target: Option<String>,
+    },
     Panes {
         checkout: String,
     },
@@ -274,6 +285,8 @@ pub struct App {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_revision: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub side_revisions: BTreeMap<String, String>,
     pub root: String,
@@ -317,6 +330,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Actions(Vec<actions::Action>),
     Panes { panes: panes::Panes, stale: bool },
     Side(Vec<side::Row>),
     Hello { methods: Vec<String>, version: u32 },
@@ -459,7 +473,17 @@ impl Backend {
             vec![]
         };
         let dir = artifacts::Store::directory(&self.root)?;
+        let action_revision = if side::enabled() {
+            Some(stamp(&(
+                crate::keys::source()?,
+                self.panes(&root, None)?.0.revision,
+                crate::notes::repo_dir_in(&self.root).is_some(),
+            ))?)
+        } else {
+            None
+        };
         let workspace = Workspace {
+            action_revision,
             side_revisions,
             jobs: workspace::jobs_in(&root).ok(),
             documents: stamp(&(
@@ -493,6 +517,8 @@ impl Backend {
     }
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Actions { at } => Reply::Actions(self.actions(&at)?),
+            Command::Do { id, at, target } => self.perform(&at, &id, target.as_deref())?,
             Command::Panes { checkout } => {
                 let (panes, stale) = self.panes(&checkout, None)?;
                 Reply::Panes { panes, stale }
@@ -532,7 +558,13 @@ impl Backend {
                     .filter(|s| {
                         !matches!(
                             **s,
-                            "side" | "side_set" | "panes" | "save_panes" | "pane_action"
+                            "side"
+                                | "side_set"
+                                | "panes"
+                                | "save_panes"
+                                | "pane_action"
+                                | "actions"
+                                | "do"
                         ) || side::enabled()
                     })
                     .map(|s| s.to_string())

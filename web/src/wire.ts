@@ -23,6 +23,8 @@ export type Pane = { tabs:PaneTab[]; current:number };
 export type PaneSide = { panes:Pane[]; split:"beside"|"below"; front:number };
 export type Panes = { revision:number; left:PaneSide; right:PaneSide; right_open:boolean };
 export type PaneReply = { panes:Panes; stale:boolean };
+export type ActionWhere = {checkout:string; thread?:ThreadKey;tab?:PaneTab;sides:1|2};
+export type FrameAction = {id:string;name:string;group:string;menu:"space"|"q"|"none";key:string;leader:string;aliases:string[];blocked:string|null;screen:boolean;target:string|null};
 export type SideGroup = "project" | "state";
 export type SideState = "asks" | "working" | "failed" | "stopped" | "done" | "idle";
 export type SideRow = {
@@ -297,7 +299,7 @@ export interface OpenState {
 }
 
 export interface Look { tools: "folded" | "expanded" | "hidden"; thoughts: "folded" | "expanded" | "hidden"; turn_stats: boolean }
-export interface LayoutTold { new_layout?: boolean; mode: "canvas" | "chat"; canvas: Look; chat: Look }
+export interface LayoutTold { new_layout?: boolean; vim_keys?:boolean; mode: "canvas" | "chat"; canvas: Look; chat: Look }
 
 /** One line of the stream. An event with another name is passed over. */
 export type FromServer =
@@ -474,6 +476,8 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  actions: {params:{at:ActionWhere};result:FrameAction[]};
+  do: {params:{at:ActionWhere;id:string;target?:string};result:PaneReply|SideRow[]};
   panes: { params: {checkout:string}; result: PaneReply };
   pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"right"; open:boolean}}; result:PaneReply };
   save_panes: { params: {checkout:string; expect:number; panes:Panes}; result: PaneReply };

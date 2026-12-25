@@ -888,7 +888,8 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
-    if (method === "panes" || method === "pane_action" || method === "save_panes") {
+    if (method === "actions") return {result:[]} as Told<M>;
+    if (method === "do" || method === "panes" || method === "pane_action" || method === "save_panes") {
       const empty = { panes: [], split: "beside", front: 0 };
       const panes = "panes" in params ? params.panes : { revision: 0, left: empty, right: empty, right_open: false };
       return { result: { panes, stale: false } } as Told<M>;
