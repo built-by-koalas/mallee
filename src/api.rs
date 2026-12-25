@@ -11,6 +11,7 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
+pub mod stream;
 pub const VERSION: u32 = 1;
 const METHODS: &[&str] = &[
     "hello",
