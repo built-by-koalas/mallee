@@ -10,6 +10,7 @@ pub struct Composer {
     pub at: usize,
     /// The paths of the images pasted in: [Image #n] stands for the nth.
     pub images: Vec<String>,
+    pub pasted_lines: Option<usize>,
 }
 
 /// A thread's title without the lines its attachments added after your words; with no words, what the first one names.
@@ -48,13 +49,24 @@ impl Composer {
     }
     /// Puts text in whole, the cursor after it.
     pub fn set(&mut self, text: impl Into<String>) {
+        self.pasted_lines = None;
         self.text = text.into();
         self.at = self.len();
     }
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+    // Keep the actual words in the draft, even if Mallee quits before the send.
+    pub fn paste(&mut self, text: &str) {
+        let fold = self.text.is_empty().then(|| text.lines().count()).filter(|n| *n > 10);
+        self.insert(text);
+        self.pasted_lines = fold;
+    }
+    pub fn paste_label(&self) -> Option<String> {
+        self.pasted_lines.filter(|_| self.at == self.len()).map(|n| format!("[Pasted {n} lines]"))
+    }
     pub fn insert(&mut self, s: &str) {
+        self.pasted_lines = None;
         let at = self.at();
         let b = byte(&self.text, at);
         self.text.insert_str(b, s);
@@ -119,6 +131,7 @@ impl Composer {
         text
     }
     pub fn back(&mut self) {
+        self.pasted_lines = None;
         let at = self.at();
         // an [Image #n] right before the cursor goes whole
         let before = &self.text[..byte(&self.text, at)];
@@ -136,6 +149,7 @@ impl Composer {
         }
     }
     pub fn delete(&mut self) {
+        self.pasted_lines = None;
         let at = self.at();
         if at < self.len() {
             let (a, b) = (byte(&self.text, at), byte(&self.text, at + 1));
@@ -188,6 +202,7 @@ impl Composer {
     }
     /// ⌃W: the word before the cursor goes.
     pub fn kill_word(&mut self) {
+        self.pasted_lines = None;
         let end = self.at();
         self.word_left();
         let (a, b) = (byte(&self.text, self.at), byte(&self.text, end));
@@ -195,6 +210,7 @@ impl Composer {
     }
     /// ⌃K: the rest of the row goes.
     pub fn kill_end(&mut self) {
+        self.pasted_lines = None;
         let (at, end) = (self.at(), self.row().1);
         let (a, b) = (byte(&self.text, at), byte(&self.text, end));
         self.text.replace_range(a..b, "");
@@ -314,6 +330,19 @@ mod tests {
         c.insert("see ");
         c.attach("/d/a.png".into());
         assert_eq!(c.sent(), "see /d/a.png ");
+    }
+
+    #[test]
+    fn a_long_paste_folds_only_for_display() {
+        let mut c = Composer::default();
+        let text = "漢字 👩‍💻 مرحبا\n".repeat(500);
+        c.paste(&text);
+        assert_eq!(c.paste_label().as_deref(), Some("[Pasted 500 lines]"));
+        assert_eq!(c.clone().sent(), text);
+        c.left();
+        assert_eq!(c.paste_label(), None);
+        c.insert("!");
+        assert!(c.sent().ends_with("!\n"));
     }
 
     #[test]

@@ -1821,13 +1821,14 @@ pub(crate) fn agent_mark(who: &str) -> Span<'static> {
 
 /// The agent's line: its logo and name, then what is known of its agent, its machine and when it began.
 /// `here`: of the agent the thread is with now, not one it was handed over from. `at`: "" for now.
-fn header(app: &App, who: &str, here: bool, at: &str) -> Line<'static> {
+fn header(app: &App, who: &str, here: bool, at: &str, previous: &std::cell::Cell<Option<i64>>) -> Line<'static> {
     let m = agent_mark(if app.is_koala() && here { "mallee" } else { who });
     let name = if !here { who } else if who == app.session.agent { app.agent_name() } else { app.running_name() };
     let began = crate::types::seconds(at);
     // its machine, where the turn is known to be this pane's: begun since it runs, or since mallee follows it
     let place = app.thread_pane().filter(|p| here && (at.is_empty() || began.is_some_and(|t| t + 5 >= p.since.map_or(app.followed.1, |s| s as i64))));
     let mut spans = vec![Span::styled(format!("{}{MARKED}", m.content), m.style), Span::styled(name.to_owned(), HOME_TEXT.bold())];
+    let began = began.filter(|&time| !app.layout.new_layout || previous.replace(Some(time)).is_none_or(|last| time.saturating_sub(last) >= 300));
     let meta = [((name != who).then(|| who.to_owned()), dim()), (place.map(|p| mallee::places::host_label(&p.machine)), PLACE), (began.map(clock), dim())];
     for (word, style) in meta {
         let Some(word) = word else { continue };
@@ -1848,7 +1849,7 @@ const MARKED: &str = "\u{2060}";
 pub const GUTTER: usize = 3;
 
 /// The marks put in the gutter, and every other line moved past it.
-fn guttered(out: Vec<Line<'static>>, roles: bool) -> Vec<Line<'static>> {
+fn guttered(out: Vec<Line<'static>>, roles: bool, inline_user: bool) -> Vec<Line<'static>> {
     let is_mark = |l: &Line| l.spans.first().is_some_and(|s| s.content.ends_with(MARKED));
     let blank = |l: &Line| l.spans.iter().all(|s| s.content.trim().is_empty());
     let mut done: Vec<Line<'static>> = Vec::with_capacity(out.len());
@@ -1865,7 +1866,7 @@ fn guttered(out: Vec<Line<'static>>, roles: bool) -> Vec<Line<'static>> {
                 continue;
             }
             let icon = Span::styled(format!("{shown}{}", " ".repeat(pad)), s.style);
-            if roles {
+            if roles && !(inline_user && l.spans.is_empty()) {
                 if l.spans.is_empty() { l.spans.push(Span::styled("You", home_key().bold())); }
                 l.spans.insert(0, icon);
                 done.push(l);
@@ -1928,7 +1929,7 @@ fn question_history(turns: &mut Vec<&Turn>, active: Option<&crate::types::Asks>)
 pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let thread = app.layout.thread();
     let copy = app.keys.shown("Y");
-    let style = Content { chat: app.layout.mode == crate::tui::Mode::Chat, thread, copy: &copy, hang: false };
+    let style = Content { chat: !app.layout.new_layout && app.layout.mode == crate::tui::Mode::Chat, thread, copy: &copy, hang: false };
     // A conversation taken up again after a switch has its earlier turns
     // already shown above the band: only what it wrote since is its own here.
     let fresh = |t: &&Turn| app.session.live_from.is_none_or(|from| crate::types::seconds(&t.at).is_none_or(|at| at >= from));
@@ -2030,6 +2031,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     // an answer ends: its header says who and on what, a line under it how long it took
     // an answer's usage, each reply's latest (claude says a reply's so far, again and again): (reply, out, cost)
     let mut spent: Vec<(String, u64, f64)> = Vec::new();
+    let previous = std::cell::Cell::new(None);
     let close = |out: &mut Vec<Line<'static>>, head: &mut Option<usize>, who: &str, model: &str, elapsed: Option<i64>, began: &str, spent: &mut Vec<(String, u64, f64)>, steps: &mut usize, done: bool| {
         let took_steps = std::mem::take(steps);
         let Some(h) = head.take() else { return };
@@ -2038,7 +2040,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             spent.clear();
             return;
         }
-        out[h] = header(app, who, here.get(), began);
+        out[h] = header(app, who, here.get(), began, &previous);
         // still being written: no footer yet, or it reads as finished with its reply not come
         if !done || !app.layout.thread().turn_stats {
             spent.clear();
@@ -2376,7 +2378,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     if app.session.working() || app.session.state.asks.is_some() {
         // the answer has begun: its header says who already
         if let Some(h) = head {
-            out[h] = header(app, &who, here.get(), &began);
+            out[h] = header(app, &who, here.get(), &began, &previous);
         }
     } else if app.session.pending.is_none() {
         let model = if model.is_empty() && who == app.session.agent { app.session.model.clone() } else { model };
@@ -2396,7 +2398,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     let streaming = app.session.working() && !writing.is_empty();
     if app.session.state.asks.is_none() && !streaming && ((app.session.working() && (head.is_none() || app.session.pending.is_some())) || (app.session.hand_started.is_some() && head.is_none())) {
         out.push(Line::default());
-        out.push(header(app, if app.session.starting.is_some() { &app.session.agent } else { app.session.runs() }, true, ""));
+        out.push(header(app, if app.session.starting.is_some() { &app.session.agent } else { app.session.runs() }, true, "", &previous));
         out.push(Line::styled(SPINNING, Style::new().fg(BLUE)));
     }
     if canvas { for s in subs.iter().filter(|s| s.at == last_at && open(s)) { out.extend([Line::default(), below(s)]); } }
@@ -2420,7 +2422,7 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
     }
     let compact = thread.compact || app.short_window;
     if compact { out.retain(|line| !line.spans.is_empty()); }
-    let out = guttered(out, !compact);
+    let out = guttered(out, !compact || app.layout.new_layout, app.layout.new_layout);
     // each fold drawn in order, its key in the same order: put together here, once
     let folds = out.iter().enumerate().flat_map(|(i, l)| std::iter::repeat_n(i, keyed(l))).zip(keys.into_inner()).collect();
     (out, folds)
@@ -2873,6 +2875,8 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
             format!("What should {} work on?", app.session.agent)
         } else if mallee::halt::over(&app.sidebar_root()).is_some() {
             format!("Write to {}. Only {} goes on.", app.agent_name(), app.agent_name())
+        } else if app.layout.new_layout && app.offered().is_empty() {
+            format!("Message {}, or type / to run an app", app.agent_name())
         } else if app.session.working() {
             format!("{} · {}", app.keys.hint("enter", "steers"), app.keys.hint("alt-enter", "queues"))
         } else {
@@ -2882,7 +2886,7 @@ fn prompt(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, n: u16) {
         };
         // the mode, the agent and its model are under the card, not in it
         if !app.koala_welcome() && !app.dash {
-            (canvas_lead(app), if hint.is_empty() { hint } else { format!(" {hint}") })
+            (canvas_lead(app), if app.layout.new_layout || hint.is_empty() { hint } else { format!(" {hint}") })
         } else {
             (vec![Span::styled("❯ ", Style::new().fg(accent()))], hint)
         }
@@ -2953,6 +2957,13 @@ fn draft(app: &App, w: u16) -> Draft {
         return Draft { lines: Vec::new(), cursor: (0, 0), width: w, send };
     }
     let width = w.saturating_sub(GUTTER as u16).max(1) as usize;
+    if app.layout.new_layout && let Some(label) = app.input.paste_label() {
+        let mut spans = canvas_lead(app);
+        let label = cut(&label, width.saturating_sub(1));
+        let cursor = (0, shown(&label));
+        spans.push(Span::styled(label, HOME_META));
+        return Draft { lines: vec![(Line::from(spans), Some(Hit::Draft(0, app.input.at)))], cursor, width: w, send };
+    }
     let (rows, (cr, cc)) = app.input.rows_at(width);
     // vim's visual mode: the chosen words lit, in characters
     let chosen = app.vim_chosen();
@@ -2994,7 +3005,9 @@ impl Draft {
         let (x, y, w) = (area.x, area.y, self.width);
         let home = app.koala_welcome();
         let inline = app.canvas_on() && !home;
-        if !inline && draft_visible(app) {
+        if !inline && app.layout.new_layout && draft_visible(app) && y > 0 {
+            put(frame, x, y - 1, area.width, Line::styled("─".repeat(area.width as usize), dim()));
+        } else if !inline && draft_visible(app) {
             let rect = Rect::new(x, y.saturating_sub(pad), area.width, area.height + 2 * pad);
             frame.render_widget(Block::default().style(HOME_TEXT.bg(YOURS)), rect);
         }
@@ -4531,7 +4544,7 @@ fn local_hour() -> u64 {
 
 /// A unix second as a clock where you are shows it: 9:18.
 // ponytail: today's offset, so a thread from across a clock change reads an hour off
-fn clock(at: i64) -> String {
+pub(super) fn clock(at: i64) -> String {
     let s = local_seconds(at);
     format!("{}:{:02}", s / 3600, s % 3600 / 60)
 }
@@ -7676,16 +7689,16 @@ pub(crate) mod tests {
     #[test]
     fn the_thread_has_one_blank_line_between_things_never_two() {
         let blank = || Line::default();
-        let out = guttered(vec![blank(), Line::from(format!("❯{MARKED}")), blank(), blank(), Line::from("hi"), blank(), blank(), blank(), Line::from("ok")], false);
+        let out = guttered(vec![blank(), Line::from(format!("❯{MARKED}")), blank(), blank(), Line::from("hi"), blank(), blank(), blank(), Line::from("ok")], false, false);
         let text: Vec<String> = out.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>().trim_end().to_string()).collect();
         assert_eq!(text, ["❯  hi", "", "   ok"]);
         // under the agent's line come its steps at once, its name and what is known of it kept whole
         let head = Line::from(vec![Span::raw(format!("◎{MARKED}")), Span::raw("codex"), Span::raw("  box · 9:18")]);
         // yours in Chat draws no sign, and is still found as where you speak
-        let out = guttered(vec![Line::raw(MARKED), Line::from("hi")], true);
+        let out = guttered(vec![Line::raw(MARKED), Line::from("hi")], true, false);
         assert_eq!((out.len(), out[0].width()), (1, GUTTER + 2));
         assert!(!out[0].spans[0].content.trim().is_empty());
-        let out = guttered(vec![blank(), head, blank(), Line::from("≡ a.rs")], true);
+        let out = guttered(vec![blank(), head, blank(), Line::from("≡ a.rs")], true, false);
         assert_eq!(out.iter().map(Line::to_string).collect::<Vec<_>>(), ["◎  codex  box · 9:18", "   ≡ a.rs"]);
     }
 

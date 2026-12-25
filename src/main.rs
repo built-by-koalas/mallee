@@ -3992,6 +3992,7 @@ impl App {
     }
 
     fn toggle_canvas(&mut self) {
+        if self.uses_frame() { return self.frame_mode(); }
         if let Err(e) = self.change_layout(tui::Layout::switch) { return self.session.note = e; }
         let mode = if self.layout.mode == tui::Mode::Canvas { "Canvas" } else { "Chat" };
         self.session.note = format!("{mode} · {} · {}", self.keys.hint("enter", "send"), self.keys.hint("shift-enter", "new line"));
@@ -9807,7 +9808,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
                 }
                 Term::Paste(text) => {
                     if app.session.state.asks.is_none() { app.question.given = false; }
-                    app.input.insert(&text);
+                    if app.uses_frame() { app.input.paste(&text); } else { app.input.insert(&text); }
                     app.edited();
                 }
                 _ => {}

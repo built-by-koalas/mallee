@@ -122,6 +122,8 @@ def prepare(root: Path, provider: str = "claude"):
     (home / ".claude").mkdir()
     config = home / "config/mallee"
     config.mkdir(parents=True)
+    if os.environ.get("MALLEE_TEST_FRAME"):
+        (config / "tui.toml").write_text("new-layout = true\n")
     repo.mkdir()
     stale = home / "bin/mallee"
     stale.write_text('#!/bin/sh\ntouch "$HOME/wrong-version"\nexit 1\n')

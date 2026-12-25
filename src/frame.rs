@@ -5,6 +5,7 @@ use mallee::api::{
     actions::{Action as Shortcut, Menu as KeyMenu, Where},
     panes::{Action, Page, Pane, PaneSide, Panes, Room, Split, Tab},
     side::{Group, Kind, Row, State},
+    story::{Body, Item, Of, Part},
 };
 use ratatui::{
     Frame,
@@ -17,6 +18,7 @@ use std::{sync::mpsc, time::Duration};
 
 enum Request {
     Refresh,
+    Mode(String),
     Place(bool, u16, u16),
     Shell,
     Change(Action),
@@ -24,11 +26,12 @@ enum Request {
     Fold(String, bool),
 }
 struct Snapshot {
+    mode: crate::tui::Mode,
     rows: Vec<Row>,
     panes: Panes,
     actions: Vec<Shortcut>,
     shells: Vec<mallee::terminal::Shared>,
-    conversations: Vec<(mallee::api::ThreadKey, Vec<crate::types::Turn>)>,
+    conversations: Vec<(mallee::api::ThreadKey, Vec<Item>)>,
 }
 struct Worker {
     checkout: String,
@@ -53,6 +56,7 @@ impl Worker {
             let mut request = Request::Refresh;
             loop {
                 let result = (|| {
+                    let mut mode = None;
                     let panes = match request {
                         Request::Shell => {
                             let Reply::Terminal(t) = backend.execute(Command::Terminal { action: Terminal::Create })? else {
@@ -63,6 +67,7 @@ impl Worker {
                         Request::Change(action) => backend.pane_action(&root, action)?,
                         other => {
                             match other {
+                                Request::Mode(target) => mode = Some(target),
                                 Request::Place(r, w, h) => {
                                     right = r;
                                     width = w;
@@ -91,13 +96,18 @@ impl Worker {
                         _ => None,
                     };
                     let tab = current(if right && panes.right_open { &panes.right } else { &panes.left }).cloned();
-                    let actions = backend.actions(&Where {
+                    let at = Where {
                         checkout: root.clone(),
                         thread,
                         tab,
                         sides: if width >= 89 { 2 } else { 1 },
                         room: Some(Room::Cells { width, height }),
-                    })?;
+                    };
+                    if let Some(target) = mode {
+                        backend.execute(Command::Do { id: "workspace.mode".into(), at: at.clone(), target: Some(target) })?;
+                    }
+                    let actions = backend.actions(&at)?;
+                    let mode = crate::tui::load()?.mode;
                     let shells = if panes.right_open
                         && panes.right.panes.iter().any(|p| matches!(p.tabs[p.current as usize], Tab::Terminal { .. }))
                     {
@@ -110,28 +120,17 @@ impl Worker {
                         for p in &panes.left.panes {
                             if let Tab::Thread(t) = &p.tabs[p.current as usize]
                                 && current(&panes.left) != Some(&p.tabs[p.current as usize])
-                                && let Ok(Reply::Turns(turns)) = backend.execute(Command::Thread {
-                                    agent: t.agent.clone(),
-                                    id: t.id.clone(),
-                                    cwd: t.cwd.clone(),
+                                && let Ok(Reply::Story { items, .. }) = backend.execute(Command::Story {
+                                    of: Of::Thread(t.clone()),
+                                    before: None,
+                                    limit: 60,
                                 })
                             {
-                                conversations.push((
-                                    t.clone(),
-                                    turns
-                                        .into_iter()
-                                        .rev()
-                                        .filter(|t| {
-                                            !t.text.is_empty()
-                                                && matches!(t.kind.as_str(), "asked" | "said" | "tool" | "did" | "question")
-                                        })
-                                        .take(24)
-                                        .collect(),
-                                ))
+                                conversations.push((t.clone(), items))
                             }
                         }
                     }
-                    Ok(Snapshot { rows, panes, actions, shells, conversations })
+                    Ok(Snapshot { mode, rows, panes, actions, shells, conversations })
                 })();
                 if updates.send(result).is_err() {
                     break;
@@ -292,6 +291,13 @@ impl App {
                     continue;
                 }
             };
+            if data.mode != self.layout.mode {
+                self.apply_layout(crate::tui::Layout { mode: data.mode, ..self.layout.clone() });
+                self.session.note = match data.mode {
+                    crate::tui::Mode::Canvas => "Canvas: your next line is under the last reply.",
+                    crate::tui::Mode::Chat => "Chat: the box stays at the bottom.",
+                }.into();
+            }
             let changed = self.frame.data.as_ref().is_none_or(|old| old.panes != data.panes);
             let tools_changed = self
                 .frame
@@ -395,6 +401,14 @@ impl App {
                 self.frame.other_page = None
             }
             self.frame.data = Some(data);
+        }
+    }
+    pub(super) fn frame_mode(&self) {
+        if let Some(target) = self.frame.data.as_ref()
+            .and_then(|d| d.actions.iter().find(|a| a.id == "workspace.mode"))
+            .and_then(|a| a.target.clone())
+        {
+            self.request_frame(Request::Mode(target));
         }
     }
     fn request_frame(&self, r: Request) {
@@ -762,6 +776,7 @@ impl App {
                 self.frame_sidebar(true);
                 self.request_frame(Request::Group(group));
             }
+            "workspace.mode" => self.frame_mode(),
             "workspace.inbox" => self.frame_choose(Target::Inbox),
             "workspace.usage" => self.frame_choose(Target::Tool(Page::Usage)),
             "workspace.find" | "pane.commands" => self.open_palette(),
@@ -1191,22 +1206,55 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
     } else if !front && let Some(Tab::Thread(t)) = tab {
         if let Some((_, turns)) = app.frame.data.as_ref().and_then(|d| d.conversations.iter().find(|(key, _)| key == t)) {
             let mut lines = Vec::new();
-            for turn in turns.iter().rev() {
-                let tool = matches!(turn.kind.as_str(), "tool" | "did");
-                if !tool && !lines.is_empty() {
+            let mut previous = None;
+            let settings = app.layout.thread();
+            for item in turns {
+                if !lines.is_empty() {
                     lines.push((String::new(), view::HOME_META));
                 }
-                let prefix = match turn.kind.as_str() {
-                    "asked" => "❯",
-                    "said" => mallee::icons::of(&t.agent).mark,
-                    "question" => "◆",
-                    _ => "≡",
+                let mut words = |sign: &str, text: &str, style| {
+                    for (i, part) in view::wrap(text, (w - 8) as usize).into_iter().enumerate() {
+                        lines.push((format!("{}  {part}", if i == 0 { sign } else { " " }), style));
+                    }
                 };
-                for (i, part) in view::wrap(&turn.text, (w - 8) as usize).into_iter().enumerate() {
-                    lines.push((
-                        format!("{}  {part}", if i == 0 { prefix } else { " " }),
-                        if tool { view::HOME_META } else { view::HOME_TEXT },
-                    ));
+                match &item.body {
+                    Body::You { text, pictures, .. } => {
+                        words("❯", text, view::HOME_TEXT.bold());
+                        for p in pictures {
+                            words("▣", &format!("{}  {} × {}", p.name, p.width, p.height), view::HOME_META);
+                        }
+                    }
+                    Body::Agent { by, parts, why, .. } => {
+                        let time = if item.at > 0 && previous.replace(item.at).is_none_or(|last| item.at.saturating_sub(last) >= 300) {
+                            format!("  {}", view::clock(item.at))
+                        } else {
+                            String::new()
+                        };
+                        words(mallee::icons::of(by).mark, &format!("{by}{time}"), view::HOME_TEXT.bold());
+                        for part in parts {
+                            match part {
+                                Part::Text(text) => words(" ", text, view::HOME_TEXT),
+                                Part::Thought(text) if settings.thoughts == crate::tui::Detail::Expanded => words(" ", text, view::HOME_META),
+                                Part::Did { what, target, .. } if settings.tools != crate::tui::Detail::Hidden => {
+                                    words("≡", &view::cut(&format!("{what} {target}"), (w - 8) as usize), view::HOME_META)
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(reason) = why {
+                            words("✕", reason, view::HOME_META);
+                        }
+                    }
+                    Body::Ask { text, answer, .. } => {
+                        words("◆", text, view::HOME_TEXT);
+                        if !answer.is_empty() {
+                            words("❯", answer, view::HOME_TEXT);
+                        }
+                    }
+                    Body::Note { text } => words(" ", text, view::HOME_META),
+                    Body::App { name, text } => words("▦", &format!("{name}  {text}"), view::HOME_TEXT),
+                    Body::Doc { name, version } | Body::Design { name, version } => words(" ", &format!("{name} · v{version}"), view::HOME_META),
+                    Body::Run { run } => words("▦", run, view::HOME_TEXT),
                 }
             }
             let start = lines.len().saturating_sub((h - 6) as usize);
@@ -1214,7 +1262,7 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
                 line(f, x + 2, y + 3 + i as u16, w - 4, text, *style)
             }
         }
-        line(f, x + 2, y + h - 2, w - 4, &format!("❯ Message {}", t.agent), view::HOME_META);
+        line(f, x + 2, y + h - 2, w - 4, &format!("❯  Message {}, or type / to run an app", t.agent), view::HOME_META);
     } else if front {
         chat(app, f, area)
     }

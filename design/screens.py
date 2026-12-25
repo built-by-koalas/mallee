@@ -846,6 +846,18 @@ def frame_agent():
     return s
 
 @scene
+def frame_conversation():
+    s = new_frame()
+    s.keys("lit:Check Unicode 漢字 مرحبا 🌱")
+    s.wait("Check Unicode", secs=6)
+    s.shot("frame-canvas")
+    s.keys("C-n")
+    s.wait("Check Unicode", secs=6)
+    s.shot("frame-chat")
+    return s
+
+
+@scene
 def frame_tools():
     s = new_frame()
     s.keys("C-z", "i")
