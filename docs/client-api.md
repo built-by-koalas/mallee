@@ -269,6 +269,10 @@ With New layout enabled, list offers for a registered checkout. Supply the curre
 
 Draw each row's group, icon, name and note. Use `side:"left"` for the list with agents first. Only after selection, pass the row's `opens` value unchanged to `open_offer`. The returned tab can be opened with `pane_action`. An agent gives a draft with the chosen provider. A terminal has an empty argument vector. Scripts and editors use separate arguments. Never turn a script name into a shell command. A `shell` offer is a command the person typed, passed as one argument to their interactive shell in this checkout. An interactive prompt follows it.
 
+A right-side offer with `kind:"remote"` names a configured SSH machine and a tool (`shell`, `editor` or `workspace`). Return the route stamp unchanged. The backend checks the mapping and shared Git history. The peer needs a matching Mallee installation with New layout enabled. Its editor comes from its own VISUAL or EDITOR setting. The workspace runs the peer's terminal UI in the tab.
+
+Display the terminal's optional `machine` even after disconnect. Input is sent only to that terminal. Closing the local SSH tab leaves the peer process running. To stop a process, exit it on the peer. Restarting a disconnected tab reattaches to the same peer session if it still exists. A changed mapping requires a fresh selection.
+
 The browser methods have the same names and fields. Use one press key for `open_offer`, including retries. A native client should avoid resubmitting an uncertain start and check the workspace first. The `editor` result is null unless a Mallee-launched Neovim can report its buffer over its private socket. Otherwise the fields are `file`, `line` (one-based) and `unsaved`. The checkout defaults to the native client's root.
 
 ### Focus
