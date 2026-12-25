@@ -1,5 +1,6 @@
 """Conversations in Canvas and Chat on a private terminal with a pretend agent."""
 import os
+import time
 
 from frame_terminal import ui
 from tui_terminal import isolated
@@ -14,6 +15,30 @@ def delivery(root):
     g.t.keys("Enter")
     g.tells("Plant the peas", words)
     print("The pretend agent received all 500 lines once")
+
+
+def long_history():
+    repo = ui.HOME / "code/sydney"
+    story = ui.Thread(repo, "e2345678-long", "Long history")
+    for i in range(1000):
+        story.you(f"Question {i}").says(f"Answer {i}")
+    story.write()
+    for width, height in [(200, 50), (80, 30)]:
+        ui.COLS, ui.ROWS = width, height
+        start = time.monotonic()
+        screen = ui.Screen(repo, "claude", "--thread", story.sid)
+        try:
+            while "Answer 999" not in screen.text():
+                if time.monotonic() - start >= 5:
+                    raise AssertionError(screen.text())
+                time.sleep(.02)
+            opened = time.monotonic() - start
+            ui.tmux("send-keys", "-t", screen.name, "-l", "One more question")
+            screen.wait("One more question", secs=2)
+            print(f"{width}×{height} opened 2,000 turns in {opened:.3f}s")
+            assert opened < 1, opened
+        finally:
+            screen.close()
 
 
 def play():
@@ -47,6 +72,7 @@ if __name__ == "__main__":
     with ui.TEMP:
         try:
             play()
+            long_history()
             os.environ["MALLEE_TEST_FRAME"] = "1"
             isolated(delivery)
         finally:
