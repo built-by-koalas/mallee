@@ -1204,3 +1204,5 @@ mod tests {
         assert_eq!(s.read("odd").unwrap().unwrap().html, "<p>by hand</p>");
     }
 }
+
+pub mod sketch;
