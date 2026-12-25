@@ -2665,7 +2665,7 @@ fn machine_snapshots_do_not_wait_for_a_hanging_peer() {
     fs::write(&ssh,r#"#!/bin/sh
 case "$*" in
   *slow.invalid*) touch "$HOME/accepted"; exec sleep 15 ;;
-  *fast.invalid*) echo '[{"path":"/shop","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
+  *fast.invalid*) echo '[{"path":"/shop","branch":"main","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
   *) exit 255 ;;
 esac
 "#).unwrap();
@@ -2699,6 +2699,11 @@ esac
     assert_eq!(trees, ["main", "demo"]);
     let sample=side.as_array().unwrap().iter().find(|r| r["name"]=="Sample").unwrap();
     assert_eq!(sample["remote"],json!({"target":"@fast","pane":"%1","offline":false}));
+    let tree=side.as_array().unwrap().iter().find(|r| r["kind"]=="worktree" && r["machine"]=="fast").unwrap();
+    assert_eq!(tree["note"],"fast · main");
+    let grouped=c.call(json!({"op":"side","group":"state"}));
+    let remote=grouped.as_array().unwrap().iter().find(|r| r["name"]=="Sample").unwrap();
+    assert_eq!(remote["note"],"fast · project");
     let mut snapshot=||c.call(json!({"op":"sync"}))["workspace"]["machines"].clone();
     let rows=snapshot();
     assert_eq!(rows[0]["name"],"local","{rows}");

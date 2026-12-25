@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","gone-link","large-search","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","gone-link","large-search","peer-sidebar","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -317,6 +317,20 @@ if (process.env.FRAME_URL) {
         process.exit(0);
       }
       if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
+      if(process.env.BUILD_MODE==="peer-sidebar"){
+        const tree=side.locator(".frame-worktree").filter({hasText:"fast · feature/"});
+        await tree.waitFor({timeout:12000});
+        assert.equal(await tree.locator(".frame-name").innerText(),"shop");
+        await side.getByText("Sample",{exact:true}).waitFor();
+        await shot("peer-tree");
+        const byState=side.getByRole("button",{name:"Group by state"});
+        if(phone)await byState.click();else await byState.press("Enter");
+        await side.locator(".frame-thread").filter({hasText:"Sample"}).getByText("fast · shop",{exact:true}).waitFor();
+        await shot("peer-state");
+        assert.deepEqual(errors,[]);
+        await browser.close();
+        process.exit(0);
+      }
       await side.getByRole("button",{name:/Empty search returns everything/}).first().press("Enter");
       const box=p.locator("main .dock textarea").first();
       const {readFileSync,existsSync}=await import("node:fs");

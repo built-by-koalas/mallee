@@ -70,6 +70,16 @@ def prepare():
             name=f"Catalogue entry {i:04}"
             answer={1:"The blue narwhal is in stock.",4998:"The red kite is back in stock."}.get(i,"Recorded")
             ui.Thread(ui.SHOP,f"12345678-0000-4000-8000-{i:012}",name).you(name).says(answer).write()
+    if os.getenv("BUILD_MODE")=="peer-sidebar":
+        ssh=ui.HOME/"bin/ssh"
+        ssh.write_text("""#!/bin/sh
+case "$*" in
+  *fast.invalid*worktrees*) echo '[{"name":"demo","path":"/shop","branch":"feature/long-remote-branch-for-the-catalogue","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
+  *) exit 255 ;;
+esac
+""")
+        ssh.chmod(0o700)
+        (ui.HOME/"config/mallee/runtimes.json").write_text('[{"name":"fast","ssh":"fast.invalid"}]')
     if os.getenv("BUILD_MODE")=="states":
         ssh=ui.HOME/"bin/ssh"
         assert " " not in str(ssh)
