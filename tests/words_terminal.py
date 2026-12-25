@@ -73,6 +73,7 @@ while True:
                 write("assistant", [dict(type="text", text=notice)], model="<synthetic>", stop_reason="stop_sequence", isApiErrorMessage=True, reset=reset)
                 said.append("⏺ " + notice)
                 hook("StopFailure")
+            elif (home / "signed-out").exists(): reply("Please run /login")
             else: reply("Done: " + words.splitlines()[0])
             if steered: begin(steered.pop(0))
         draw()

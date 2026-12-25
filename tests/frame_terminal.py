@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 
-os.environ["MALLEE_SCREENS_TEXT"] = "1"
+os.environ.setdefault("MALLEE_SCREENS_TEXT", "1")
 os.environ["MALLEE_SCREENS_SIZE"] = "200x50"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "design"))
 import screens as ui

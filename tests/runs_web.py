@@ -36,7 +36,7 @@ def long_run():
 def empty_home(no_agents=False):
     config=ui.HOME/"config/mallee"
     config.mkdir(parents=True)
-    (config/"tui.toml").write_text("new-layout = true\n")
+    ui.frame_settings_file()
     (ui.HOME/"bin").mkdir()
     folder=ui.HOME/"Library demo"
     folder.mkdir()

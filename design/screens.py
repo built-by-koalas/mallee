@@ -824,9 +824,13 @@ for more in sorted(Path(__file__).resolve().parent.glob("scenes_*.py")):
     exec(compile(more.read_text(), more, "exec"))
 
 
-def new_frame(*, outside=False):
+def frame_settings_file():
     settings = HOME / "config/mallee/tui.toml"
     settings.write_text("new-layout = true\n" + ('theme = "light"\n' if os.getenv("MALLEE_SCREENS_THEME")=="light" else ""))
+
+
+def new_frame(*, outside=False):
+    frame_settings_file()
     projects = HOME / "config/mallee/projects"
     projects.write_text(f"{SHOP}\n")
     for name in ("codex", "pi", "opencode", "agy", "grok"):

@@ -1,4 +1,7 @@
-"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside]"""
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside | --first | --signed-out | --no-agents | --peers]
+For PNGs set MALLEE_SCREENS_TEXT=0, MALLEE_SCREENS_OUT and MALLEE_SCREENS_THEME (dark, light or mono).
+"""
+import os
 import sys
 from frame_terminal import ui
 
@@ -21,13 +24,14 @@ def play():
         finally:
             s.close()
         return
-    if "--first" in sys.argv:
+    if "--first" in sys.argv or "--signed-out" in sys.argv:
         from runs_web import empty_home
         empty_home()
         s=ui.Screen(ui.HOME,start="koala")
         try:
             s.wait("No projects yet",secs=12)
-            s.shot("no-projects")
+            if "--signed-out" not in sys.argv:
+                s.shot("no-projects")
             if "--mouse" in sys.argv:
                 y,line=next((n,line) for n,line in enumerate(s.text().splitlines(),1) if "Enter Open a folder" in line)
                 x=line.index("Open a folder")+2
@@ -37,13 +41,32 @@ def play():
             s.wait("Open folder",secs=6)
             s.keys("lit:~/Library demo","Enter")
             s.wait("What should claude work on?",secs=12)
+            if "--signed-out" in sys.argv:
+                (ui.HOME/"signed-out").touch()
+                s.keys("lit:Describe the library","Enter")
+                s.wait("claude isn't signed in.",secs=15)
+                s.wait("Sign in from Terminal",secs=5)
+                s.shot("signed-out")
+                return
             s.shot("first-thread")
             s.keys("lit:Describe the library","Enter")
             s.wait("Done: Describe the library",secs=18)
             s.shot("first-answer")
+            if not ui.TEXT and os.getenv("MALLEE_SCREENS_THEME")=="light":
+                # A hosted pane can inherit pale terminal text even on an opaque white page.
+                reply="Done: Describe the library"
+                row,col=next((i,line.index(reply)) for i,line in enumerate(s.text().splitlines()) if reply in line)
+                with ui.Image.open(ui.OUT/"first-answer.png") as image:
+                    ink=image.crop((col*ui.CW,row*ui.CH,(col+len(reply))*ui.CW,(row+1)*ui.CH)).convert("L")
+                    assert ink.getextrema()[0] <= 118, "reply must have dark ink on white"
             import json
             messages=(ui.HOME/"told").read_text().splitlines()
             assert [json.loads(m)[1] for m in messages]==["Describe the library"]
+            s.keys("lit:work on the catalogue","Enter")
+            s.wait("Esc stop",secs=10)
+            s.keys("Escape")
+            s.wait("■ Stopped.",secs=10)
+            s.shot("stopped")
             (ui.HOME/"usage-limit").touch()
             s.keys("lit:Review the catalogue","Enter")
             s.wait("Go on with another agent",secs=12)
@@ -53,7 +76,7 @@ def play():
             s.keys("Escape")
             s.wait("Go on with another agent",gone="Enter choose",secs=5)
             messages=(ui.HOME/"told").read_text().splitlines()
-            assert [json.loads(m)[1] for m in messages]==["Describe the library","Review the catalogue"]
+            assert [json.loads(m)[1] for m in messages]==["Describe the library","work on the catalogue","Review the catalogue"]
             print("First folder, exactly one reply and limit recovery",ui.COLS)
         finally:
             s.close()

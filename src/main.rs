@@ -9642,7 +9642,9 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if let Some(edit) = &app.layout_edit { view::layout_editor(app, edit, f); }
             if let Some(address) = &app.address { browser::draw(address, &app.keys, f); }
             // In another host, paint only Mallee's own cells and leave its tmux settings alone.
-            if app.host_socket.is_none() && let Some(bg) = view::background(app.layout.background) {
+            // In a light hosted frame, plain replies would inherit the outer terminal's foreground on white.
+            if (app.host_socket.is_none() || (app.layout.new_layout && app.layout.theme == tui::Theme::Light))
+                && let Some(bg) = view::background(app.layout.background) {
                 view::fill_ground(f.buffer_mut(), bg);
             }
             if let Some(sel) = &app.selection && sel.start != sel.end {
