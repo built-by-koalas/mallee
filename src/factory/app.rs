@@ -42,6 +42,9 @@ pub struct Job {
     pub request: String,
     pub source: String,
     pub artifacts: Vec<String>,
+    /// Output index to producing step. Older runs have no attribution.
+    #[serde(default)]
+    pub producers: BTreeMap<usize, String>,
     pub events: Vec<String>,
 }
 
@@ -156,6 +159,7 @@ impl Job {
             request,
             source,
             artifacts: vec![],
+            producers: BTreeMap::new(),
             events: vec![],
         };
         job.advance()?;
@@ -222,6 +226,8 @@ impl Job {
                         output.push_str(prefix);
                         output.push_str(word);
                     }
+                    self.producers
+                        .insert(self.artifacts.len(), task.owner.clone());
                     self.artifacts.push(output);
                     carry::pass(r, "Artifact recorded");
                 }
@@ -281,6 +287,9 @@ impl Job {
         {
             return Err("Expected a text artifact up to 64 KiB".into());
         }
+        let step = r.index().ok_or("Missing workflow step")?;
+        self.producers
+            .insert(self.artifacts.len(), self.factory.steps[step].owner.clone());
         self.artifacts.push(output);
         carry::pass(r, "Worker artifact recorded");
         r.revision += 1;

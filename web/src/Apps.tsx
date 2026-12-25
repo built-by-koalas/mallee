@@ -24,7 +24,7 @@ export function Apps({ route, ask, up }: { route: Extract<Route, { at: "apps" }>
   return <>
     <Top title={app?.name ?? "Apps"} back={app ? { at: "apps" } : { at: "list" }} />
     <div class="scroll" tabIndex={0} role="region" aria-label="Apps">
-      <div class="us-col">
+      <div class="app-shell">
         {error ? <p role="alert">{error}</p> : !apps ? <p>Loading apps…</p> :
           !app ? <>
             <Go class="b" to={{at:"build"}}>Build an app</Go>
@@ -32,8 +32,8 @@ export function Apps({ route, ask, up }: { route: Extract<Route, { at: "apps" }>
             {!apps.length && <p>Inspect a folder with <code>mallee apps inspect</code>, then use <code>mallee apps install</code>.</p>}
             {apps.map(a => <p key={a.id}><Go class="b" to={{ at: "apps", app: a.id }}>{a.name}</Go></p>)}
           </> : <>
-            <nav aria-label="Pages">{app.pages.map(p => <Go class="b" key={p.id} to={{ at: "apps", app: app.id, page: p.id }} current={page === p && "page"}>{p.title}</Go>)}</nav>
-            <h2>{page?.title ?? "Page unavailable"}</h2>
+            <nav class="app-tabs" aria-label="Pages">{app.pages.map(p => <Go key={p.id} to={{ at: "apps", app: app.id, page: p.id }} current={page === p && "page"}>{p.title}</Go>)}</nav>
+            <h2 class={page ? "hidden" : ""}>{page?.title ?? "Page unavailable"}</h2>
             {page && app.permissions.includes("records") && <Records key={app.id + "/" + page.id} {...{app,page,up,ask}} />}
           </>}
       </div>

@@ -210,7 +210,15 @@ fn simulated_edits_never_touch_installed_data() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = Registry::at(&dir.path().join("db")).unwrap();
     let d = r.draft(Some((0, Edit::Starter))).unwrap();
-    assert!(d.simulate(false).unwrap().rows[0].status == "Completed");
+    let view = d.simulate(false).unwrap();
+    let h = &view.rows[0].history[0];
+    assert_eq!(h.status, "Completed");
+    assert!(h.stages.iter().all(|s| s.passed));
+    assert_eq!(h.producers[&0], "Writer");
+    let paused = d.simulate(true).unwrap();
+    let run = &paused.rows[0].history[0];
+    assert!(run.question.is_some());
+    assert_eq!(run.stages.iter().filter(|s| s.current).count(), 1);
     assert!(d.simulate(true).unwrap().rows[0].status == "Needs you");
     let d = r.draft(Some((1, Edit::Install))).unwrap();
     let bad = r

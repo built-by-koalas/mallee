@@ -1,7 +1,9 @@
 use super::{App, Did, Frame, KeyCode, KeyEvent, Kind, Line, Page, Rect, keys};
 use mallee::apps::{Action, Layout, Manifest, Permission, Registry, Row, View};
 use ratatui::{
-    style::Stylize,
+    layout::{Constraint, Layout as Split},
+    style::{Color, Stylize},
+    text::Span,
     widgets::{Paragraph, Wrap},
 };
 use std::time::{Duration, Instant};
@@ -14,7 +16,8 @@ pub(super) struct Apps {
     selected: String,
     query: String,
     searching: bool,
-    detail: bool,
+    pub(super) detail: bool,
+    versions: bool,
     scroll: u16,
     form: Option<Form>,
     pending: Option<Action>,
@@ -65,6 +68,7 @@ impl Apps {
             query: String::new(),
             searching: false,
             detail: false,
+            versions: false,
             scroll: 0,
             form: None,
             pending: None,
@@ -125,6 +129,7 @@ impl Apps {
         let next = rows.get(i).map(|r| r.id.clone()).unwrap_or_default();
         if next != self.selected {
             self.selected = next;
+            self.versions = false;
             self.detail = false;
             self.pending = None;
             self.scroll = 0;
@@ -145,16 +150,68 @@ impl Apps {
             return;
         };
         let p = &m.pages[self.page];
-        let mut lines = vec![
-            Line::from(format!(
-                "{}   {}/{}   ›   {}",
-                m.name,
-                self.at + 1,
-                self.apps.len(),
-                p.title
-            ))
-            .bold(),
-        ];
+        let wide = area.width >= 88
+            && area.height >= 12
+            && self.form.is_none()
+            && self.pending.is_none()
+            && m.permissions.contains(&Permission::Records);
+        let mut area = area;
+        if wide {
+            let [list, body] =
+                Split::horizontal([Constraint::Length(30), Constraint::Fill(1)]).areas(area);
+            area = body;
+            let rows = self.filtered();
+            let mut queue = vec![
+                Line::from(format!("{}  ·  {}", p.title, rows.len())).bold(),
+                Line::from(format!(
+                    "/ Search  {}{}",
+                    self.query,
+                    if self.searching { "▏" } else { "" }
+                ))
+                .dark_gray(),
+                Line::default(),
+            ];
+            let room = (list.height as usize - 3) / 3;
+            let start = rows
+                .iter()
+                .position(|r| r.id == self.selected)
+                .map_or(0, |i| (i + 1).saturating_sub(room));
+            if rows.is_empty() {
+                queue.push(Line::from("No records · n to add one"));
+            }
+            for row in rows.into_iter().skip(start).take(room) {
+                let active = self.selected == row.id;
+                let text = Line::from(format!("{} {}", if active { "▸" } else { " " }, row.title));
+                queue.push(if active { text.cyan().bold() } else { text });
+                let status = Line::from(format!("  {}", row.status));
+                queue.push(if row.status == "Needs you" {
+                    status.yellow()
+                } else {
+                    status.fg(Color::Indexed(246))
+                });
+                queue.push(Line::default());
+            }
+            f.render_widget(
+                Paragraph::new(queue).block(
+                    ratatui::widgets::Block::new()
+                        .borders(ratatui::widgets::Borders::RIGHT)
+                        .border_style(Color::Indexed(238)),
+                ),
+                list,
+            );
+            area.x += 2;
+            area.width -= 2;
+        }
+        let mut tabs = vec![Span::raw(format!("{}   ", m.name)).bold()];
+        for page in &m.pages {
+            let label = Span::raw(format!("{}   ", page.title));
+            tabs.push(if page.id == p.id {
+                label.cyan().underlined()
+            } else {
+                label.fg(Color::Indexed(246))
+            });
+        }
+        let mut lines = vec![Line::from(tabs), Line::default()];
         if !self.error.is_empty() {
             lines.push(Line::from(self.error.clone()).red());
         }
@@ -162,6 +219,14 @@ impl Apps {
             lines.push(Line::from(p.text.clone()));
         }
         if let Some(form) = &self.form {
+            lines.push(
+                Line::from(if form.version.is_some() {
+                    "Edit record"
+                } else {
+                    "New record"
+                })
+                .bold(),
+            );
             for (i, (k, v)) in form.values.iter().enumerate() {
                 let line = Line::from(format!(
                     "{k}  {v}{}",
@@ -169,8 +234,15 @@ impl Apps {
                 ));
                 lines.push(if i == form.cursor { line.cyan() } else { line });
             }
-        } else if let Some(r) = self.row().filter(|_| self.detail) {
-            lines.push(Line::from(format!("{} · {}", r.title, r.status)).cyan());
+        } else if let Some(r) = self.row().filter(|_| self.detail || wide) {
+            lines.push(Line::from(vec![
+                Span::raw(r.title.clone()).bold(),
+                Span::raw(format!("  ·  {}", r.status)).fg(if r.status == "Needs you" {
+                    Color::Yellow
+                } else {
+                    Color::Cyan
+                }),
+            ]));
             if let Some(Action::Start { factory, .. }) = &self.pending
                 && let Some(flow) = m.factories.iter().find(|a| a.id == *factory)
             {
@@ -190,6 +262,7 @@ impl Apps {
                         .yellow(),
                     );
                 }
+                lines.push(Line::from("Enter to start · Esc to cancel").yellow());
                 for step in &flow.steps {
                     lines.push(Line::from(format!(
                         "{} · {} · {}  {}",
@@ -199,15 +272,20 @@ impl Apps {
                         step.back.as_deref().unwrap_or("")
                     )));
                 }
-                lines.push(Line::from("Enter to start · Esc to cancel").yellow());
             } else {
-                for (i, id) in p.actions.iter().enumerate() {
+                if !self.detail && wide {
+                    lines.push(Line::from("Enter  Open record").dark_gray());
+                }
+                for (i, id) in p.actions.iter().enumerate().filter(|_| self.detail) {
                     if let Some(a) = m.factories.iter().find(|a| a.id == *id) {
                         lines.push(Line::from(format!("{}  Preview {}", i + 1, a.title)).yellow());
                     }
                 }
                 for (k, v) in &r.fields {
-                    lines.push(Line::from(format!("{k}  {v}")));
+                    lines.push(Line::from(vec![
+                        Span::raw(format!("{k:<12}")).fg(Color::Indexed(246)),
+                        Span::raw(v.clone()),
+                    ]));
                 }
                 for problem in &r.unavailable {
                     lines.push(Line::from(problem.clone()).red());
@@ -234,14 +312,81 @@ impl Apps {
                     lines.extend(work.decisions.iter().cloned().map(Line::from));
                 }
                 for h in &r.history {
-                    lines.push(Line::from(format!("{} · {}", h.title, h.status)).bold());
-                    if p.layout != Layout::Evidence {
-                        lines.extend(h.events.iter().cloned().map(Line::from));
+                    lines.push(Line::default());
+                    lines.push(Line::from(format!("{}  ·  {}", h.title, h.status)).bold());
+                    if let Some(question) = &h.question {
+                        lines.push(Line::from("◆  Review in Inbox   i").yellow().bold());
+                        lines.push(Line::from(question.clone()));
                     }
                     if p.layout != Layout::Timeline {
-                        lines.extend(h.artifacts.iter().flat_map(|v| v.lines()).map(Line::from));
+                        for (i, v) in h.artifacts.iter().enumerate().rev() {
+                            let latest = i + 1 == h.artifacts.len();
+                            if !latest && !self.versions && p.layout != Layout::Evidence {
+                                break;
+                            }
+                            let who = h.producers.get(&i).map_or("", String::as_str);
+                            lines.push(Line::default());
+                            lines.push(
+                                Line::from(format!(
+                                    "{}  ·  v{}  {}",
+                                    if latest {
+                                        "Latest output"
+                                    } else {
+                                        "Earlier output"
+                                    },
+                                    i + 1,
+                                    who
+                                ))
+                                .cyan()
+                                .bold(),
+                            );
+                            lines.extend(v.lines().map(Line::from));
+                        }
+                        if h.artifacts.len() > 1 && p.layout != Layout::Evidence {
+                            lines.push(
+                                Line::from(if self.versions {
+                                    "v  Hide previous versions"
+                                } else {
+                                    "v  Compare previous versions"
+                                })
+                                .cyan(),
+                            );
+                        }
                     }
-                    lines.extend(h.decisions.iter().cloned().map(Line::from));
+                    lines.extend(
+                        h.decisions
+                            .iter()
+                            .rev()
+                            .cloned()
+                            .map(|v| Line::from(v).yellow()),
+                    );
+                    if p.layout != Layout::Evidence {
+                        lines.push(Line::default());
+                        lines.push(Line::from("Workflow").bold());
+                        for stage in &h.stages {
+                            let icon = if stage.passed {
+                                "✓".green()
+                            } else if stage.current {
+                                "▶".yellow()
+                            } else {
+                                "○".dark_gray()
+                            };
+                            let count = if stage.attempts > 1 {
+                                format!("  ×{}", stage.attempts)
+                            } else {
+                                String::new()
+                            };
+                            lines.push(Line::from(vec![
+                                icon,
+                                Span::raw(format!("  {:<12}  ", stage.owner)).bold(),
+                                Span::raw(format!("{}{count}", stage.title)),
+                            ]));
+                        }
+                        if p.layout == Layout::Timeline || self.versions {
+                            lines.push(Line::default());
+                            lines.extend(h.events.iter().cloned().map(Line::from));
+                        }
+                    }
                 }
             }
         } else {
@@ -269,7 +414,7 @@ impl Apps {
             }
         }
         let block = Paragraph::new(lines);
-        if self.detail || self.form.is_some() {
+        if self.detail || wide || self.form.is_some() {
             f.render_widget(
                 block.wrap(Wrap { trim: false }).scroll((self.scroll, 0)),
                 area,
@@ -418,6 +563,10 @@ impl Apps {
                 self.detail = false;
                 self.searching = true;
             }
+            KeyCode::Char('v') if self.detail => {
+                self.versions = !self.versions;
+                self.scroll = 0;
+            }
             KeyCode::Char('i') => return Did::Open(Kind::Inbox),
             KeyCode::Char('s') if self.detail => {
                 if let Some(r) = self.row()
@@ -531,9 +680,12 @@ impl Page for Apps {
     fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
         let hints: &[(&str, &str)] = if self.form.is_some() {
             &[("tab", "field"), ("enter", "save"), ("esc", "cancel")]
+        } else if self.pending.is_some() {
+            &[("enter", "start"), ("esc", "cancel"), ("↑↓", "scroll")]
         } else if self.detail {
             &[
                 ("tab", "page"),
+                ("v", "versions"),
                 ("e", "edit"),
                 ("i", "Inbox"),
                 ("s", "stop latest"),

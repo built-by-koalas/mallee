@@ -437,7 +437,12 @@ export type AppAction =
 export type AppWork = {id:string; title:string; state:string; branch:string; checkout:string; steps:string[]; evidence:string[]; decisions:string[];
   agents:{ name:string; conversation?:string; choice:{agent:string} }[]};
 export type AppRow = { work:AppWork[]; unavailable:string[]; id: string; version: number; title: string; fields: Record<string,string>; status: string; previews: Record<string,string>;
-  history: {id: string; title: string; active: boolean; status: string; events: string[]; artifacts: string[]; decisions: string[]}[] };
+  history: AppHistory[] };
+export type AppHistory = {
+  id: string; title: string; active: boolean; status: string; question: string | null;
+  stages: {title: string; owner: string; attempts: number; passed: boolean; current: boolean}[];
+  producers: Record<number,string>; events: string[]; artifacts: string[]; decisions: string[];
+};
 export type AppView = { revision: number; rows: AppRow[] };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {

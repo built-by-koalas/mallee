@@ -40,10 +40,22 @@ pub struct Row {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct Stage {
+    pub title: String,
+    pub owner: String,
+    pub attempts: usize,
+    pub passed: bool,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct History {
     pub id: String,
     pub title: String,
     pub status: String,
+    pub question: Option<String>,
+    pub stages: Vec<Stage>,
+    pub producers: std::collections::BTreeMap<usize, String>,
     pub events: Vec<String>,
     pub artifacts: Vec<String>,
     pub active: bool,
@@ -71,7 +83,23 @@ impl View {
                 .rev()
                 .map(|job| {
                     let run = job.run;
+                    let stages = job
+                        .factory
+                        .steps
+                        .iter()
+                        .zip(&run.steps)
+                        .map(|(task, step)| Stage {
+                            title: task.title.clone(),
+                            owner: task.owner.clone(),
+                            attempts: step.attempts.len(),
+                            passed: step.passed,
+                            current: !run.state.over() && run.at.as_ref() == Some(&task.id),
+                        })
+                        .collect();
                     History {
+                        stages,
+                        question: run.ask.as_ref().map(|ask| ask.question.clone()),
+                        producers: job.producers,
                         id: run.id,
                         title: job.factory.title,
                         status: job.events.last().cloned().unwrap_or_default(),
@@ -81,7 +109,24 @@ impl View {
                         decisions: run
                             .answered
                             .iter()
-                            .map(|a| format!("{} · {:?} · {}", a.title, a.pick, a.reason))
+                            .map(|a| {
+                                use crate::factory::Pick;
+                                let action = match a.pick {
+                                    Pick::Approve => "Approved",
+                                    Pick::SendBack => "Sent back",
+                                    Pick::Stop => "Stopped",
+                                    Pick::Again => "Retried",
+                                    Pick::Allow => "Allowed",
+                                    Pick::Yes => "Yes",
+                                    Pick::No => "No",
+                                };
+                                let title = a.title.trim_end_matches(" asks you");
+                                if a.reason.is_empty() {
+                                    format!("{action} · {title}")
+                                } else {
+                                    format!("{action} · {title} · {}", a.reason)
+                                }
+                            })
                             .collect(),
                     }
                 })
