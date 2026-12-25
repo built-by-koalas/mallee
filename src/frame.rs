@@ -243,6 +243,7 @@ pub(super) struct Window {
     choose: usize,
     regions: Vec<(Rect, bool, usize)>,
     pending_shell: bool,
+    pub(super) input_area: Option<(Rect, bool)>,
     warned: Option<(String, String, std::time::Instant)>,
     pending_thread: Option<mallee::api::ThreadKey>,
     held_page: Option<(pages::Kind, Box<dyn pages::Page>)>,
@@ -1034,6 +1035,22 @@ impl App {
         {
             return false;
         }
+        if let Some((area, mouse)) = self.frame.input_area
+            && self.tabs.typing.is_some()
+            && area.contains((event.column, event.row).into())
+        {
+            if event.modifiers.contains(ratatui::crossterm::event::KeyModifiers::SHIFT) {
+                if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                    let point = (event.row, event.column);
+                    self.selection = Some(crate::Selection { start: point, end: point, state: crate::SelectionState::Dragging });
+                    return true;
+                }
+                return false;
+            }
+            if mouse && self.send_mouse(event, area) {
+                return true;
+            }
+        }
         if event.kind == MouseEventKind::Down(MouseButton::Right)
             && let Some((_, Target::Open(tab))) =
                 self.frame.targets.iter().rev().find(|(r, _)| r.contains((event.column, event.row).into()))
@@ -1472,6 +1489,7 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
 pub(super) fn draw(app: &mut App, f: &mut Frame) {
     let Rect { width: w, height: h, .. } = f.area();
     app.frame.targets.clear();
+    app.frame.input_area = None;
     app.frame.regions.clear();
     if w < 60 || h < 18 {
         return line(f, 0, 0, w, "Make the window at least 60 by 18.", view::HOME_META);

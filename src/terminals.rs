@@ -1,6 +1,7 @@
 //! Shells, `mallee run` jobs and previews as tabs over the main pane, or one beside the thread; the
 //! checkout's jobs in the status line and its popup. A shell is a tmux session of its own in the thread's
 //! checkout, on the thread's machine. A job tab closed is only hidden: the job keeps running.
+mod screen;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -528,6 +529,8 @@ impl App {
         let mut stop = false;
         let mut hits = vec![];
         // has the keys: as wide and high as its room, its cursor drawn
+        let framed = self.uses_frame() && matches!(tab, Tab::Terminal(_));
+        let mut mouse = false;
         let mut typing = false;
         let mut cursor = None;
         let lines: Vec<String> = match tab {
@@ -542,13 +545,14 @@ impl App {
                 }
                 // its machine, folder and cursor first, one line, then its screen
                 let lines = self.read_screen(&target, || {
-                    tmux::run(&["display-message", "-p", "-t", &target, "host:#{@mallee_host}\t#{@mallee_dir}\t#{cursor_x}\t#{cursor_y}", ";", "capture-pane", "-p", "-t", &target])
+                    tmux::run(&["display-message", "-p", "-t", &target, "host:#{@mallee_host}\t#{@mallee_dir}\t#{cursor_x}\t#{cursor_y}\t#{mouse_any_flag}", ";", "capture-pane", if framed { "-ep" } else { "-p" }, "-t", &target])
                 }).to_vec();
                 let mut lines = lines.into_iter();
                 let place = lines.next().and_then(|h| {
                     let mut cols = h.strip_prefix("host:")?.split('\t');
                     let place = (cols.next()?.to_string(), cols.next()?.to_string());
                     cursor = cols.next().and_then(|x| x.parse::<u16>().ok()).zip(cols.next().and_then(|y| y.parse::<usize>().ok()));
+                    mouse = cols.next() == Some("1");
                     Some(place)
                 });
                 if place.is_none() { typing = false; }
@@ -609,8 +613,18 @@ impl App {
         if typing && let Some(t) = &mut self.tabs.typing {
             t.cursor = cursor.map(|(x, y)| Position::new(body.x + x.min(body.width - 1), body.y + (y as u16).min(body.height - 1)));
         }
+        let mut style = Style::default();
+        if framed && typing {
+            self.frame.input_area = Some((body, mouse));
+        }
         for (i, l) in lines[from..].iter().take(body.height as usize).enumerate() {
-            frame.render_widget(Span::raw(view::cut(l, body.width as usize)), Rect::new(body.x, body.y + i as u16, body.width, 1));
+            let row = Rect::new(body.x, body.y + i as u16, body.width, 1);
+            if framed {
+                frame.render_widget(screen::row(l, &mut style), row);
+                self.rows.borrow_mut().push((row, false));
+            } else {
+                frame.render_widget(Span::raw(view::cut(l, body.width as usize)), row);
+            }
         }
         hits.push((body, Hit::Term(Act::Attach)));
         self.hits.borrow_mut().extend(hits);
