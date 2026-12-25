@@ -880,6 +880,27 @@ def install_repair():
     run_api(op="edit",revision=1,edit=dict(op="install"))
 
 
+def interrupt_repair():
+    def act(**action):
+        return run_api(op="act",app="repair",action=action)
+    act(op="create",id="sample",title="Empty search returns every product",fields={"goal":"Fix search"})
+    stamp=run_api(op="preview",app="repair",record="sample",factory="work")["stamp"]
+    act(op="start",id="sample",factory="work",request="start-sample",stamp=stamp)
+
+
+@scene
+def frame_inbox():
+    install_repair()
+    s=new_frame()
+    interrupt_repair()
+    s.wait("Repair asks you something",secs=12)
+    s.shot("frame-notice")
+    s.keys("C-z","x")
+    s.wait("Waiting on you  1",secs=10)
+    s.shot("frame-inbox")
+    return s
+
+
 def try_repair(s,mouse=False):
     def click(label):
         row, text = next((i,t) for i,t in enumerate(s.wait(label,secs=10).splitlines()) if label in t)

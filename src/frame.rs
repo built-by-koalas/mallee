@@ -1,5 +1,6 @@
 //! The opt-in terminal frame. Only focus, the sidebar cursor and hit targets live here.
 mod begin;
+mod around;
 mod picker;
 mod focus;
 mod decision;
@@ -47,6 +48,7 @@ enum Request {
     Fold(String, bool),
 }
 struct Snapshot {
+    around: around::Around,
     builder: Result<Option<builder::View>,String>,
     runs: runs::Pages,
     documents: documents::Pages,
@@ -83,6 +85,7 @@ impl Worker {
                 }
             };
             let (mut right, mut width, mut height) = (false, 0, 0);
+            let mut watch=around::Watch::default();
             let mut local: Option<Panes> = None;
             let mut pin = None;
             let mut request = Request::Refresh;
@@ -241,7 +244,8 @@ impl Worker {
                     } else { None };
                     let runs = runs::read(&mut backend, &panes, &conversations);
                     let builder = builder::read(&mut backend, &panes);
-                    Ok(Snapshot { builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
+                    let around=watch.read(&mut backend, at.tab.as_ref())?;
+                    Ok(Snapshot { around, builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
                 let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty() || d.runs.active()) {
                     Duration::from_millis(500)
@@ -278,6 +282,7 @@ enum Target {
     JobAction(crate::tabs::Tab, crate::terminals::Act),
     Search,
     Inbox,
+    Notice,
     Koala,
     Row(usize),
     Tool(Page),
@@ -293,6 +298,7 @@ enum Target {
 }
 #[derive(Default)]
 pub(super) struct Window {
+    around: around::Local,
     worker: Option<Worker>,
     data: Option<Snapshot>,
     focus: focus::State,
@@ -339,7 +345,7 @@ fn page_kind(t: &Tab) -> Option<pages::Kind> {
     Some(match t {
         Tab::Page { page } => match page {
             Page::Machines => K::Machines,
-            Page::Inbox => K::Inbox,
+
             Page::Usage => K::Usage,
             _ => return None,
         },
@@ -376,6 +382,7 @@ fn label(tab: &Tab, rows: &[Row]) -> String {
         Tab::Step { step, .. } => step.clone(),
         Tab::Setup { app } => app.clone(),
         Tab::Run { run } => format!("▦ {run}"),
+        Tab::Page { page: Page::Inbox } => "⌸ Inbox".into(),
         Tab::Page { page: Page::Apps } => "▦ Apps".into(),
         Tab::Page { page: Page::App(id) } => format!("▦ {id}"),
         Tab::Page { page } => match page_kind(tab) {
@@ -422,7 +429,7 @@ impl App {
         }
         while let Some(reply) = self.frame.worker.as_ref().and_then(|w| w.receive.try_recv().ok()) {
             self.session.dirty = true;
-            let data = match reply {
+            let mut data = match reply {
                 Ok(d) => d,
                 Err(e) => {
                     self.decision_failed(&e);
@@ -566,8 +573,11 @@ impl App {
             self.frame.screens.retain(|id, _| data.shells.iter().any(|t| t.id == *id));
             self.frame.changes.update(self.frame.data.as_ref(), &data);
             self.frame.docs.update(&data);
+            self.frame.around.update(&mut data.around);
             self.frame.data = Some(data);
+
         }
+        if self.frame.around.expired(){self.session.dirty=true;}
         self.builder_tick();
         self.run_tick();
         self.document_tick();
@@ -713,6 +723,7 @@ impl App {
                 self.frame.picker = None;
             }
             Target::Search => self.open_palette(),
+            Target::Notice => self.open_notice(),
             Target::Inbox => self.frame_choose(Target::Tool(Page::Inbox)),
             Target::Koala => self.koala_agent(),
             Target::Settings => {
@@ -884,7 +895,7 @@ impl App {
                 self.frame.right=true;
                 return true;
             }
-            if self.builder_key(key) || self.run_key(key) || self.decision_key(key) || self.frame_doc_key(key) || self.changes_key(key) { return true; }
+            if self.inbox_key(key) || self.builder_key(key) || self.run_key(key) || self.decision_key(key) || self.frame_doc_key(key) || self.changes_key(key) { return true; }
         }
         if !self.prefix && !self.leader && self.focus_key(key) { return true; }
         if !self.prefix && !self.leader && self.frame.picker.is_some() && self.frame.cursor.is_none() {
@@ -1069,6 +1080,7 @@ impl App {
             }
             "workspace.new_worktree" => self.new_conversation(self.checkout().to_string_lossy().into_owned(), true),
             "workspace.mode" => self.frame_mode(),
+            "workspace.notice" | "pane.notice" => self.open_notice(),
             "workspace.inbox" => self.frame_choose(Target::Inbox),
             "workspace.review" => self.frame_choose(Target::Tool(Page::Changes)),
             "workspace.jobs" => self.frame_choose(Target::Tool(Page::Jobs)),
@@ -1342,7 +1354,7 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
         if data.rows.first().is_some_and(|r| r.kind == Kind::Heading) { "THREADS" } else { "PROJECTS" },
         view::HOME_META,
     );
-    let waiting = data.rows.iter().filter(|r| r.kind == Kind::Thread && r.state == Some(State::Asks)).count();
+    let waiting = data.around.waiting.len();
     for (i, target) in items.into_iter().enumerate() {
         let y = if i < 3 {
             i as u16 + 2
@@ -1665,6 +1677,7 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
     if matches!(tab, Some(Tab::Page { page: Page::Changes })) {
         return changes::draw(app, f, area, front);
     }
+    if matches!(tab, Some(Tab::Page { page: Page::Inbox })) {return around::inbox(app,f,area,front)}
     if matches!(tab, Some(Tab::Page { page: Page::Jobs })) {
         return jobs::draw(app, f, area, front);
     }
@@ -1827,7 +1840,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
     if app.decision().is_some() {
         f.render_widget(ratatui::widgets::Clear, Rect::new(0, h-4, w, 4));
         decision::draw(app, f);
-    }
+    }else{around::notice(app,f)}
 }
 #[test]
 fn frame_sizes() {
