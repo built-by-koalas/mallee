@@ -9,6 +9,21 @@ from tui_terminal import Terminal, isolated, prepare
 from words_terminal import CLAUDE, Garden
 
 
+def interrupted(root):
+    g = Garden(root)
+    g.works("work on the beds")
+    g.t.expect("Esc stop")
+    g.t.keys("Escape")
+    g.t.expect("■ Stopped.")
+    g.t.keys("-l", "Continue")
+    g.t.expect("❯  Continue")
+    g.tells("Plant the peas", "work on the beds")
+    g.t.keys("Enter")
+    g.t.expect("Done: Continue", absent="■ Stopped.")
+    g.tells("Plant the peas", "work on the beds", "Continue")
+    print("Stopping waits for explicit instructions and delivers them once")
+
+
 def delivery(root):
     g = Garden(root)
     words = "\n".join(f"line {i}" for i in range(500))
@@ -191,6 +206,7 @@ if __name__ == "__main__":
             play()
             long_history()
             os.environ["MALLEE_TEST_FRAME"] = "1"
+            isolated(interrupted)
             isolated(delivery)
             for mode in ("canvas", "chat"):
                 os.environ["MALLEE_TEST_LAYOUT"] = mode

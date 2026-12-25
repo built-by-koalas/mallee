@@ -3223,7 +3223,10 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     } else if app.session.stopping.is_some() {
         (vec![Span::styled(format!("{} Stopping {}", spin(), app.session.runs()), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.state.sign_in {
-        (vec![Span::styled("Sign in from the agent's terminal", Style::new().fg(Color::Yellow))], vec![])
+        let label = if app.uses_frame() {
+            format!("{} isn't signed in. {}", app.session.agent, app.keys.button("Sign in from Terminal", "ctrl-\\"))
+        } else { "Sign in from the agent's terminal".to_string() };
+        (vec![Span::styled(label, Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.note.starts_with("Stop not confirmed") || app.session.note.starts_with("Couldn't stop") || app.session.note == mallee::acts::STILL || app.refused_card() {
         (vec![Span::styled(app.session.note.clone(), Style::new().fg(Color::Yellow))], vec![])
     } else if app.session.unconfirmed() && app.session.failed.is_none() && app.session.refusal().is_none() && !app.session.note.starts_with("Draft ") {
@@ -3250,6 +3253,9 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         let prefix = if app.session.stopped.is_some() { "Turn stopped · " } else { "" };
         let terminal = app.keys.button("Terminal", "ctrl-\\");
         (vec![Span::styled(format!("{prefix}{} still running · {terminal} then /ps", app.session.state.background), Style::new().fg(Color::Yellow))], vec![])
+    } else if app.uses_frame() && app.session.state.interrupted && app.session.queue.is_empty()
+        && matches!(app.session.note.as_str(), "" | "Interrupted") {
+        (vec![word("■ Stopped. Type Continue or send new instructions.")], vec![])
     } else if app.session.note.lines().count() > 1 {
         (vec![word(&app.keys.hint("esc", "close"))], vec![])
     } else if app.koala_welcome() && !app.session.note.is_empty() && y > 0 {
