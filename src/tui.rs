@@ -183,6 +183,7 @@ pub struct Layout {
     pub theme: Theme,
     pub hints: bool,
     pub mode: Mode,
+    pub new_layout: bool,
     /// Esc at rest reads the thread, or edits the message, with vim's keys
     pub vim_keys: bool,
     pub width: u16,
@@ -233,6 +234,7 @@ impl Default for Layout {
             background: Background::Black,
             theme: Theme::Dark,
             hints: true,
+            new_layout: false,
             mode: unchosen(&fs::read_to_string(config_file("write")).unwrap_or_default()),
             vim_keys: false,
             width,
@@ -518,6 +520,7 @@ const WINDOW: &[Field] = &[
     ("tabs-new-button", "+ New tab button", TOGGLE),
     ("hints", "Home hints", TOGGLE),
     ("mode", "Composer", &["canvas", "chat"]),
+    ("new-layout", "New layout", TOGGLE),
     ("vim-keys", "Vim keys", TOGGLE),
     ("width", "Thread width", &["0", "40", "60", "80", "90", "100", "120", "140", "160", "200"]),
     ("centered", "Center thread", TOGGLE),

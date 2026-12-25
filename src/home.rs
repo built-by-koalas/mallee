@@ -1064,3 +1064,11 @@ mod tests {
         assert_eq!(one_line("Bash command\n\n  rm -rf ~\n"), "Bash command ⏎ rm -rf ~");
     }
 }
+
+/// A one-shot catalog for the client API, using the same matching and marks as the live home.
+pub(crate) fn sidebar(sources: &Sources, conversations: Vec<Conversation>) -> Vec<Thread> {
+    let heads = sources.every_head(conversations, 0);
+    let mut rows = threads(sources, heads, "local", None, 0, &mut Seen::default(), closer);
+    Marks::read().put(&mut rows);
+    rows
+}

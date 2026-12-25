@@ -140,6 +140,7 @@ pub struct ListOptions {
     pub sort: Sort,
     /// Threads under their projects, else one list of every project's.
     pub by_project: bool,
+    pub frame_state: bool,
     /// With `by_project`, threads under their worktrees (the default).
     pub by_worktree: bool,
     pub logo: bool,
@@ -150,7 +151,7 @@ pub struct ListOptions {
 
 impl Default for ListOptions {
     fn default() -> Self {
-        Self { sort: Sort::Activity, by_project: true, by_worktree: true, logo: true, place: Place::Selected, time: false, sub_count: true }
+        Self { frame_state: false, sort: Sort::Activity, by_project: true, by_worktree: true, logo: true, place: Place::Selected, time: false, sub_count: true }
     }
 }
 
@@ -171,6 +172,7 @@ impl ListOptions {
             match (key.as_str(), v.as_str()) {
                 ("sort", "started") => o.sort = Sort::Started,
                 ("sort", "manual") => o.sort = Sort::Manual,
+                ("frame-group", "state") => o.frame_state = true,
                 ("group", "none") => o.by_project = false,
                 ("by-worktree", _) => o.by_worktree = on,
                 ("place", "every") => o.place = Place::Every,
@@ -198,8 +200,9 @@ impl ListOptions {
         };
         let group = if self.by_project { "project" } else { "none" };
         [("sort", sort), ("group", group), ("by-worktree", on(self.by_worktree)), ("logo", on(self.logo)), ("place", place), ("time", on(self.time)), ("subs", on(self.sub_count))]
+            .into_iter().chain(self.frame_state.then_some(("frame-group", "state")))
             .map(|(k, v)| format!("{k}\t{v}"))
-            .into()
+            .collect()
     }
 
     pub fn keep(&self) -> Result<(), String> {
@@ -478,5 +481,13 @@ mod tests {
         let by_proj = ListOptions { by_project: true, by_worktree: false, ..Default::default() };
         let kept_proj: Vec<_> = by_proj.lines().iter().filter_map(|l| l.split_once('\t')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
         assert_eq!(ListOptions::from(&kept_proj), by_proj);
+    }
+}
+
+pub(crate) fn record_stop(pane: &str, stopped: bool) {
+    let agent = crate::mux::tagged(pane, "agent");
+    let id = crate::mux::in_conversation(pane, &agent);
+    if !agent.is_empty() && !id.is_empty() {
+        let _ = set("stopped", &format!("{agent}:{id}"), stopped);
     }
 }

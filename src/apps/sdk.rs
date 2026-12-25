@@ -32,6 +32,8 @@ pub enum Action {
         fields: BTreeMap<String, String>,
     },
     Start {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_thread: Option<crate::api::ThreadKey>,
         id: String,
         factory: String,
         stamp: String,
@@ -132,6 +134,7 @@ impl Snapshot {
                 r.version += 1;
             }
             Action::Start {
+                origin_thread,
                 id,
                 factory,
                 stamp,
@@ -142,7 +145,7 @@ impl Snapshot {
                 }
                 for record in &self.records {
                     if let Some(job) = record.runs.iter().find(|j| j.request == request) {
-                        return if record.id == id && job.factory.id == factory && job.stamp == stamp
+                        return if record.id == id && job.factory.id == factory && job.stamp == stamp && job.run.origin_thread == origin_thread
                         {
                             Ok(())
                         } else {
@@ -165,14 +168,16 @@ impl Snapshot {
                     .map(|(k, v)| format!("{k}: {v}"))
                     .collect::<Vec<_>>()
                     .join("\n");
-                r.runs.push(Job::new(
+                let mut job = Job::new(
                     &m.id,
                     f.clone(),
                     r.title.clone(),
                     source,
                     stamp,
                     request,
-                )?);
+                )?;
+                job.run.origin_thread = origin_thread;
+                r.runs.push(job);
             }
             Action::Submit {
                 id,
@@ -587,6 +592,7 @@ steps=[
             dir,
             reg,
             Action::Start {
+                origin_thread: None,
                 id: "a".into(),
                 factory: "report".into(),
                 stamp,
@@ -689,6 +695,7 @@ fn graph_registry() -> (tempfile::TempDir, Registry, String) {
         .unwrap();
     let stamp = state.records[0].preview(&m.factories[0]).unwrap();
     let start = || Action::Start {
+        origin_thread: None,
         id: "a".into(),
         factory: "work".into(),
         stamp: stamp.clone(),
@@ -873,6 +880,7 @@ steps=[
         .act(
             "gatherly",
             Action::Start {
+                origin_thread: None,
                 id: "walk".into(),
                 factory: "announce".into(),
                 request: "one".into(),

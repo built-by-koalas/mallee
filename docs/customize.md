@@ -126,3 +126,12 @@ See [Keys](keys.md) for every default.
 ## Images and your picture
 
 In Kitty, mallee shows images, the agent icons and your GitHub avatar (when `gh` is signed in). Set `MALLEE_AVATAR` to an image file to use your own picture, or `MALLEE_IMAGES=blocks` to draw images with characters in other terminals.
+
+### New layout
+
+The Window page has a **New layout** switch shared by the terminal and browser.
+It starts off. Enable it with `mallee layout set new-layout true` or disable
+it with `mallee layout set new-layout false`. Editing another setting in a
+fresh configuration does not add this line. Before going back to a version
+that predates the switch, remove the entire `new-layout` line from
+`tui.toml`. Older versions reject unknown settings even when set to false.

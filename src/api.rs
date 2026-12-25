@@ -14,6 +14,9 @@ fn err(e: impl ToString) -> String {
 pub mod documents;
 pub mod review;
 pub mod rpc;
+pub mod side;
+pub use rpc::ThreadKey;
+pub use side::State;
 pub mod stream;
 pub mod workspace;
 pub const VERSION: u32 = 1;
@@ -21,6 +24,8 @@ pub const VERSION: u32 = 1;
 const MAX: u64 = 28 * 1024 * 1024;
 const METHODS: &[&str] = &[
     "hello",
+    "side",
+    "side_set",
     "desk",
     "workspace",
     "review",
@@ -54,6 +59,13 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Hello,
+    Side {
+        group: Option<side::Group>,
+    },
+    SideSet {
+        group: Option<side::Group>,
+        fold: Option<(String, bool)>,
+    },
     Team {
         log: Option<String>,
         action: crate::relay::team::Action,
@@ -149,6 +161,7 @@ pub enum Repository {
     },
     Start {
         preview: Box<factory::Preview>,
+        origin_thread: Option<ThreadKey>,
     },
     Stop {
         run: String,
@@ -245,6 +258,8 @@ pub struct App {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub side_revisions: BTreeMap<String, String>,
     pub root: String,
     pub projects: Vec<String>,
     pub checkouts: Vec<(String, String)>,
@@ -261,6 +276,12 @@ pub struct Workspace {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Thread {
+    #[serde(default)]
+    pub state: State,
+    pub asks: Option<String>,
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub project: String,
     pub agent: String,
     pub id: String,
     pub cwd: String,
@@ -280,6 +301,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Side(Vec<side::Row>),
     Hello { methods: Vec<String>, version: u32 },
     Desk(serde_json::Value),
     Team(serde_json::Value),
@@ -320,6 +342,8 @@ pub enum Outcome {
     Error { code: String, message: String },
 }
 pub struct Backend {
+    all: bool,
+    background: Option<side::Background>,
     root: PathBuf,
     registry: apps::Registry,
     panes: BTreeMap<String, terminal::Attachment>,
@@ -335,6 +359,8 @@ impl Backend {
             return Err("Expected a workspace directory".into());
         }
         Ok(Self {
+            all: false,
+            background: None,
             root,
             registry: apps::Registry::open()?,
             panes: BTreeMap::new(),
@@ -378,21 +404,34 @@ impl Backend {
             .ok_or("Invalid workspace path")?
             .to_owned();
         let checkouts = session::project_checkouts(&root);
-        let mut heads = session::project_heads(&root);
-        heads.sort_by(|a, b| (&a.cwd, &a.agent, &a.id).cmp(&(&b.cwd, &b.agent, &b.id)));
-        let threads = heads
-            .into_iter()
-            .map(|h| Thread {
-                agent: h.agent,
-                id: h.id,
-                cwd: h.cwd,
-                model: h.model,
-                running: h.running,
-                title: h.asked,
-                latest: h.said,
-                active: h.active,
-            })
-            .collect();
+        let (threads, side_revisions) = if side::enabled() {
+            let mut catalog = self.catalog(side::group())?;
+            if !self.all {
+                catalog.threads.retain(|t| t.project == root);
+            }
+            (catalog.threads, catalog.revisions)
+        } else {
+            let mut heads = session::project_heads(&root);
+            heads.sort_by(|a, b| (&a.cwd, &a.agent, &a.id).cmp(&(&b.cwd, &b.agent, &b.id)));
+            let threads = heads
+                .into_iter()
+                .map(|h| Thread {
+                    project: root.clone(),
+                    asks: None,
+                    parent: None,
+                    state: State::Idle,
+                    agent: h.agent,
+                    id: h.id,
+                    cwd: h.cwd,
+                    model: h.model,
+                    running: h.running,
+                    title: h.asked,
+                    latest: h.said,
+                    active: h.active,
+                })
+                .collect();
+            (threads, BTreeMap::new())
+        };
         let mut projects = crate::alone::projects(&crate::config_file("projects"));
         if !projects.contains(&root) {
             projects.push(root.clone())
@@ -404,6 +443,7 @@ impl Backend {
         };
         let dir = artifacts::Store::directory(&self.root)?;
         let workspace = Workspace {
+            side_revisions,
             jobs: workspace::jobs_in(&root).ok(),
             documents: stamp(&(
                 crate::notes::stamp(&dir.join("mallee-notes"), None),
@@ -436,6 +476,11 @@ impl Backend {
     }
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Side { group } => Reply::Side(self.side(group.unwrap_or_else(side::group))?),
+            Command::SideSet { group, fold } => {
+                side::set(group, fold)?;
+                Reply::Accepted
+            }
             Command::Desk { action } => Reply::Desk(crate::web::desk::execute(
                 &self.root,
                 &mut self.desk,
@@ -449,7 +494,11 @@ impl Backend {
             }
             Command::Workspace { action } => Reply::Workspace(action.execute(&self.root)?),
             Command::Hello => Reply::Hello {
-                methods: METHODS.iter().map(|s| s.to_string()).collect(),
+                methods: METHODS
+                    .iter()
+                    .filter(|s| !matches!(**s, "side" | "side_set") || side::enabled())
+                    .map(|s| s.to_string())
+                    .collect(),
                 version: VERSION,
             },
             Command::Message { target, text } => {
@@ -480,9 +529,14 @@ impl Backend {
                         .ok_or("Unknown workflow")?;
                     Reply::Setup(Box::new(factory::preview(&self.root, &w, &input)?))
                 }
-                Repository::Start { preview } => {
-                    Reply::Run(Box::new(factory::start(&self.root, &preview)?))
-                }
+                Repository::Start {
+                    preview,
+                    origin_thread,
+                } => Reply::Run(Box::new(factory::start_from(
+                    &self.root,
+                    &preview,
+                    origin_thread,
+                )?)),
                 Repository::Stop { run } => Reply::Run(Box::new(factory::stop(&self.root, &run)?)),
             },
             Command::Files => Reply::Files(if crate::notes::repo_dir_in(&self.root).is_some() {

@@ -773,6 +773,7 @@ impl Apps {
                     match random() {
                         Ok(request) => {
                             self.pending = Some(Action::Start {
+                                origin_thread: None,
                                 id: r.id.clone(),
                                 factory: factory.clone(),
                                 stamp: stamp.clone(),

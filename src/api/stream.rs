@@ -174,7 +174,13 @@ struct Shared {
 pub struct Feed(Arc<Shared>);
 impl Feed {
     pub fn open(root: &std::path::Path) -> Result<Self> {
-        let mut backend = Backend::open(root)?;
+        Self::with_backend(Backend::open(root)?)
+    }
+    pub fn everywhere() -> Result<Self> {
+        Self::with_backend(Backend::everywhere()?)
+    }
+    fn with_backend(mut backend: Backend) -> Result<Self> {
+        backend.background = Some(side::Background::default());
         let feed = Self(Arc::new(Shared {
             epoch: crate::local_http::key()?,
             history: Mutex::default(),

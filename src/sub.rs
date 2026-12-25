@@ -1091,9 +1091,9 @@ fn stream_dir() -> Result<std::path::PathBuf, String> {
 }
 
 /// Stops the turn of one driven over its protocol.
-pub(crate) fn wire_stop(stream: &str) -> Result<(), String> {
+pub(crate) fn wire_stop(stream: &str,pane:&str) -> Result<(), String> {
     let dir = std::path::Path::new(stream);
-    mallee_driver::wire::at(dir).stop_turn(dir)
+    mallee_driver::wire::at(dir).stop_turn(dir).inspect(|_| { if crate::api::side::enabled() { crate::kept::record_stop(pane,true); } })
 }
 
 /// What one driven over its protocol asks, the first still open.
@@ -1106,7 +1106,7 @@ pub fn interrupt(p: &mux::Pane) -> Result<(), String> {
     p.current(&mux::all_panes())?;
     mux::reach(&p.id)?;
     match p.stream.as_str() {
-        s if !s.is_empty() => wire_stop(s),
+        s if !s.is_empty() => wire_stop(s,&p.id),
         _ => {
             let input = mux::queued_input(&p.id)?;
             mux::may_key(&p.id, &p.agent)?;

@@ -499,3 +499,39 @@ fn workspace_observer_can_refresh_documents_without_polling() {
     );
     assert_eq!(read["note"]["body"], "available", "{read}");
 }
+
+#[test]
+fn sidebar_fold_invalidates_only_its_project_on_workspace() {
+    let mut host = Host::new("--rpc");
+    let config = host.root.join("mallee");
+    let other = host.root.join("shop");
+    let second = host.root.join("notes-app");
+    for dir in [&config, &other, &second] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(
+        config.join("projects"),
+        format!("{}\n{}\n", other.display(), second.display()),
+    )
+    .unwrap();
+    std::fs::write(config.join("tui.toml"), "new-layout = true\n").unwrap();
+    host.call("subscribe", json!({"topics":["workspace"]}));
+    let project = other.to_str().unwrap();
+    let unchanged = second.to_str().unwrap();
+    let snapshot = |host: &Host| loop {
+        let event = host.next();
+        let revisions = &event["params"]["updates"][0]["data"]["side_revisions"];
+        if revisions[project].is_string() {
+            break revisions.clone();
+        }
+    };
+    let before = snapshot(&host);
+    host.call(
+        "call",
+        json!({"op":"side_set","fold":[format!("project:{project}"),true]}),
+    );
+    let after = snapshot(&host);
+    assert_ne!(before[project], after[project]);
+    assert!(before[unchanged].is_string());
+    assert_eq!(before[unchanged], after[unchanged]);
+}

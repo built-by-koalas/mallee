@@ -77,3 +77,36 @@ Use `watch_thread` with agent, id and cwd from workspace. Its reply contains thr
 Create one `mallee::api::stream::Feed::open` per workspace. Clone it for each consumer and call subscribe with a topic set and optional position. Receive typed batches with recv on a worker thread. Use Backend for commands. The JSON-RPC Session uses the same feed and its own attachment handles.
 
 Run `cargo test --offline --test stream_api` in an isolated tmux environment. The explicit `live_gatherly_reconnect` ignored test uses signed-in Claude and Codex accounts for two billable turns on a synthetic Book Exchange record. It stops at approval.
+
+### Frame sidebar (#273)
+
+Enable **New layout** in Window settings or with
+`mallee layout set new-layout true`. Both sidebar commands require it.
+Use `Backend::everywhere()` and `api::stream::Feed::everywhere()` for the
+registered projects. Run reads on a worker thread. A folder without Git
+has thread rows directly under its project.
+
+| Command | Browser method and params | Result |
+| --- | --- | --- |
+| `{"op":"side","group":"project"}` | `side` with `{"group":"project"}` | Ordered rows |
+| `{"op":"side_set","group":"state"}` | `side_set` with `{"group":"state"}` | Accepted |
+| `{"op":"side_set","fold":["more:/work/shop",false]}` | `side_set` with the same fold | Accepted |
+
+Omit the group in a read to use the saved preference. A read alone never
+changes that preference. Use the returned row ID for folds. Rows include
+folded descendants so selection can survive a collapse. A folded row hides
+the following deeper rows up to the next row of equal or lesser depth.
+The `more` row starts folded. Empty state groups are absent.
+
+Subscribe to `workspace`. Compare `side_revisions` keyed by project path
+against the last applied snapshot, including keys that disappeared.
+Refresh `side` after a change or reset. Thread identity is
+`{"agent":"claude","id":"example","cwd":"/work/shop"}`.
+The old `running` flag remains. With the layout enabled, use `state`
+(`asks`, `working`, `failed`, `stopped`, `done`, `idle`), `asks`, `parent`
+and `project` for display. Done means finished and unread.
+
+A start action under `act` or `repository` accepts `origin_thread` with that
+identity. An open decision takes precedence over its parent's other states.
+An older run or a start without an origin stays independent. Answer using
+the existing decision key, then refresh on the next workspace update.

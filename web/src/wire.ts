@@ -7,6 +7,15 @@ import type { Halt, StopCalls } from "./stop/calls.ts";
 
 export type ThreadId = string;
 export type AgentName = "claude" | "codex" | "agy" | "grok" | "opencode" | "pi" | (string & {});
+export type ThreadKey = { agent: string; id: string; cwd: string };
+export type SideGroup = "project" | "state";
+export type SideState = "asks" | "working" | "failed" | "stopped" | "done" | "idle";
+export type SideRow = {
+  kind: "heading" | "project" | "worktree" | "more" | "thread" | "run" | "design" | "note" | "new";
+  depth: number; id: string; name: string; note: string; project: string; count: number;
+  agent: string | null; machine: string | null; thread: ThreadKey | null;
+  pinned: boolean; folded: boolean; state: SideState | null;
+};
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
 
 /** A thread in the list. `title` is display text, the name given in the terminal where there is one; `thread` alone identifies it. */
@@ -433,7 +442,7 @@ export type LocalApp = { id: string; name: string; entry: string; permissions: s
 export type AppAction =
   | { op: "create"; id: string; title: string; fields: Record<string,string> }
   | { op: "update"; id: string; version: number; title: string; fields: Record<string,string> }
-  | { op: "start"; id: string; factory: string; stamp: string; request: string }
+  | { op: "start"; origin_thread?: ThreadKey; id: string; factory: string; stamp: string; request: string }
   | { op: "stop"; id: string; run: string };
 export type AppWork = {id:string; title:string; state:string; branch:string; checkout:string; steps:string[]; evidence:string[]; decisions:string[];
   agents:{ name:string; conversation?:string; choice:{agent:string} }[]};
@@ -450,6 +459,8 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  side: { params: { group?: SideGroup }; result: SideRow[] };
+  side_set: { params: { group?: SideGroup; fold?: [string, boolean] }; result: true };
   terminals: { params: { thread: ThreadId; op: "list" }; result: TerminalTab[] };
   terminal_tab: { params: { thread: ThreadId } & ({op:"create"} | {op:"end"; tab:string}); result: TerminalTab[] };
   terminal: { params: { thread: ThreadId; id: string; tab: string; op: "start"; rows: number; cols: number }; result: true };

@@ -51,6 +51,7 @@ impl Mark {
 }
 
 pub(crate) fn mark(pane: &str, act: Act) {
+    if crate::api::side::enabled() && !matches!(act, Act::Stopped) { crate::kept::record_stop(pane, false); }
     let act = match act { Act::Began => "began", Act::Steered => "steered", Act::Stopped => "stopped" };
     mux::tag(pane, "acted", &format!("{} {} {act}", now(), std::process::id()));
 }
@@ -455,7 +456,7 @@ pub(crate) fn stop(pane: &str, agent: &str) -> Result<(), String> {
 /// `keys` that stop it. Not sent, the next Stop is the first.
 pub(crate) fn stopping(pane: &str, keys: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     mark(pane, Act::Stopped);
-    keys().inspect_err(|_| mux::untag(pane, "acted"))
+    keys().inspect(|_| { if crate::api::side::enabled() { crate::kept::record_stop(pane, true); } }).inspect_err(|_| mux::untag(pane, "acted"))
 }
 
 /// claude stopped before it answers tells its hooks nothing, and would be at work for ever: said for it once it rests, as

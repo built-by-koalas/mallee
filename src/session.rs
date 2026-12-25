@@ -3877,7 +3877,7 @@ impl Session {
             crate::acts::hold(&pane);
             // off the screen's thread: an agent may take long to say its turn is stopped
             let (tx, stream) = (self.tx.clone(), crate::wired::dir(&pane).to_string_lossy().into_owned());
-            thread::spawn(move || drop(tx.send(Msg::Failed(sub::wire_stop(&stream).map_or_else(|e| e, |()| "Stopped".into())))));
+            thread::spawn(move || drop(tx.send(Msg::Failed(sub::wire_stop(&stream,&pane).map_or_else(|e| e, |()| "Stopped".into())))));
             self.note = "Stopping…".into();
             return;
         }
@@ -3915,7 +3915,7 @@ impl Session {
             }
             if let Some(p) = t.opened.as_ref().filter(|p| !p.stream.is_empty()) {
                 if mux::tagged(&t.pane, "state") != "busy" { return Err("The turn has ended".into()); }
-                return sub::wire_stop(&p.stream);
+                return sub::wire_stop(&p.stream,&p.id);
             }
             if let Some(p) = &t.recipient {
                 let panes = mux::all_panes();

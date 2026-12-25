@@ -857,7 +857,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 58);
+    assert_eq!(count, 60);
 }
 
 #[test]
@@ -957,4 +957,125 @@ fn desk_and_native_terminal_share_the_open_threads_tab() {
     assert!(native.is_string());
     assert_eq!(desk(request("home", json!({})))["result"], true);
     desk(json!({"op":"close"}));
+}
+
+#[test]
+fn frame_sidebar_matches_both_clients_and_tracks_workflow_decisions() {
+    use std::fs;
+    let (_tmp, root) = project();
+    let home = root.parent().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for name in mallee::agents::AGENTS {
+        let path = home.join(name);
+        fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let plain = home.join("notes-app");
+    fs::create_dir(&plain).unwrap();
+    let config = home.join("mallee");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("projects"),
+        format!("{}\n{}\n", root.display(), plain.display()),
+    )
+    .unwrap();
+    for (cwd, id) in [
+        (&root, "story"),
+        (&root, "archived"),
+        (&root, "hidden"),
+        (&plain, "notes"),
+    ] {
+        let slug: String = cwd
+            .to_str()
+            .unwrap()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = home.join(".claude/projects").join(slug);
+        fs::create_dir_all(&dir).unwrap();
+        let turn = json!({"sessionId":id,"type":"user","timestamp":"2026-12-10T10:00:00Z","cwd":cwd,"message":{"role":"user","content":id}});
+        fs::write(dir.join(format!("{id}.jsonl")), format!("{turn}\n")).unwrap();
+    }
+    fs::write(config.join("archived"), "archived\n").unwrap();
+    fs::write(config.join("hidden"), "hidden\t9999999999\n").unwrap();
+    let mut c = Client::at(&root, home);
+    let layout = |settings: Value| json!({"op":"workspace","action":{"op":"save_layout","settings":settings}});
+    let side = |group: &str| json!({"op":"side","group":group});
+    assert!(c.request(side("project")).get("error").is_some());
+    c.call(layout(json!({"sidebar-width":"43"})));
+    assert!(
+        !fs::read_to_string(config.join("tui.toml"))
+            .unwrap()
+            .contains("new-layout")
+    );
+    c.call(layout(json!({"new-layout":"true"})));
+    let rows = c.call(side("project"));
+    let threads = |v: &Value| {
+        let mut ids: Vec<_> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "thread")
+            .map(|r| r["thread"]["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(threads(&rows), ["notes", "story"], "{rows}");
+    assert_eq!(threads(&c.call(side("state"))), threads(&rows));
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["project"] != json!(plain) || r["kind"] != "worktree")
+    );
+    let more = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "more")
+        .unwrap();
+    assert_eq!(more["folded"], true);
+    c.call(json!({"op":"side_set","group":"state","fold":[more["id"],false]}));
+    let mut other = Client::at(&root, home);
+    assert_eq!(other.call(json!({"op":"side"}))[0]["name"], "Idle");
+    let open = other.call(side("project"));
+    assert!(
+        open.as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == more["id"] && r["folded"] == false)
+    );
+    other.call(json!({"op":"desk","action":{"op":"connect"}}));
+    let web = other.call(
+        json!({"op":"desk","action":{"op":"request","method":"side","params":{"group":"project"}}}),
+    );
+    assert_eq!(web["result"], open, "{web}");
+    let origin = json!({"agent":"claude","id":"story","cwd":root});
+    let rev = c.call(json!({"op":"edit","revision":0,"edit":{"op":"starter"}}))["revision"].clone();
+    c.call(json!({"op":"edit","revision":rev,"edit":{"op":"install"}}));
+    let act = |action: Value| json!({"op":"act","app":"brief","action":action});
+    c.call(act(
+        json!({"op":"create","id":"topic","title":"Fixture","fields":{}}),
+    ));
+    let stamp = c
+        .call(json!({"op":"preview","app":"brief","record":"topic","factory":"summarize"}))["stamp"]
+        .clone();
+    let run=c.call(act(json!({"op":"start","id":"topic","factory":"summarize","stamp":stamp,"request":"one","origin_thread":origin})))["records"][0]["runs"][0]["run"].clone();
+    let before = other.call(json!({"op":"sync"}));
+    let ask=c.call(act(json!({"op":"submit","id":"topic","run":run["id"],"revision":run["revision"],"output":"Source: example"})))["records"][0]["runs"][0]["run"]["ask"].clone();
+    let waiting = other.call(side("state"));
+    assert_eq!(waiting[0]["name"], "Waiting on you", "{waiting}");
+    assert_eq!(waiting[1]["thread"], origin);
+    let changed = other.call(json!({"op":"sync","cursor":before["cursor"]}));
+    let t = &changed["workspace"]["threads"][0];
+    assert_eq!(t["state"], "asks", "{changed}");
+    assert!(t["asks"].is_string());
+    #[derive(serde::Deserialize)]
+    struct Old {
+        running: bool,
+    }
+    assert!(!serde_json::from_value::<Old>(t.clone()).unwrap().running);
+    c.call(json!({"op":"decide","app":"brief","key":ask["key"],"pick":"approve"}));
+    assert_eq!(other.call(side("state"))[0]["name"], "Idle");
 }

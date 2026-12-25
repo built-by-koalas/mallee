@@ -17,6 +17,8 @@ pub struct Run {
     pub id: String,
     /// The run's own thread: `factory:<id>`. Its steps' subs are nested under it.
     pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_thread: Option<crate::api::ThreadKey>,
     /// Grows with every change
     pub revision: u64,
     /// What was started, frozen: the workflow, input, base, host and branch.
@@ -497,6 +499,10 @@ impl Preview {
 
 /// Start what the person saw. Refused when a fresh preview differs from it or has gaps.
 pub fn start(dir: &Path, seen: &Preview) -> Result<Run, String> {
+    start_from(dir, seen, None)
+}
+
+pub(crate) fn start_from(dir: &Path, seen: &Preview, origin_thread: Option<crate::api::ThreadKey>) -> Result<Run, String> {
     let workflow = list(dir)?.workflows.into_iter().find(|w| w.id == seen.workflow.id && w.origin == seen.workflow.origin);
     let fresh = workflow.map(|w| preview(dir, &w, &seen.input)).transpose()?;
     if fresh.as_ref() != Some(seen) { return Err("The setup changed since you previewed it. Preview it again. Nothing was started".into()); }
@@ -518,6 +524,7 @@ pub fn start(dir: &Path, seen: &Preview) -> Result<Run, String> {
     let limits = seen.workflow.limits;
     let steps: Vec<RunStep> = seen.steps.iter().map(|s| RunStep { id: s.step.id.clone(), skipped: s.skipped.clone(), passed: false, attempts: vec![] }).collect();
     let mut run = Run {
+        origin_thread,
         thread: format!("factory:{id}"),
         id,
         revision: 1,

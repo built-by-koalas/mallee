@@ -229,6 +229,7 @@ impl Job {
         };
         let id = format!("app-{:016x}", getrandom::u64().map_err(|e| e.to_string())?);
         let run = Run {
+            origin_thread: None,
             thread: format!("factory:{id}"),
             id,
             revision: 1,

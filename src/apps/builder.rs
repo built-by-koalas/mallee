@@ -98,6 +98,7 @@ impl Draft {
                 state.apply(
                     &m,
                     Action::Start {
+                        origin_thread: None,
                         id: "sample".into(),
                         factory: flow.id.clone(),
                         stamp,
