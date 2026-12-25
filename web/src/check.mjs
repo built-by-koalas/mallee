@@ -102,33 +102,41 @@ if (process.env.FRAME_URL) {
       await p.emulateMedia({colorScheme:"dark"});await p.waitForTimeout(350);await shot("dark");
       assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
       assert.deepEqual(errors,[]);
+      const keys=process.env.BUILD_MODE==="keys";
+      const activate=async el=>{
+        await el.waitFor({timeout:12000});
+        if(keys)await el.press("Enter");else await el.click();
+      };
       const apps=async()=>{
-        if(phone)await button("Show sidebar").first().click();
-        await side.getByRole("button",{name:"Apps",exact:true}).click();
+        if(phone)await activate(button("Show sidebar").first());
+        await activate(side.getByRole("button",{name:"Apps",exact:true}));
       };
       await apps();
-      await button("New app").click();
+      await activate(button("New app"));
       await board.getByText("Add a step or describe a change").waitFor();
       await board.locator(".app-plus").press("a");
       await board.locator(".app-menu .app-choice:focus").waitFor();
       await p.keyboard.press("Escape");
       await board.locator(".app-plus:focus").waitFor();
-      if(process.env.BUILD_MODE==="manual"){
+      if(keys||process.env.BUILD_MODE==="manual"){
         const settings=p.locator(".app-sheet[aria-label='Step settings']");
-        const done=async()=>{if(phone)await settings.getByText("‹ Back").click()};
+        const done=async()=>{if(phone)await activate(settings.getByText("‹ Back"))};
         async function add(name){
-          await board.locator(".app-plus").last().click();
-          await board.locator(".app-menu").getByRole("button",{name}).click();
+          if(keys)await board.locator(".app-plus").last().press("a");
+          else await board.locator(".app-plus").last().click();
+          await activate(board.locator(".app-menu").getByRole("button",{name}));
           await settings.waitFor();
         }
         await add(/^Agent/);
-        await settings.getByLabel("Agent").selectOption("pi");
+        if(keys)await settings.getByLabel("Agent").press("p");
+        else await settings.getByLabel("Agent").selectOption("pi");
         await settings.getByText("External worker",{exact:true}).waitFor({state:"hidden"});
         await done();
         await board.getByText("pi",{exact:true}).waitFor();
         await add(/^Command/);
-        await settings.getByLabel("Command").fill("true");
-        await settings.locator("h2").click();
+        const command=settings.getByLabel("Command");
+        if(keys){await command.pressSequentially("true");await command.press("Tab")}
+        else {await command.fill("true");await settings.locator("h2").click()}
         await settings.getByRole("alert").waitFor({state:"hidden"});
         await done();
         await board.getByText(/true/).waitFor();
@@ -136,26 +144,27 @@ if (process.env.FRAME_URL) {
         await done();
       }else{
         await board.locator("form input").fill("Draft a sample, check it and wait for my approval");
-        await button("Suggest change").click();
-        await button("Apply").click();
+        await activate(button("Suggest change"));
+        await activate(button("Apply"));
         await button("Apply").waitFor({state:"detached"});
       }
       await nodes.nth(2).waitFor();
-      await board.getByRole("button",{name:"Try it"}).click();
-      await board.locator(".app-sample .app-close").click();
-      await board.locator("header").getByRole("button",{name:"Install"}).click();
+      await activate(board.getByRole("button",{name:"Try it"}));
+      await activate(board.locator(".app-sample .app-close"));
+      await activate(board.locator("header").getByRole("button",{name:"Install"}));
       await dialog.getByText(/May run .*true/).waitFor();
-      await dialog.getByRole("button",{name:"Install",exact:true}).click();
+      await activate(dialog.getByRole("button",{name:"Install",exact:true}));
       await dialog.waitFor({state:"detached"});
       await apps();
-      await p.locator(".app-choice").filter({hasText:"My app"}).first().click();
+      await activate(p.locator(".app-choice").filter({hasText:"My app"}).first());
       const sheet=p.locator(".app-sheet").filter({hasText:"May use"});
-      await sheet.getByLabel("Task").fill("Write the sample");
-      await sheet.getByRole("button",{name:"Run",exact:true}).click();
-      await sheet.getByRole("button",{name:"Start",exact:true}).click();
+      if(keys)await sheet.getByLabel("Task").pressSequentially("Write the sample");
+      else await sheet.getByLabel("Task").fill("Write the sample");
+      await activate(sheet.getByRole("button",{name:"Run",exact:true}));
+      await activate(sheet.getByRole("button",{name:"Start",exact:true}));
       const question=p.locator(".run-question");
-      await question.locator("[aria-pressed]").first().click({timeout:12000});
-      await question.getByText("Send answer").click();
+      await activate(question.locator("[aria-pressed]").first());
+      await activate(question.getByText("Send answer"));
       await p.locator(".run-graph").getByText(/Finished\./).waitFor();
       await shot("complete");
       assert.deepEqual(errors,[]);
