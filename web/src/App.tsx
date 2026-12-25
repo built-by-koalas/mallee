@@ -106,7 +106,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   } : undefined;
   const up = status.at === "up";
   const builder = route.at === "build" && <Builder ask={does.ask} up={up} threads={(world.threads ?? []).map(t=>({id:t.thread,title:nameOf(t)}))} add={onSay} />;
-  const runs = useFactories(does.ask, up, route.at === "inbox");
+  const runs = useFactories(does.ask, up, route.at === "inbox" || (!!world.newLayout && route.at==="changes"));
   const none = world.threads?.length === 0;
   // (also before the list is there, and without a connection: each page has its heading)
   const head = !narrow && <div class="top"><h1 class="hidden" tabIndex={-1}>mallee</h1></div>;
@@ -131,7 +131,6 @@ export function App({ world, status, route, projects, listed, came, now, does }:
           : <Page {...{world,now,does,up,source}} thread={id} />}
           begin={(draft,began) => <New key={draft.id} project={draft.project??undefined} {...(draft.provider&&{provider:draft.provider})} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={params=>does.start(params,began)} />}
           content={page => page === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.at === "inbox" ? route.thread : undefined} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
-            : page === "changes" && open ? <Work {...(onSay && {onSay})} thread={open.thread} title={row ? nameOf(row) : (open.state?.title ?? "")} ask={does.ask} up={up && !open.asked} mark={JSON.stringify(open.state?.files ?? [])} {...(route.at==="changes" && route.file !== undefined && {file:route.file})} />
             : page === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : page === "apps" ? <Apps route={route.at==="apps" ? route : {at:"apps"}} ask={does.ask} up={up} />
             : page === "build" ? <Builder ask={does.ask} up={up} threads={(world.threads ?? []).map(t=>({id:t.thread,title:nameOf(t)}))} add={onSay} />

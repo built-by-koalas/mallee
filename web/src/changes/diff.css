@@ -1,0 +1,70 @@
+.checkout-diff {
+  flex:1; min-height:0; min-width:0; overflow:auto; padding:0 0 40px;
+  background:var(--bg); color:var(--t1); scroll-padding-block:48px 12px;
+}
+.checkout-diff button,.with-remarks button {
+  font:inherit; color:var(--tint-t); border:0; background:none; padding:0; cursor:pointer;
+}
+.checkout-diff button:disabled { color:var(--t3);cursor:default }
+.checkout-diff .diff-file {
+  position:sticky; top:0; z-index:1; height:40px; width:100%; display:flex; align-items:center;
+  gap:8px; padding:0 16px; background:var(--bg); color:inherit;
+}
+.diff-file strong,.diff-file span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.diff-file strong { font-weight:600; flex-shrink:0; max-width:55% }
+.diff-file span { margin-right:auto }
+.diff-file span,.diff-file small,.diff-note footer span,.diff-empty p { color:var(--t3) }
+.diff-file ins,.diff-file del { text-decoration:none; font-variant-numeric:tabular-nums }
+.diff-file ins,.diff-row[data-kind=add] span+span { color:var(--addt) }
+.diff-file del,.diff-row[data-kind=del] span+span { color:var(--delt) }
+.checkout-diff .diff-row {
+  display:grid;grid-template-columns:44px 16px minmax(0,1fr); width:100%; padding-right:12px;
+  text-align:left; font:12.5px/20px var(--mono); min-height:20px;color:inherit;
+}
+.diff-row code { font:inherit; white-space:pre-wrap; overflow-wrap:anywhere;tab-size:4 }
+.diff-row span:first-child { text-align:right; padding-right:6px; color:var(--t3) }
+.checkout-diff .diff-row[data-kind=add] { background:var(--add) }
+.checkout-diff .diff-row[data-kind=del] { background:var(--del) }
+.checkout-diff button.diff-row:is(:hover,:focus-visible) { box-shadow:inset 2px 0 var(--tint); outline:none }
+.diff-row:is(:hover,:focus-visible) span:first-child,.diff-file:hover strong { color:var(--tint-t) }
+.checkout-diff .diff-gap { display:block; width:100%; padding:6px 16px; color:var(--t3); text-align:center }
+.diff-chunk { content-visibility:auto }
+.diff-note,.checkout-diff .diff-question {
+  margin:6px 16px 8px 44px; padding:10px 12px; border-radius:9px; border:1px solid var(--line);
+  font:14px/21px var(--sans); overflow-wrap:anywhere;
+}
+.diff-note p,.diff-note pre { white-space:pre-wrap; margin:0 0 6px;overflow-wrap:anywhere }
+.diff-note.writing { box-shadow:0 0 0 1.5px var(--tint); border-color:transparent }
+[data-new-layout] .diff-note textarea {
+  resize:none; display:block; width:100%; background:none; border:none; padding:0; outline:none; font:inherit; color:inherit;
+}
+.diff-note footer,.with-remarks,.checkout-diff .diff-question {
+  display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; font-size:13px;
+}
+.diff-note.writing footer span,.with-remarks span { margin-right:auto }
+.diff-note:not(.writing) footer button { color:var(--t2) }
+.diff-note.writing footer button:last-child { padding:5px 10px; border:1px solid var(--line); border-radius:7px; color:var(--t1); font-weight:600 }
+.diff-note footer button:hover { color:var(--tint-t) }
+.diff-note.writing footer { margin-top:6px }
+.checkout-diff section+section { border-top:1px solid var(--line); margin-top:10px }
+
+.diff-note:not(.writing) { position:relative; padding-left:40px }
+.diff-avatar { position:absolute; top:12px; left:12px; width:18px; height:18px; display:grid; place-items:center }
+.diff-avatar :is(img,svg) { width:16px; height:16px }
+.with-remarks { padding:6px 12px }
+.checkout-diff .diff-question { margin:12px; min-height:40px; width:calc(100% - 24px); padding-block:6px;justify-content:space-between;color:inherit }
+.diff-question span { color:var(--tint-t) }
+.diff-empty { text-align:center;padding:48px 20px }
+.checkout-diff > p { padding:12px 16px }
+.diff-note button:hover,.with-remarks button:hover,.diff-gap:hover { text-decoration:underline }
+.story-comment { display:block; color:inherit; text-align:left;overflow-wrap:anywhere; margin:4px 0 }
+.story-comment span { color:var(--t3);margin-right:8px }
+@container pane (max-width: 480px) {
+  .diff-note { margin-left:16px }
+  .diff-note footer span { flex-basis:100% }
+}
+.diff-pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+.diff-pair > div+div { border-left:1px solid var(--line) }
+.diff-index { position:absolute; inset:42px auto 0 0; z-index:2; background:var(--bg); border-right:1px solid var(--line); width:min(300px,90%); padding:12px; overflow:auto }
+.diff-index input,.diff-index button { display:block; width:100%; padding:6px; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--t1); background:var(--bg); border-radius:6px }
+.diff-index button:hover { background:var(--hov) }

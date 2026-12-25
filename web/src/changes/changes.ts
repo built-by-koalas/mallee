@@ -120,11 +120,11 @@ export function byFile(entries: readonly FileEntry[]): FileEntry[][] {
 }
 
 /** A line as it was and as it is, side by side; a side that has none is left out. */
-export interface Across { left?: DiffRow; right?: DiffRow }
+export interface Across<T=DiffRow> { left?: T; right?: T }
 
 /** Each removed line beside the added one that took its place, in order; the others as they are. */
-export function across(rows: readonly DiffRow[]): Across[] {
-  const out: Across[] = [];
+export function across<T extends {kind:string}>(rows: readonly T[]): Across<T>[] {
+  const out: Across<T>[] = [];
   let i = 0;
   while (i < rows.length) {
     const row = rows[i]!;
@@ -133,8 +133,8 @@ export function across(rows: readonly DiffRow[]): Across[] {
       i++;
       continue;
     }
-    const gone: DiffRow[] = [];
-    const come: DiffRow[] = [];
+    const gone: T[] = [];
+    const come: T[] = [];
     while (rows[i]?.kind === "del") gone.push(rows[i++]!);
     while (rows[i]?.kind === "add") come.push(rows[i++]!);
     for (let k = 0; k < Math.max(gone.length, come.length); k++) {

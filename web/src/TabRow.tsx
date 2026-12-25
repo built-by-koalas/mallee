@@ -29,8 +29,8 @@ export function title(tab:PaneTab|undefined, rows:SideRow[]):string {
   }
 }
 
-export function TabRow({pane,rows,shells,first,last,choose,close,add,label,split}:{
-  pane:Pane|undefined;rows:SideRow[];shells:(TerminalTab & {unsaved:boolean})[];first?:ComponentChildren;last?:ComponentChildren;
+export function TabRow({changeCounts,pane,rows,shells,first,last,choose,close,add,label,split}:{
+  changeCounts:string; pane:Pane|undefined;rows:SideRow[];shells:(TerminalTab & {unsaved:boolean})[];first?:ComponentChildren;last?:ComponentChildren;
   choose:(t:PaneTab)=>void;close:(t:PaneTab)=>void;add:()=>void;label:string;split:(tab:PaneTab,dir:"beside"|"below")=>void;
 }) {
   const [menu,show]=useState<PaneTab>();
@@ -69,7 +69,7 @@ export function TabRow({pane,rows,shells,first,last,choose,close,add,label,split
               list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[(i+(e.key==="ArrowLeft"?-1:1)+n)%n]?.focus();
             }}>
             {tab.kind==="thread"?<Logo agent={tab.agent}/>:<Icon of={tab.kind==="page" && tab.page==="inbox"?"inbox":tab.kind==="page"&&tab.page==="changes"?"changes":tab.kind==="terminal"?"command":"box"}/>}
-            <span class="frame-name">{name}</span><Mark state={shell?.running?"working":owner(tab,rows)?.state}/>
+            <span class="frame-name">{name}{tab.kind==="page"&&tab.page==="changes"&&changeCounts&&" · "+changeCounts}</span><Mark state={shell?.running?"working":owner(tab,rows)?.state}/>
           </button>
           {active&&<button aria-label={"Options for "+name} aria-expanded={!!menu} onClick={()=>show(tab)}>⋯</button>}
           <button aria-label={"Close "+name} tabIndex={-1} onClick={()=>close(tab)}><Icon of="close"/></button>

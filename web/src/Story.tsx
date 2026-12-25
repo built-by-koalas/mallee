@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { Go } from "./Go.tsx";
 import { Added } from "./Added.tsx";
 import { Icon, Logo } from "./Marks.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -66,14 +67,14 @@ function Detail({part}:{part:StoryPart}) {
 }
 
 const time = new Intl.DateTimeFormat(undefined,{hour:"numeric",minute:"2-digit",hourCycle:"h23"});
-function Message({body:b,at}:{body:StoryBody;at:number}) {
+function Message({body:b,at,thread}:{thread:string;body:StoryBody;at:number}) {
   switch(b.kind) {
     case "you":return <div class="person">
       <span class="avatar" aria-hidden="true"><Icon of="person"/></span>
       {b.about&&<div class="story-note">About {b.about.kind==="line"?b.about.file:b.about.name}{b.about.kind!=="design"&&`, line ${b.about.line}`}</div>}
       <Added files={b.pictures.map(p=>({...p,size:p.bytes}))} label="Sent with it"/>
       {b.text&&<Markdown text={b.text}/>}
-      {b.comments.map(c=><details><summary>{c.file}, line {c.line}</summary><pre>{c.was}</pre><p>{c.text}</p></details>)}
+      {b.comments.map(c=><Go class="story-comment" to={{at:"changes",thread,file:c.file,line:c.line}}><span>{c.file.split("/").pop()}, line {c.line}</span>{c.text}</Go>)}
     </div>;
     case "agent":return <article class="story-agent">
       <header><Logo agent={b.by}/><strong>{b.by}</strong>{at>0&&<time>{time.format(at*1000)}</time>}</header>
@@ -138,7 +139,7 @@ export function Story({open,page,earlier,children}:{open:Open;page:Page;earlier:
           if(b.kind==="ask"&&!b.answer&&open.state?.asks&&i===page.items.length-1)return null;
           const stamp=(!lastTime||item.at-lastTime>=300)?item.at:0;
           if(b.kind==="agent")lastTime=item.at;
-          return <Message key={item.id} body={b} at={stamp}/>;
+          return <Message thread={id} key={item.id} body={b} at={stamp}/>;
         })}
         <div class="rest">{children}</div>
       </div>

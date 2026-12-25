@@ -31,6 +31,77 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
+  // tests/changes_web.py supplies a private two-file checkout and a scripted agent.
+  if(process.env.FRAME_CHANGES){
+    try {
+      await p.setViewportSize({width:1440,height:900});
+      await p.goto(url.href);
+      const thread=side.getByRole("button",{name:/Empty search returns everything/}).first();
+      await thread.press("Enter");
+      const box=p.locator("main .dock textarea").first();
+      await box.press("Control+r");
+      const diff=tools.locator(".checkout-diff");
+      const field=diff.getByPlaceholder("What about this line?");
+      const row=diff.getByRole("button",{name:/^Line 4: .*query.trim/}).first();
+      const words="Can we keep the capital letters in the result?";
+      await row.waitFor();
+      await diff.press("s");
+      await diff.locator(".diff-pair").first().waitFor();
+      await diff.press("s");
+      await diff.locator(".diff-pair").first().waitFor({state:"detached"});
+      await diff.press("/");
+      const filter=diff.getByLabel("Filter files");
+      await filter.fill("test");
+      await diff.locator(".diff-index").getByText("search.test.js",{exact:true}).waitFor();
+      await filter.press("Escape");
+      for(const mouse of [false,true]){
+        if(mouse)await row.click();
+        else {
+          await diff.focus();
+          for(let i=0;i<4;i++)await p.keyboard.press("j");
+          await p.keyboard.press("c");
+        }
+        await field.fill(words);
+        if(mouse)await diff.getByText("Cancel",{exact:true}).click();
+        else await field.press("Escape");
+        assert(await row.evaluate(el=>el===document.activeElement));
+        if(mouse)await row.click();else await row.press("c");
+        assert.equal(await field.inputValue(),words);
+        if(mouse)await diff.getByText("Add comment").click();else await field.press("Enter");
+        await p.getByText("With 1 comment",{exact:true}).waitFor();
+        assert(await row.evaluate(el=>el===document.activeElement));
+        if(mouse)await diff.getByRole("button",{name:/^Line 5: .*if/}).first().click();
+        else {await row.press("j");await p.keyboard.press("c")}
+        await field.fill("Also when it is only a tab");
+        if(!mouse){
+          await field.press("Shift+Enter");
+          assert((await field.inputValue()).endsWith("\n"));
+          await field.press("Backspace");
+        }
+        if(mouse)await diff.getByText("Add comment").click();else await field.press("Enter");
+        await p.getByText("With 2 comments",{exact:true}).waitFor();
+        if(mouse)await diff.locator("section").last().locator("[data-point]").last().click();
+        else {
+          await p.keyboard.press("J");await p.keyboard.press("j");await p.keyboard.press("c");
+        }
+        await field.fill("Check the test too.");
+        if(mouse)await diff.getByText("Add comment").click();else await field.press("Enter");
+        await p.getByText("With 3 comments",{exact:true}).waitFor();
+        assert.equal(await box.inputValue(),"");
+        if(mouse)await p.locator("main .dock .sq.pri").click();else await box.press("Enter");
+        const comments=p.locator(".story-comment");
+        await comments.nth(mouse?5:2).waitFor({timeout:16000});
+        await p.locator(".with-remarks").waitFor({state:"hidden",timeout:15000});
+        assert.equal(await comments.count(),mouse?6:3);
+        if(mouse)await comments.first().click();else await comments.first().press("Enter");
+        await p.waitForFunction(()=>document.activeElement?.dataset.point===JSON.stringify(["src/search.js",4]));
+      }
+      assert.deepEqual(errors,[]);
+      console.log("Changes: two messages with three comments each, keyboard and pointer.");
+    } finally {await browser.close()}
+    process.exit(0);
+  }
+
   try {
     await p.setViewportSize({width:1440,height:900});
     if(process.env.FRAME_SHELL)await p.addInitScript(()=>{

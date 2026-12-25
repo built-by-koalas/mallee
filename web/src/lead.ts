@@ -86,8 +86,9 @@ export function useLeader(bindings:Bindings) {
         take();if(!e.repeat)show(isQ?"q":"space");return;
       }
       if(mac&&name==="⌘K"){take();byId("workspace.find");return}
-      if(mac&&name==="⌃R"){take();byId("workspace.review");return}
+      if(name==="⌃R"&&!shell){take();byId("workspace.review");return}
       if(name==="F1"){take();show("all");return}
+      if(el?.closest(".checkout-diff"))return;
       if(name==="Escape"&&el?.closest(".pane-menu,.offers"))return;
       if(name==="Escape"&&b.escape()){take();return}
       if(name==="Tab" && el?.closest("aside") && !field && !el.closest("[role=tablist]")){

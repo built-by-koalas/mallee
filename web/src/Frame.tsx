@@ -8,6 +8,7 @@ import { Icon } from "./Marks.tsx";
 import type { Route } from "./route.ts";
 import { TerminalPane } from "./Shell.tsx";
 import { FocusMenu, FocusQuestion, EditorContext } from "./Focus.tsx";
+import { Diff } from "./changes/Diff.tsx";
 import { Offers } from "./Offers.tsx";
 import { Projects } from "./Sidebar.tsx";
 import { local } from "./store.ts";
@@ -51,6 +52,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const [reload,refresh]=useState(0);
   const [focus,focusMode]=useState<false|"prompt"|"code"|"review">(false);
   const [picking,pick]=useState(false);
+  const [changeCounts,counts]=useState("");
   const [files,setFiles]=useState<Offer[]>([]);
   const [fileIndex,selectFile]=useState(0);
   const [showFiles,revealFiles]=useState(false);
@@ -63,7 +65,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const active=left?.tabs[left.current], current=other?.tabs[other.current];
   const selected=owner(active,rows);
   const source=selected?.thread;
-  const waiting=inCode&&source?runs.find(run=>run.ask&&run.origin_thread?.id===source.id&&
+  const waiting=source?runs.find(run=>run.ask&&run.origin_thread?.id===source.id&&
     run.origin_thread.agent===source.agent&&run.origin_thread.cwd===source.cwd):undefined;
   const requested=route.at==="thread" || route.at==="changes" ? route.thread : world.open?.thread;
   const address=selected?.address ?? requested;
@@ -161,7 +163,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   },[checkout,watching,up]);
   const place=inCode&&current?.kind==="terminal"?shells.find(t=>t.id===current.tab)?.place:undefined;
   const opening=useRef(false);
-  useEffect(()=>{focusMode(false);setFiles([]);revealFiles(false)},[checkout]);
+  useEffect(()=>{focusMode(false);counts("");setFiles([]);revealFiles(false)},[checkout]);
   function toggleFocus(){
     if(focus){focusMode(false);revealFiles(false);return}
     if(!choices.length){fail("Focus is still loading.");return}
@@ -187,6 +189,14 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     }
     await order.current;
     selectFile(index);focusMode("review");
+  }
+  async function editChanged(path:string){
+    const reply=await ask("offers",{checkout,side:"review",words:""});
+    if("error" in reply){fail(reply.error);return}
+    const i=reply.result.findIndex(r=>r.name===path);
+    if(i<0){fail("That file is no longer available to edit.");return}
+    setFiles(reply.result);
+    await reviewFile(reply.result,i);
   }
   const reviewTabs=useRef(new Set<string>());
   async function chooseFocus(mode:FocusChoice["mode"]){
@@ -530,6 +540,11 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ?
         <TerminalPane key={current.tab} tab={current.tab} checkout={checkout} sockets={does.shells}
           details={shells.find(t=>t.id===current.tab)} back={()=>activate(false,0,true)} restart={()=>void restart(current.tab)}/>
+      : page==="changes"?<Diff key={JSON.stringify([checkout,at.thread])} ask={ask} checkout={checkout} thread={at.thread}
+          up={up} run={waiting} multiple={rows.filter(r=>r.thread?.cwd===checkout).length>1}
+          mark={JSON.stringify(world.open?.state?.files??[])} counts={counts}
+          to={route.at==="changes"?route:undefined}
+          leave={()=>{toggleRight(false);activate(false,0,true)}} edit={path=>void editChanged(path)} files={()=>choose({kind:"page",page:"files"})}/>
       : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>;
   }
   function chat(t:PaneTab|undefined){
@@ -557,7 +572,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       return <section key={i} data-pane={target} data-current={focused} hidden={(zoom||!!focus)&&!front}
         class="main frame-pane" aria-label={title(t,rows)}
         onFocusIn={()=>activate(toRight,target)} onPointerDown={()=>activate(toRight,target)}>
-        <TabRow shells={shells} label={toRight?"Tools":"Conversations"} first={first&&!zoom&&!focus&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
+        <TabRow changeCounts={changeCounts} shells={shells} label={toRight?"Tools":"Conversations"} first={first&&!zoom&&!focus&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
           pane={p} rows={rows} choose={choose} close={close} split={split}
           add={()=>addTab(toRight)}
           last={<>{focused&&normalLabel}

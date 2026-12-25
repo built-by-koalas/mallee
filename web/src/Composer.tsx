@@ -16,7 +16,8 @@ import { mac } from "./talk/Mode.tsx";
 import { Tip } from "./ui/Tip.tsx";
 import { useStands } from "./switch/stands.ts";
 import { Two } from "./switch/Two.tsx";
-import { whyWaits, type Open } from "./world.ts";
+import { useRemarks } from "./changes/remarks.ts";
+import { storyKey, whyWaits, type Open } from "./world.ts";
 
 export const NEW_LINE = ["New line", mac ? "⇧↵" : "Shift+↵"] as const;
 
@@ -160,7 +161,9 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
     moved.current = box.moved;
     if (box.moved !== undefined) go({ at: "thread", thread: box.moved });
   }, [box.moved]);
-  const typed = box.text.trim() !== "" || (box.files?.length ?? 0) > 0 || box.waits !== undefined;
+  const waiting=useRemarks(ask,desk.newLayout?storyKey(open):undefined,up);
+  const remarks=waiting.items.map(r=>r.id);
+  const typed = remarks.length>0 || box.text.trim() !== "" || (box.files?.length ?? 0) > 0 || box.waits !== undefined;
   const adds = state?.adds;
   const take = (files: File[]): void => desk.came(open, up, files);
   // (this box is one thread's: what came too early goes to it and to no other)
@@ -178,8 +181,8 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
   const may = up && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
   const about=useContext(EditorContext);
-  const send = (): void => void (may && desk.send(open,about));
-  const wait = (): void => void (up && works && !two && !box.forks && other === undefined && state.target && desk.wait(open));
+  const send = (): void => void (may && desk.send(open,about,remarks));
+  const wait = (): void => void (up && works && !two && !box.forks && other === undefined && state.target && desk.wait(open,remarks));
   const hint =
     two ? "Choose first which agent stays" :
     state?.asks ? "Answer the question first"
@@ -213,6 +216,12 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
         if (relatedTarget instanceof Node && !dock.current?.contains(relatedTarget)) had.current = undefined;
       }}
     >
+      {waiting.error&&<p class="note bad" role="alert">{waiting.error}</p>}
+      {waiting.items[0]&&<div class="with-remarks">
+        <span>With {remarks.length} {remarks.length===1?"comment":"comments"}</span>
+        <button onClick={()=>go({at:"changes",thread})}>Show</button>
+        <button onClick={()=>void waiting.change({op:"clear"})}>Remove</button>
+      </div>}
       {box.error !== undefined && <p class="note bad" role="alert">{box.error}</p>}
       {moding?.note !== undefined && <p class="note bad" role="alert">{moding.note}</p>}
       <div role="status">
