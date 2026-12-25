@@ -127,3 +127,16 @@ mod tests {
         assert_eq!(host_label("fedora"), "fedora");
     }
 }
+
+/// Sidebar state shared by local and remote windows.
+pub fn window_state(win: &Window, hook: Option<crate::sub::State>) -> &'static str {
+    use crate::sub;
+    match hook {
+        Some(sub::State::Waiting) => "asks",
+        Some(sub::State::Failed) => "failed",
+        Some(sub::State::Working) => "working",
+        _ if win.failed => "failed",
+        _ if win.working => "working",
+        _ => "rest",
+    }
+}

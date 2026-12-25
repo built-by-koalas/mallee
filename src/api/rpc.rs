@@ -19,12 +19,12 @@ struct Subscribe {
 struct Watch {
     connection: String,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ThreadKey {
-    agent: String,
-    id: String,
-    cwd: String,
+pub struct ThreadKey {
+    pub agent: String,
+    pub id: String,
+    pub cwd: String,
 }
 struct Follow {
     key: ThreadKey,

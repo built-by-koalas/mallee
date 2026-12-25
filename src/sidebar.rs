@@ -1580,14 +1580,7 @@ impl State {
         let Some(win) = win else { return "rest" };
         let hook = self.panes.iter().find(|p| machine == "local" && p.id == win.pane)
             .and_then(|p| sub::State::word(&p.state));
-        match hook {
-            Some(sub::State::Waiting) => "asks",
-            Some(sub::State::Failed) => "failed",
-            Some(sub::State::Working) => "working",
-            _ if win.failed => "failed",
-            _ if win.working => "working",
-            _ => "rest",
-        }
+        places::window_state(win, hook)
     }
 }
 
