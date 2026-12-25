@@ -9,7 +9,7 @@ import {Opening} from "./Pane.tsx";
 
 export function Machines({world,does,add,up}:{world:World;does:Does;add:()=>void;up:boolean}){
   const [places,show]=useState<Places>();
-  const [error,fail]=useState("");
+  const [error,fail]=useState<string|Error>("");
   const [selected,select]=useState("");
   const [reload,retry]=useState(0);
   useEffect(()=>{
@@ -18,13 +18,14 @@ export function Machines({world,does,add,up}:{world:World;does:Does;add:()=>void
     async function load(){
       const reply=await does.ask("places",{});
       if(done)return;
-      if("error" in reply)fail(failureText(reply));
+      if("error" in reply)fail(reply.kind==="broken"?new Error(failureText(reply)):failureText(reply));
       else{fail("");show(reply.result)}
       timer=window.setTimeout(load,4000);
     }
     void load();
     return ()=>{done=true;clearTimeout(timer)};
   },[does.ask,up,reload]);
+  if(error instanceof Error)throw error;
   if(error)return <div role="alert" class="pane-state">{error} <button class="b" onClick={()=>retry(reload+1)}>Try again</button></div>;
   if(!places)return <Opening text="Reading machines…"/>;
   return <div class="machine-list scroll">

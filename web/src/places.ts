@@ -49,6 +49,10 @@ export function withAdded(ask: Link["ask"], host: () => string | undefined, memo
     const add = resultOf("add", method, told);
     if (add) memory.write([...new Set([...added(), add.project])].join("\n"));
     const places = resultOf("places", method, told);
+    if (method === "places" && "result" in told &&
+        (!Array.isArray(places?.machines) || places.machines.some(m => !m || !Array.isArray(m.projects)))) {
+      return {error:"Mallee couldn't read the machine list.",kind:"broken"};
+    }
     if (places) {
       const here = hereOf(places, host());
       const left = added().filter((id) => !here?.projects.some((p) => p.id === id));
