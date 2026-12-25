@@ -54,8 +54,8 @@ button.row { width: 100%; text-align: left; }
 .quiet { color: var(--t3); }
 .elsewhere { padding: 12px 12px 0; color: var(--t3); font-size: var(--small); overflow-wrap: anywhere; }
 .folder, .folder:hover { cursor: default; background: none; }
-.row:hover { background: var(--hov); }
-.row[aria-current] { background: var(--sel); }
+.row:not(:disabled):is(:hover, :focus-visible) { background: var(--hov); }
+.row[aria-current], .row:not(:disabled):active { background: var(--sel); }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .line { position: relative; display: flex; }
 .thread { gap: 6px; padding-left: 32px; color: var(--t3); }
