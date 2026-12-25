@@ -27,6 +27,7 @@ const METHODS: &[&str] = &[
     "hello",
     "panes",
     "save_panes",
+    "pane_action",
     "side",
     "side_set",
     "desk",
@@ -63,6 +64,10 @@ pub struct Request {
 pub enum Command {
     Panes {
         checkout: String,
+    },
+    PaneAction {
+        checkout: String,
+        action: panes::Action,
     },
     SavePanes {
         checkout: String,
@@ -492,6 +497,10 @@ impl Backend {
                 let (panes, stale) = self.panes(&checkout, None)?;
                 Reply::Panes { panes, stale }
             }
+            Command::PaneAction { checkout, action } => Reply::Panes {
+                panes: self.pane_action(&checkout, action)?,
+                stale: false,
+            },
             Command::SavePanes {
                 checkout,
                 expect,
@@ -521,8 +530,10 @@ impl Backend {
                 methods: METHODS
                     .iter()
                     .filter(|s| {
-                        !matches!(**s, "side" | "side_set" | "panes" | "save_panes")
-                            || side::enabled()
+                        !matches!(
+                            **s,
+                            "side" | "side_set" | "panes" | "save_panes" | "pane_action"
+                        ) || side::enabled()
                     })
                     .map(|s| s.to_string())
                     .collect(),

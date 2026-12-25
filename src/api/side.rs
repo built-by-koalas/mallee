@@ -49,6 +49,8 @@ pub struct Row {
     pub pinned: bool,
     pub state: Option<State>,
     pub folded: bool,
+    pub hidden: bool,
+    pub address: Option<String>,
     pub count: u32,
     pub project: String,
 }
@@ -67,6 +69,8 @@ impl Row {
             pinned: false,
             state: None,
             folded: false,
+            hidden: false,
+            address: None,
             count: 0,
         }
     }
@@ -253,6 +257,7 @@ impl Backend {
                     format!("thread:{}", super::stamp(&key(&t))?),
                     t.title.clone(),
                 );
+                row.address = Some(entry.row.thread.clone());
                 row.thread = Some(identity);
                 row.agent = Some(t.agent.clone());
                 row.state = Some(t.state);
@@ -474,6 +479,13 @@ impl Backend {
                 }
             }
             rows = grouped;
+        }
+        let mut folded = None;
+        for row in &mut rows {
+            row.hidden = folded.is_some_and(|d| row.depth > d);
+            if !row.hidden {
+                folded = row.folded.then_some(row.depth);
+            }
         }
         Ok(Catalog {
             rows,

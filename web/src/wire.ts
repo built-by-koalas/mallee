@@ -29,7 +29,7 @@ export type SideRow = {
   kind: "heading" | "project" | "worktree" | "more" | "thread" | "run" | "design" | "note" | "new";
   depth: number; id: string; name: string; note: string; project: string; count: number;
   agent: string | null; machine: string | null; thread: ThreadKey | null;
-  pinned: boolean; folded: boolean; state: SideState | null;
+  hidden:boolean; address:string|null; pinned: boolean; folded: boolean; state: SideState | null;
 };
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
 
@@ -475,6 +475,7 @@ export type TerminalTab = { id: string; n: number; title: string };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
   panes: { params: {checkout:string}; result: PaneReply };
+  pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"right"; open:boolean}}; result:PaneReply };
   save_panes: { params: {checkout:string; expect:number; panes:Panes}; result: PaneReply };
   side: { params: { group?: SideGroup }; result: SideRow[] };
   side_set: { params: { group?: SideGroup; fold?: [string, boolean] }; result: true };

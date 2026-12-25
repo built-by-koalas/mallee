@@ -106,15 +106,7 @@ impl Panes {
                     return Err("Choose an existing tab in each pane.".into());
                 }
                 for tab in &pane.tabs {
-                    if left
-                        != matches!(
-                            tab,
-                            Tab::Thread(_)
-                                | Tab::Begin { .. }
-                                | Tab::Step { .. }
-                                | Tab::Setup { .. }
-                        )
-                    {
+                    if left != tab.left() {
                         return Err(
                             "Keep conversations on the left and other tabs on the right.".into(),
                         );
@@ -336,4 +328,173 @@ impl Backend {
         }
         Ok((p, stale))
     }
+}
+
+/// Both clients send identities, never indexes that could point at a different tab after a race.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Open { tab: Tab },
+    Close { tab: Tab },
+    Right { open: bool },
+}
+
+impl Tab {
+    fn left(&self) -> bool {
+        matches!(
+            self,
+            Self::Thread(_) | Self::Begin { .. } | Self::Step { .. } | Self::Setup { .. }
+        )
+    }
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Step { run, step, .. },
+                Self::Step {
+                    run: r, step: s, ..
+                },
+            ) => run == r && step == s,
+            (Self::Begin { id, .. }, Self::Begin { id: i, .. }) => id == i,
+            _ => self == other,
+        }
+    }
+}
+
+impl Panes {
+    fn apply(&mut self, action: Action) -> Result<()> {
+        let tab = match action {
+            Action::Right { open } => {
+                self.right_open = open;
+                return Ok(());
+            }
+            Action::Open { ref tab } | Action::Close { ref tab } => tab,
+        };
+        let left = tab.left();
+        let side = if left {
+            &mut self.left
+        } else {
+            &mut self.right
+        };
+        let found = side
+            .panes
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| p.tabs.iter().position(|t| t.same(tab)).map(|j| (i, j)));
+        if matches!(action, Action::Close { .. }) {
+            let Some((i, j)) = found else { return Ok(()) };
+            if left && i == 0 && j == 0 && matches!(tab, Tab::Thread(_)) {
+                return Err("The conversation stays open.".into());
+            }
+            let pane = &mut side.panes[i];
+            pane.tabs.remove(j);
+            if pane.tabs.is_empty() {
+                side.panes.remove(i);
+                side.front = 0;
+                if !left && side.panes.is_empty() {
+                    self.right_open = false
+                }
+            } else {
+                let current = usize::from(pane.current);
+                pane.current = (current - usize::from(j < current)).min(pane.tabs.len() - 1) as u16;
+            }
+            return Ok(());
+        }
+        if !left {
+            self.right_open = true
+        }
+        if let Some((i, j)) = found {
+            side.front = i as u8;
+            let p = &mut side.panes[i];
+            p.current = j as u16;
+            if matches!(tab, Tab::Step { kept: true, .. }) {
+                p.tabs[j] = tab.clone()
+            }
+            return Ok(());
+        }
+        if matches!(tab, Tab::Thread(_)) {
+            side.front = 0
+        }
+        if side.panes.is_empty() {
+            side.panes.push(Pane {
+                tabs: vec![],
+                current: 0,
+            })
+        }
+        let p = &mut side.panes[usize::from(side.front)];
+        let replace = match tab {
+            Tab::Thread(_) if matches!(p.tabs.first(), Some(Tab::Thread(_))) => Some(0),
+            Tab::Step { .. } => p
+                .tabs
+                .iter()
+                .position(|t| matches!(t, Tab::Step { kept: false, .. })),
+            _ => None,
+        };
+        if let Some(j) = replace {
+            p.tabs[j] = tab.clone();
+            p.current = j as u16
+        } else if matches!(tab, Tab::Thread(_)) {
+            p.tabs.insert(0, tab.clone());
+            p.current = 0
+        } else {
+            p.current = p.tabs.len().try_into().map_err(|_| "Too many tabs.")?;
+            p.tabs.push(tab.clone())
+        }
+        Ok(())
+    }
+}
+
+impl Backend {
+    pub fn pane_action(&mut self, checkout: &str, action: Action) -> Result<Panes> {
+        let (mut panes, _) = self.panes(checkout, None)?;
+        for _ in 0..2 {
+            let before = panes.clone();
+            panes.apply(action.clone())?;
+            if panes == before {
+                return Ok(panes);
+            }
+            let stale;
+            (panes, stale) = self.panes(checkout, Some((before.revision, panes)))?;
+            if !stale {
+                return Ok(panes);
+            }
+        }
+        Err("Tabs changed again. Try again.".into())
+    }
+}
+
+#[test]
+fn frame_tab_identity_and_close() {
+    let mut p = Panes {
+        revision: 0,
+        left: PaneSide::default(),
+        right: PaneSide::default(),
+        right_open: false,
+    };
+    let thread = |id: &str| {
+        Tab::Thread(ThreadKey {
+            agent: "codex".into(),
+            cwd: "/shop".into(),
+            id: id.into(),
+        })
+    };
+    let open = |tab| Action::Open { tab };
+    p.apply(open(thread("a"))).unwrap();
+    p.apply(open(Tab::Begin {
+        id: "draft".into(),
+        project: None,
+    }))
+    .unwrap();
+    p.apply(open(thread("b"))).unwrap();
+    assert_eq!(p.left.panes[0].tabs.len(), 2);
+    assert_eq!(
+        p.apply(Action::Close { tab: thread("b") }).unwrap_err(),
+        "The conversation stays open."
+    );
+    let tab = Tab::Page { page: Page::Usage };
+    p.apply(open(tab.clone())).unwrap();
+    p.apply(Action::Right { open: false }).unwrap();
+    p.apply(open(tab.clone())).unwrap();
+    assert!(p.right_open);
+    p.apply(Action::Close { tab }).unwrap();
+    assert!(!p.right_open);
 }

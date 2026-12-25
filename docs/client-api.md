@@ -141,3 +141,15 @@ from replies, along with panes left empty by their removal.
 Use the returned revision for the next expect. A stale save changes nothing.
 Reapply the user's one change to the returned panes and retry once. Save
 structural changes immediately. Coalesce selection-only saves to one a second.
+
+With New layout enabled, each sidebar row also carries `hidden` (an ancestor
+is folded) and `address` (the existing web thread ID when available). Keep
+hidden rows for tab titles and Inbox counts. Both clients can apply a single
+tab change using `pane_action`. The backend checks the revision and retries
+one conflict using the tab identity. The reply has the same shape as `panes`.
+
+```json
+{"op":"pane_action","checkout":"/work/shop","action":{"action":"open","tab":{"kind":"page","page":"usage"}}}
+{"op":"pane_action","checkout":"/work/shop","action":{"action":"right","open":false}}
+{"op":"pane_action","checkout":"/work/shop","action":{"action":"close","tab":{"kind":"page","page":"usage"}}}
+```
