@@ -38,6 +38,7 @@ export function Records({ app, page, up, ask }: Props) {
     return () => { gone = true; clearTimeout(timer); };
   }, [app.id, ask, up]);
 
+  const matches = (r: AppRow) => [r.title, ...Object.values(r.fields)].join(" ").toLowerCase().includes(query.toLowerCase());
   async function send(action: AppAction) {
     if (busy || !up) return;
     wait(true); tell("");
@@ -46,15 +47,16 @@ export function Records({ app, page, up, ask }: Props) {
     if ("error" in reply) { tell(reply.error); return; }
     accept(reply.result);
     edit(undefined); confirm(undefined); select(action.id);
-    if (action.op === "create") search("");
+    if (action.op === "create" || (action.op === "update" &&
+        !reply.result.rows.some(r => r.id === action.id && matches(r)))) search("");
   }
-  const rows = data?.rows.filter(r => [r.title, ...Object.values(r.fields)].join(" ").toLowerCase().includes(query.toLowerCase())) ?? [];
+  const rows = data?.rows.filter(matches) ?? [];
   const row = rows.find(r => r.id === selected) ?? rows.find(r => r.history.some(h => h.question)) ?? rows[0];
   const groups = page.layout === "board" ? [...new Set(rows.map(r => r.status))] : [""];
   const item = (r: AppRow) => <button type="button" key={r.id} disabled={busy || !!draft} aria-pressed={row?.id === r.id}
     onClick={() => {select(r.id); confirm(undefined);}} aria-label={r.title+" "+r.status}>
       <strong>{r.title}</strong>
-      <small class={r.history.some(h=>h.question) ? "app-wait" : ""}>{r.status}</small>
+      {page.layout !== "board" && <small class={r.history.some(h=>h.question) ? "app-wait" : ""}>{r.status}</small>}
     </button>;
   const factory = app.factories.find(f => f.id === preview?.factory);
   return <section class="app-data" aria-label={page.title}>
@@ -67,8 +69,11 @@ export function Records({ app, page, up, ask }: Props) {
       <input type="search" aria-label="Search records" placeholder="Search records" value={query} onInput={e => {confirm(undefined); search(e.currentTarget.value);}} />
       <button class="b pri" disabled={!up || busy || !!draft} onClick={() => {confirm(undefined); edit({op:"create",id:crypto.randomUUID(),title:"",fields:{}});}}>New record</button>
     </div>
-    {!data ? <p>Loading records…</p> : !rows.length ? <p>{query ? "No matches" : "No records yet"}</p> :
-      <div class="app-board">{groups.map(g => <div key={g}>{g && <h3>{g} · {rows.filter(r=>r.status===g).length}</h3>}{rows.filter(r => !g || r.status === g).map(item)}</div>)}</div>}
+    {!data ? <p>Loading records…</p> : !rows.length ? <div class="app-tools">
+      <span>{query ? "No matches" : "No records yet"}</span>
+      {query && <button class="b" onClick={() => search("")}>Clear search</button>}
+    </div> :
+      <div class="app-board">{groups.map(g => <div key={g}>{g && <h3 class={g==="Needs you" ? "app-wait" : ""}>{g} · {rows.filter(r=>r.status===g).length}</h3>}{rows.filter(r => !g || r.status === g).map(item)}</div>)}</div>}
     </aside>
     <div class="app-panel">
     {draft && <form onSubmit={e => { e.preventDefault(); void send(draft); }}>

@@ -20,7 +20,16 @@ export function Builder({ask,up,threads,add}:Props) {
   const [sample,setSample]=useState<Record<string,string>>({});
   const [review,grant]=useState(false);
   const dirty=draft && text!==draft.source;
-  function receive(d:AppDraft) {if(d.revision!==draft?.revision)setSample({});show(d);type(d.source);grant(false);tell("");}
+  function receive(d:AppDraft) {
+    if (d.preview.id !== draft?.preview.id) {
+      setSample({});
+      choose("");
+    } else if (d.revision !== draft.revision) {
+      const fields = new Set(d.preview.pages.flatMap(p => p.fields));
+      setSample(values => Object.fromEntries(Object.entries(values).filter(([key]) => fields.has(key))));
+    }
+    show(d); type(d.source); grant(false); tell("");
+  }
   useEffect(()=>{
     if(!up)return;
     let gone=false;
@@ -52,6 +61,8 @@ export function Builder({ask,up,threads,add}:Props) {
   return <>
     <Top title="App builder" back={{at:"apps"}}/>
     <div class="scroll" tabIndex={0} role="region" aria-label="App builder"><div class="app-shell app-studio">
+      {!up && <p role="status">Offline · Changes paused</p>}
+      {!draft && up && !error && <p role="status">Loading draft…</p>}
       {error && <p role="alert">{error}</p>}
       {draft && m && page && <>
         <div class="app-line">

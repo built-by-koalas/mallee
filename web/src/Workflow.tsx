@@ -34,9 +34,10 @@ export function Workflow({steps, waiting = false}: {steps: Node[]; waiting?: boo
         if (e.pointerType === "mouse" && e.currentTarget.hasPointerCapture(e.pointerId))
           e.currentTarget.scrollLeft -= e.movementX;
       }}>
-      <div class="flow-track" style={{"--track-width": steps.length*166+"px",gridTemplateColumns: "repeat("+steps.length+", minmax(144px,1fr))", paddingBottom: edges.length * 26 + 14}}>
+      <div class="flow-track" style={{"--track-width": steps.length*166+"px","--steps": steps.length, "--rail-height": (edges.length * 26 + 14)+"px"}}>
         {steps.map((s,i) => {
           const state = s.current ? waiting ? "Review" : "Current" : s.passed ? "Passed" : s.attempts === undefined ? "Step" : "Pending";
+          const edge = edges.find(e => e.from === i);
           const role = ["claude","pi","codex"].includes(s.action) ? s.owner+" · "+s.action : s.owner;
           return <button key={s.id} class="flow-node" data-state={state}
             aria-current={s.current ? "step" : undefined} aria-pressed={selected===s.id}
@@ -45,6 +46,7 @@ export function Workflow({steps, waiting = false}: {steps: Node[]; waiting?: boo
               <span>{s.passed ? "✓ " : s.current ? "● " : ""}{state}</span></span>
             <strong>{s.title}</strong>
             <small>{role}{(s.attempts ?? 0)>1 && " · ×"+s.attempts}</small>
+            {edge && <span class="flow-destination">{edge.label} ↩ {edge.to+1}</span>}
           </button>;
         })}
         {edges.map(({from,to,label},i) => <div key={from} class="flow-return"

@@ -61,6 +61,13 @@ def records(browser: Browser, m: Mallee) -> None:
         cli("act", "brief", json.dumps(dict(op="stop", id=record["id"], run=job["run"]["id"])))
         expect(page.get_by_role("button", name="Meeting Stopped")).to_be_visible()
         expect(page.get_by_label("Title", exact=True)).to_have_value("Unsaved")
+        page.get_by_label("notes", exact=True).fill("Tuesday")
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.get_by_role("heading", name="Unsaved", exact=True)).to_be_visible()
+        expect(page.get_by_role("searchbox")).to_have_value("")
+        page.get_by_role("searchbox").fill("Missing")
+        page.get_by_role("button", name="Clear search").click()
+        expect(page.get_by_role("article")).to_contain_text("Tuesday")
 
 
 def builder(browser: Browser, m: Mallee) -> None:
