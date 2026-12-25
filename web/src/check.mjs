@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","states","first","ended","missing-folder","signed-out","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","large-search","states","first","ended","missing-folder","signed-out","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -228,6 +228,33 @@ if (process.env.FRAME_URL) {
         assert.equal(await draft.inputValue(),"Keep this after switching");
         assert.deepEqual(errors,[]);
         console.log("Empty workspace to first reply",width);
+        await browser.close();
+        process.exit(0);
+      }
+      if(process.env.BUILD_MODE==="large-search"){
+        await p.locator("main .dock textarea").first().focus({timeout:20000});
+        await p.evaluate(()=>{
+          window.searchPaint=new Promise(resolve=>window.addEventListener("keydown",function measure(e){
+            if(e.key!=="k")return;
+            window.removeEventListener("keydown",measure,true);
+            const start=performance.now();
+            function frame(){
+              if(document.activeElement?.matches(".frame-find input"))resolve(performance.now()-start);
+              else if(performance.now()-start>2000)resolve(Infinity);
+              else requestAnimationFrame(frame);
+            }
+            requestAnimationFrame(frame);
+          },true));
+        });
+        await p.keyboard.press("Control+k");
+        const elapsed=await p.evaluate(()=>window.searchPaint);
+        console.log("Search focused at Chrome frame (ms)",elapsed);
+        const search=p.getByRole("dialog",{name:"Search",exact:true});
+        await search.getByRole("textbox").fill("Catalogue entry 4999");
+        await search.getByRole("button",{name:/Catalogue entry 4999.*Thread/}).first().waitFor({timeout:12000});
+        await shot("large-search");
+        assert(elapsed<100);
+        assert.deepEqual(errors,[]);
         await browser.close();
         process.exit(0);
       }
