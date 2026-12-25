@@ -43,6 +43,13 @@ pub enum Action {
         revision: u64,
         output: String,
     },
+    Worker {
+        id: String,
+        run: String,
+        step: String,
+        attempt: u32,
+        command: factory::app::WorkerAction,
+    },
     Stop {
         id: String,
         run: String,
@@ -172,10 +179,30 @@ impl Snapshot {
                     .iter_mut()
                     .find(|j| j.run.id == run)
                     .ok_or("Unknown run")?;
+                if job.factory.steps[0].route.is_some() {
+                    return Err("Specify the graph step and attempt".into());
+                }
                 if job.agent().is_some() {
                     return Err("An automatic agent owns this step".into());
                 }
                 job.submit(revision, output)?;
+            }
+            Action::Worker {
+                id,
+                run,
+                step,
+                attempt,
+                command,
+            } => {
+                if !m.permissions.contains(&Permission::Factories) {
+                    return Err("Factory permission required".into());
+                }
+                self.record(&id)?
+                    .runs
+                    .iter_mut()
+                    .find(|j| j.run.id == run)
+                    .ok_or("Unknown run")?
+                    .worker(&step, attempt, command)?;
             }
             Action::Stop { id, run } => {
                 if !m.permissions.contains(&Permission::Factories) {
@@ -541,4 +568,68 @@ steps=[
         .unwrap();
         assert!(reg.waiting().unwrap().is_empty());
     }
+}
+
+#[cfg(test)]
+fn graph_registry() -> (tempfile::TempDir, Registry, String) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("mallee.toml"), super::builder::GRAPH).unwrap();
+    let mut reg = Registry::at(&dir.path().join("db")).unwrap();
+    let m = reg.install(dir.path(), false, true).unwrap();
+    let state = reg
+        .act(
+            "repair",
+            Action::Create {
+                id: "a".into(),
+                title: "Fix".into(),
+                fields: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    let stamp = state.records[0].preview(&m.factories[0]).unwrap();
+    let start = || Action::Start {
+        id: "a".into(),
+        factory: "work".into(),
+        stamp: stamp.clone(),
+        request: "one".into(),
+    };
+    reg.act("repair", start()).unwrap();
+    let state = reg.act("repair", start()).unwrap();
+    assert_eq!(state.records[0].runs.len(), 1);
+    (dir, reg, state.records[0].runs[0].run.id.clone())
+}
+
+#[test]
+fn stopped_reviewer_blocks_join_across_restart() {
+    use factory::app::WorkerAction::*;
+    let (dir, mut reg, run) = graph_registry();
+    let act = |step: &str, attempt, command| Action::Worker {
+        id: "a".into(),
+        run: run.clone(),
+        step: step.into(),
+        attempt,
+        command,
+    };
+    let done = || Complete {
+        output: "OK".into(),
+    };
+    let s = reg.act("repair", act("fix", 1, done())).unwrap();
+    let steps = &s.records[0].runs[0].run.steps;
+    assert_eq!((steps[1].attempts.len(), steps[2].attempts.len()), (1, 1));
+    reg.act("repair", act("review", 1, Pause)).unwrap();
+    reg.act("repair", act("tests", 1, done())).unwrap();
+    reg.act("repair", act("tests", 1, Retry)).unwrap();
+    drop(reg);
+    let mut reg = Registry::at(&dir.path().join("db")).unwrap();
+    assert!(reg.act("repair", act("tests", 1, done())).is_err());
+    let state = reg.act("repair", act("tests", 2, done())).unwrap();
+    let r = &state.records[0].runs[0].run;
+    assert!(!r.steps[2].passed && r.ask.is_none());
+    assert_eq!(r.steps[1].attempts.len(), 2);
+    reg.act("repair", act("review", 1, Resume)).unwrap();
+    let s = reg.act("repair", act("review", 1, done())).unwrap();
+    assert_eq!(
+        s.records[0].runs[0].run.ask.as_ref().unwrap().key.step,
+        "approve"
+    );
 }

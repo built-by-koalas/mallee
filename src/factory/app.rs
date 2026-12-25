@@ -50,6 +50,8 @@ pub struct Job {
     #[serde(default)]
     pub producers: BTreeMap<usize, String>,
     pub events: Vec<String>,
+    #[serde(default)]
+    pub outputs: BTreeMap<String, usize>,
 }
 
 /// In v2 the list is topologically ordered. Every dependency is required.
@@ -146,9 +148,6 @@ impl Job {
         stamp: String,
         request: String,
     ) -> Result<Self, String> {
-        if factory.steps.iter().any(|s| s.route.is_some()) {
-            return Err("Graph execution unavailable".into());
-        }
         let steps: Vec<_> = factory
             .steps
             .iter()
@@ -253,16 +252,181 @@ impl Job {
             artifacts: vec![],
             producers: BTreeMap::new(),
             events: vec![],
+            outputs: BTreeMap::new(),
         };
         job.advance()?;
         Ok(job)
     }
 
+    pub(crate) fn input(&self, i: usize) -> &String {
+        match &self.factory.steps[i].route {
+            None => self.artifacts.last().unwrap_or(&self.source),
+            Some(route) => route
+                .input
+                .as_ref()
+                .and_then(|id| self.outputs.get(id))
+                .and_then(|i| self.artifacts.get(*i))
+                .unwrap_or(&self.source),
+        }
+    }
+
+    fn graph(&self) -> bool {
+        self.factory.steps[0].route.is_some()
+    }
+
+    // Run.at remains the legacy cursor. Independent workers can finish in any order.
+    fn ready(&self, i: usize) -> bool {
+        let s = &self.run.steps[i];
+        !s.passed
+            && s.skipped.is_none()
+            && self.factory.steps[i].route.as_ref().is_some_and(|r| {
+                r.after.iter().all(|id| {
+                    self.run
+                        .steps
+                        .iter()
+                        .any(|p| p.id == *id && (p.passed || p.skipped.is_some()))
+                })
+            })
+    }
+
+    fn reset_branch(&mut self, i: usize) {
+        let mut reset = std::collections::BTreeSet::new();
+        for (n, t) in self.factory.steps.iter().enumerate().skip(i) {
+            if n == i
+                || t.route
+                    .as_ref()
+                    .is_some_and(|r| r.after.iter().any(|d| reset.contains(d)))
+            {
+                reset.insert(t.id.clone());
+                self.outputs.remove(&t.id);
+                let s = &mut self.run.steps[n];
+                s.passed = false;
+                s.skipped = None;
+                if let Some(a) = s.attempts.last_mut().filter(|a| a.ended.is_none()) {
+                    a.state = AttemptState::Stopped;
+                    a.ended = Some(now());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn worker(
+        &mut self,
+        id: &str,
+        attempt: u32,
+        op: WorkerAction,
+    ) -> Result<(), String> {
+        let i = self
+            .factory
+            .steps
+            .iter()
+            .position(|s| s.id == id && s.action == Action::Worker)
+            .ok_or("Unknown worker")?;
+        if self.run.state != RunState::Working || !self.ready_or_passed(i) {
+            return Err("Inactive step".into());
+        }
+        let a = self.run.steps[i]
+            .attempts
+            .last_mut()
+            .filter(|a| a.number == attempt)
+            .ok_or("Stale attempt")?;
+        match op {
+            WorkerAction::Complete { output } if a.state == AttemptState::Waiting => {
+                self.run.at = Some(id.into());
+                return self.submit(self.run.revision, output);
+            }
+            WorkerAction::Pause if a.state == AttemptState::Waiting => {
+                a.state = AttemptState::Stopped
+            }
+            WorkerAction::Resume if a.state == AttemptState::Stopped && a.ended.is_none() => {
+                a.state = AttemptState::Waiting
+            }
+            WorkerAction::Retry if a.ended.is_some() && a.state == AttemptState::Passed => {
+                self.reset_branch(i)
+            }
+            _ => return Err("Invalid worker transition".into()),
+        }
+        self.run.revision += 1;
+        self.run.changed = now();
+        self.advance()
+    }
+
+    fn ready_or_passed(&self, i: usize) -> bool {
+        self.graph() && (self.ready(i) || self.run.steps[i].passed)
+    }
+
     fn advance(&mut self) -> Result<(), String> {
-        let r = &mut self.run;
-        while r.state == RunState::Working {
-            let i = r.index().ok_or("Missing workflow step")?;
+        let graph = self.graph();
+        while self.run.state == RunState::Working {
+            if graph {
+                let mut active = None;
+                let mut next = None;
+                for i in 0..self.run.steps.len() {
+                    if !self.ready(i) {
+                        continue;
+                    }
+                    let task = &self.factory.steps[i];
+                    if self.run.steps[i]
+                        .attempts
+                        .last()
+                        .is_some_and(|a| a.ended.is_none())
+                    {
+                        if active.is_none() || task.action.provider().is_some() {
+                            active = Some(i)
+                        }
+                    } else if task.action == Action::Worker {
+                        next = Some(i);
+                        break;
+                    } else if next.is_none() {
+                        next = Some(i)
+                    }
+                }
+                if let Some(i) = active
+                    && next.is_none_or(|n| self.factory.steps[n].action != Action::Worker)
+                {
+                    self.run.at = Some(self.run.steps[i].id.clone());
+                    return Ok(());
+                }
+                let Some(i) = next else {
+                    if self
+                        .run
+                        .steps
+                        .iter()
+                        .any(|s| !s.passed && s.skipped.is_none())
+                    {
+                        return Err("Unreachable workflow join".into());
+                    }
+                    self.run.at = None;
+                    self.run.state = RunState::Finished {
+                        ends: "Complete".into(),
+                    };
+                    break;
+                };
+                self.run.at = Some(self.run.steps[i].id.clone());
+                let task = &self.factory.steps[i];
+                if task
+                    .route
+                    .as_ref()
+                    .and_then(|r| r.contains.as_ref())
+                    .is_some_and(|v| !self.input(i).contains(v))
+                {
+                    self.run.steps[i].skipped = Some("Condition did not match".into());
+                    if let Some(k) = task
+                        .route
+                        .as_ref()
+                        .and_then(|r| r.input.as_ref())
+                        .and_then(|id| self.outputs.get(id))
+                        .copied()
+                    {
+                        self.outputs.insert(task.id.clone(), k);
+                    }
+                    continue;
+                }
+            }
+            let i = self.run.index().ok_or("Missing workflow step")?;
+            let previous = self.input(i).clone();
             let task = &self.factory.steps[i];
+            let r = &mut self.run;
             let number = r.steps[i].attempts.len() as u32 + 1;
             r.steps[i].attempts.push(Attempt {
                 number,
@@ -283,7 +447,7 @@ impl Job {
                 "{} · {} · attempt {number}",
                 task.owner, task.title
             ));
-            let previous = self.artifacts.last().unwrap_or(&self.source);
+
             match task.action {
                 Action::Claude | Action::Codex | Action::Pi => {
                     self.events
@@ -292,6 +456,9 @@ impl Job {
                 }
                 Action::Worker => {
                     self.events.push(format!("Waiting for {}", task.owner));
+                    if graph {
+                        continue;
+                    }
                     return Ok(());
                 }
                 Action::Compose => {
@@ -321,6 +488,7 @@ impl Job {
                     }
                     self.producers
                         .insert(self.artifacts.len(), task.owner.clone());
+                    self.outputs.insert(task.id.clone(), self.artifacts.len());
                     self.artifacts.push(output);
                     carry::pass(r, "Artifact recorded");
                 }
@@ -330,7 +498,15 @@ impl Job {
                     } else {
                         let why = format!("Missing required text: {}", task.text);
                         self.events.push(why.clone());
+                        let passed: Vec<_> = r.steps.iter().map(|s| s.passed).collect();
                         carry::fail(r, &why);
+                        if graph && r.state == RunState::Working {
+                            let to = r.index().ok_or("Missing retry target")?;
+                            for (s, v) in r.steps.iter_mut().zip(passed) {
+                                s.passed = v
+                            }
+                            self.reset_branch(to);
+                        }
                     }
                 }
                 Action::Review => {
@@ -346,7 +522,7 @@ impl Job {
             }
         }
         self.events.push(
-            match r.state {
+            match self.run.state {
                 RunState::NeedsYou => "Needs you",
                 RunState::Finished { .. } => "Completed",
                 _ => "Stopped",
@@ -362,6 +538,7 @@ impl Job {
     }
 
     pub(crate) fn submit(&mut self, revision: u64, output: String) -> Result<(), String> {
+        let graph = self.graph();
         let r = &mut self.run;
         if r.revision != revision
             || r.state != RunState::Working
@@ -380,8 +557,20 @@ impl Job {
         let step = r.index().ok_or("Missing workflow step")?;
         self.producers
             .insert(self.artifacts.len(), self.factory.steps[step].owner.clone());
+        if graph
+            && !r
+                .attempt()
+                .is_some_and(|a| a.state == AttemptState::Waiting)
+        {
+            return Err("Worker paused".into());
+        }
+        self.outputs
+            .insert(r.steps[step].id.clone(), self.artifacts.len());
         self.artifacts.push(output);
         carry::pass(r, "Worker artifact recorded");
+        if graph {
+            r.state = RunState::Working;
+        }
         r.revision += 1;
         r.changed = now();
         self.advance()
@@ -409,12 +598,23 @@ impl Job {
         if reason.len() > 8192 || (option.needs_reason && reason.is_empty()) {
             return Err("Check the reason".into());
         }
+        let passed: Vec<_> = r.steps.iter().map(|s| s.passed).collect();
         carry::answered(r, &ask, pick, reason, screen);
         self.events.push(option.label.clone());
         r.changed = now();
         r.revision += 1;
         if r.stop {
             return self.stop();
+        }
+        if self.factory.steps[0].route.is_some() {
+            if matches!(pick, Pick::SendBack | Pick::Allow | Pick::No) {
+                let to = r.index().ok_or("Missing retry target")?;
+                for (s, v) in r.steps.iter_mut().zip(passed) {
+                    s.passed = v
+                }
+                self.reset_branch(to);
+            }
+            self.run.state = RunState::Working;
         }
         self.advance()
     }
@@ -425,6 +625,12 @@ impl Job {
             return Err("Run already ended".into());
         }
         carry::end(r, AttemptState::Stopped, "Stopped");
+        for s in &mut r.steps {
+            if let Some(a) = s.attempts.last_mut().filter(|a| a.ended.is_none()) {
+                a.state = AttemptState::Stopped;
+                a.ended = Some(now());
+            }
+        }
         r.ask = None;
         r.state = RunState::Stopped {
             why: "Stopped by you".into(),
@@ -434,4 +640,13 @@ impl Job {
         self.events.push("Stopped".into());
         Ok(())
     }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkerAction {
+    Complete { output: String },
+    Pause,
+    Resume,
+    Retry,
 }
