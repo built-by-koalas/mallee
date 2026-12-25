@@ -510,9 +510,26 @@ impl Job {
                     }
                 }
                 Action::Review => {
+                    let mut evidence = Vec::new();
+                    if graph {
+                        for step in &r.steps {
+                            if let Some(a) = step.attempts.last().filter(|_| step.passed) {
+                                let digest = self
+                                    .outputs
+                                    .get(&step.id)
+                                    .map(|n| crate::notes::hash(self.artifacts[*n].as_bytes()))
+                                    .unwrap_or_default();
+                                evidence.push(format!(
+                                    "{} attempt {} {} {}",
+                                    step.id, a.number, a.line, digest
+                                ));
+                            }
+                        }
+                    }
                     carry::approve(r, &Default::default());
                     carry::shows(r, |q| {
                         q.bound.push(format!("Input {}", self.stamp));
+                        q.bound.extend(evidence);
                         q.pieces.push(Piece {
                             what: PieceKind::Artifact,
                             text: previous.clone(),

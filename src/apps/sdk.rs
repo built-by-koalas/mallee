@@ -633,3 +633,58 @@ fn stopped_reviewer_blocks_join_across_restart() {
         "approve"
     );
 }
+
+#[test]
+fn decision_is_single_use_across_connections() {
+    use factory::{Pick, Screen, app::WorkerAction};
+    let (dir, mut reg, run) = graph_registry();
+    for step in ["fix", "tests", "review"] {
+        reg.act(
+            "repair",
+            Action::Worker {
+                id: "a".into(),
+                run: run.clone(),
+                step: step.into(),
+                attempt: 1,
+                command: WorkerAction::Complete {
+                    output: step.into(),
+                },
+            },
+        )
+        .unwrap();
+    }
+    let ask = reg.waiting().unwrap().pop().unwrap().ask.unwrap();
+    assert_eq!(ask.pieces.last().unwrap().text, "fix");
+    assert!(ask.bound.iter().any(|b| b.contains("tests attempt 1")));
+    let mut stale = ask.key.clone();
+    stale.inputs.push('0');
+    assert!(
+        reg.answer("repair", &stale, Pick::Approve, "", Screen::Terminal)
+            .is_err()
+    );
+    assert!(
+        reg.answer("repair", &ask.key, Pick::SendBack, " ", Screen::Terminal)
+            .is_err()
+    );
+    let mut other = Registry::at(&dir.path().join("db")).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|sc| {
+        let a = sc.spawn(|| {
+            barrier.wait();
+            other.answer("repair", &ask.key, Pick::Approve, "", Screen::Browser)
+        });
+        barrier.wait();
+        let b = reg.answer("repair", &ask.key, Pick::Approve, "", Screen::Terminal);
+        assert_ne!(a.join().unwrap().is_ok(), b.is_ok());
+    });
+    drop(reg);
+    let mut reg = Registry::at(&dir.path().join("db")).unwrap();
+    let r = reg.show("repair", &run).unwrap();
+    assert!(r.state.over() && r.ask.is_none());
+    assert_eq!(r.answered.len(), 1);
+    assert_eq!(r.answered[0].bound, ask.bound);
+    assert!(
+        reg.answer("repair", &ask.key, Pick::Approve, "", Screen::Terminal)
+            .is_err()
+    );
+}
