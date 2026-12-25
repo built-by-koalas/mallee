@@ -1,0 +1,30 @@
+version = 1
+id = "gatherly"
+name = "Gatherly"
+entry = "events"
+permissions = ["records", "factories", "claude"]
+
+[[pages]]
+id = "events"
+title = "Events"
+fields = ["facts", "audience"]
+actions = ["announce"]
+layout = "board"
+
+[[pages]]
+id = "history"
+title = "Copy history"
+fields = []
+actions = []
+layout = "evidence"
+
+[[factories]]
+id = "announce"
+title = "Announce"
+retries = 1
+steps = [
+  { id = "draft", title = "Draft invitation", owner = "Writer", action = "claude", text = "Write a short, welcoming invitation to a community event. Event title: {title}. Event record: {source}. Reviewer feedback, if any: {feedback}. If feedback is present, revise to address it. Use only facts stated in the record and never invent details; leave out anything that is missing. Preserve the exact date and location as written in the record. Suit the tone to the stated audience. Include the event title verbatim. Return only plain text under 60 words, with no markdown, beginning with the exact prefix Event:" },
+  { id = "edit", title = "Edit invitation", owner = "Editor", action = "claude", text = "Improve the clarity, warmth and flow of this community event invitation. Previous draft: {previous}. Event title: {title}. Event record: {source}. Reviewer feedback, if any: {feedback}. If feedback is present, make sure the result addresses it. Correct or remove anything the record does not support and add no new facts. Preserve the exact date and location as written in the record. Include the event title verbatim. Return only the finished plain text under 60 words, with no markdown or notes, beginning with the exact prefix Event:" },
+  { id = "check", title = "Check prefix", owner = "Desk", action = "require", text = "Event:", back = "edit" },
+  { id = "approve", title = "Announcement", owner = "You", action = "review", text = "Check the announcement against the event record: title, date, location and audience fit. Approve it to keep this copy, or send it back with feedback for a new draft. Nothing is published.", back = "draft" },
+]

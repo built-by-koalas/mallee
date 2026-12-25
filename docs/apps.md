@@ -121,3 +121,22 @@ No checkout is needed. Create “When did the trial begin?” with “Source A, 
 In the builder, open either starter. Change its ID, name, a step's instructions and add a page to the pages array. Save, simulate and install. The new ID gets its own empty records. Inspect and export the source with the CLI to move it to another host.
 
 The browser tests in tests/web_apps.py use the same CLI as an external worker, a private tmux session for the TUI and Chromium for decisions. The engineering_app_follows_a_real_local_repair test in tests/factory.rs exercises a real temporary repository with scripted agents.
+
+### Gatherly
+
+Mallee generated this standalone community announcement app with `mallee apps design`. The checked-in definition can be installed directly.
+
+```sh
+mallee apps inspect examples/apps/gatherly
+mallee apps install examples/apps/gatherly --grant
+```
+
+Open Apps → Gatherly. Create “Seed Swap” with “May 17 at Fern Hall” in facts and “Gardeners” in audience. Preview Announce, then start. A writer and an editor make separate Claude calls. The check looks for the literal text “Event:” anywhere in the copy. Read the actual result in Inbox. Send it back asking for “Join us” and inspect both versions in Copy history. Approval keeps the result locally. Nothing is published.
+
+The cross-client test uses a deterministic provider by default. It starts one event in the TUI and handles revision and approval in Chromium, then starts another event in Chromium and approves it in the TUI. With Python Playwright, Chromium and tmux available, run from the checkout.
+
+```sh
+env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$(mktemp -d)" python3 -B tests/web_gatherly.py target/debug/mallee --browser=chromium
+```
+
+To exercise the signed-in Claude CLI, add `MALLEE_LIVE_CLAUDE=1` after the TMUX_TMPDIR assignment. This uses real model calls with synthetic event data. The test uses temporary app storage and private tmux sockets.
