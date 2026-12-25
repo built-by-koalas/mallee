@@ -187,7 +187,9 @@ impl Backend {
         Ok((c.rows, c.machines))
     }
     pub(super) fn catalog(&mut self, group: Group) -> Result<Catalog> {
-        let (paths, sources) = Sources::read(&self.root);
+        // Keep Git's order and the same checkout snapshot used to assign threads to projects.
+        let mut checkouts = Vec::new();
+        let (paths, sources) = Sources::read_with_checkouts(&self.root, |trees| checkouts.push(trees.to_vec()));
         let conversations = if let Some(bg) = &mut self.background {
             if bg
                 .last
@@ -221,8 +223,10 @@ impl Backend {
             .map(|j| &j.run)
             .collect();
         let mut saved = vec![];
+        let mut repositories = HashSet::new();
         for root in &sources.roots {
             if crate::notes::repo_dir_in(Path::new(root)).is_some() {
+                repositories.insert(root);
                 saved.extend(factory::runs(Path::new(root))?);
             }
         }
@@ -242,7 +246,7 @@ impl Backend {
             };
             signals.local(entry,key,state);
         }
-        for (i, project) in sources.roots.iter().enumerate() {
+        for (i, (project, mut trees)) in sources.roots.iter().zip(checkouts).enumerate() {
             let mut items = vec![];
             let mut project_row = Row::new(
                 Kind::Project,
@@ -251,8 +255,7 @@ impl Backend {
                 format!("project:{project}"),
                 name(project),
             );
-            let mut trees = crate::session::project_checkouts(project);
-            let git = crate::notes::repo_dir_in(Path::new(project)).is_some();
+            let git = repositories.contains(project);
             let mut members = vec![];
             for entry in &local {
                 let h = &entry.head;
@@ -404,7 +407,7 @@ impl Backend {
             items.push(project_row);
             let mut quiet = vec![];
             let mut open = vec![];
-            for (path, branch) in trees.drain(..) {
+            for (path, branch) in trees {
                 let mut tree = Row::new(
                     Kind::Worktree,
                     1,

@@ -51,6 +51,10 @@ pub struct Sources {
 
 impl Sources {
     pub fn read(cwd: &Path) -> (Vec<String>, Self) {
+        Self::read_with_checkouts(cwd, |_| {})
+    }
+
+    pub(crate) fn read_with_checkouts(cwd: &Path, mut visit: impl FnMut(&[(String, String)])) -> (Vec<String>, Self) {
         let home = config_file("agent").to_string_lossy().into_owned();
         // Read again each round: the agents' folders only once, and only while nothing else names a project.
         static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -62,7 +66,9 @@ impl Sources {
         let mut folders = HashMap::new();
         let mut branches = HashMap::new();
         for (i, root) in roots.iter().enumerate() {
-            for (path, branch) in session::project_checkouts(root) {
+            let trees = session::project_checkouts(root);
+            visit(&trees);
+            for (path, branch) in trees {
                 if !branch.is_empty() {
                     branches.insert(path.clone(), branch);
                 }
