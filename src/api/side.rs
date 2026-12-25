@@ -136,6 +136,9 @@ fn name(path: &str) -> String {
         .file_name()
         .map_or_else(|| path.to_owned(), |s| s.to_string_lossy().into_owned())
 }
+fn location(machine: &str, detail: &str) -> String {
+    if detail.is_empty() { machine.to_owned() } else { format!("{machine} · {detail}") }
+}
 fn key(t: &Thread) -> ThreadKey {
     ThreadKey {
         agent: t.agent.clone(),
@@ -348,7 +351,7 @@ impl Backend {
             let machines=super::machines::read(project,&known,&mut summary);
             for m in &machines {
                 for tree in &m.worktrees {
-                    trees.push((format!("@{}/{}", m.name, tree.path), tree.branch.clone()));
+                    trees.push((format!("@{}/{}", m.name, tree.path), location(&m.name, &tree.branch)));
                     for w in &tree.windows {
                         let detail = w.inbox.clone().unwrap_or_default().detail(w.working);
                         let mut row = Row::new(
@@ -520,6 +523,9 @@ impl Backend {
                 for (mut r, ..) in members {
                     r.depth = 1;
                     r.note = name(project);
+                    if let Some(machine) = &r.machine {
+                        r.note = location(machine, &r.note);
+                    }
                     rows.push(r)
                 }
             }
