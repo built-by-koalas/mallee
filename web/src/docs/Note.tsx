@@ -4,6 +4,7 @@ import { type Place, Versions } from "./Documents.tsx";
 
 type Draft={base:number;body:string};
 const drafts=new Map<string,Draft>();
+function warn(event:BeforeUnloadEvent){event.preventDefault()}
 
 export function Note({place,name}:{place:Place;name:string}){
   const {ask,checkout}=place;
@@ -25,6 +26,17 @@ export function Note({place,name}:{place:Place;name:string}){
   const conflict=draft&&latest&&draft.base!==latest.version;
   const actions=useRef(place);
   actions.current=place;
+  // A note can leave the pane while its unsaved draft is still in memory.
+  function remember(next:Draft|undefined){
+    if(next){
+      if(!drafts.size)window.addEventListener("beforeunload",warn);
+      drafts.set(key,next);
+    }else{
+      drafts.delete(key);
+      if(!drafts.size)window.removeEventListener("beforeunload",warn);
+    }
+    change(next);
+  }
   function data(n:NoteRevision){
     return {body:drafts.get(key)?.body??n.body,title:n.title,old:!!old,
       accent:getComputedStyle(frame.current!).getPropertyValue("--tint")};
@@ -58,7 +70,7 @@ export function Note({place,name}:{place:Place;name:string}){
     editor.onmessage=({data:message})=>{
       if(typeof message?.body==="string"&&!old){
         const next={body:message.body,base:base.current};
-        drafts.set(key,next);change(next);fail("");
+        remember(next);fail("");
       }
       if(Number.isSafeInteger(message?.line)&&message.line>0){
         actions.current.select({about:{kind:"note",name,line:message.line},label:name+", line "+message.line});
@@ -71,14 +83,6 @@ export function Note({place,name}:{place:Place;name:string}){
   },[loaded,note?.version,reset]);
   useEffect(()=>{if(!chosen)port.current?.postMessage({clear:true})},[chosen]);
 
-  useEffect(()=>{
-    function warn(event:BeforeUnloadEvent){
-      if(drafts.size)event.preventDefault();
-    }
-    window.addEventListener("beforeunload",warn);
-    return ()=>window.removeEventListener("beforeunload",warn);
-  },[]);
-
   async function save(sent:Draft){
     if(busy.current)return;
     busy.current=true;pending(true);
@@ -90,10 +94,8 @@ export function Note({place,name}:{place:Place;name:string}){
     }else{
       const saved=reply.result;
       const next=drafts.get(key);
-      if(next===sent)drafts.delete(key);
-      else if(next)drafts.set(key,{...next,base:saved.version});
+      remember(next&&next!==sent?{...next,base:saved.version}:undefined);
       base.current=saved.version;
-      change(drafts.get(key));
       setLatest({...saved,history:[[saved.version,saved.by,saved.at,saved.title],...(latest?.history??[])]});
       both(false);fail("");
     }
@@ -136,10 +138,10 @@ export function Note({place,name}:{place:Place;name:string}){
         <button onClick={()=>both(!compare)}>See both</button>
         <button disabled={saving} onClick={()=>{
           const mine={...draft,base:latest.version};
-          drafts.set(key,mine);change(mine);void save(mine);
+          remember(mine);void save(mine);
         }}>Keep mine</button>
         <button disabled={saving} onClick={()=>{
-          base.current=0;drafts.delete(key);change(undefined);both(false);fail("");reload(n=>n+1);
+          base.current=0;remember(undefined);both(false);fail("");reload(n=>n+1);
         }}>Take theirs</button>
       </div>
       {compare&&<div class="doc-compare"><pre>{draft.body}</pre><pre>{latest.body}</pre></div>}
