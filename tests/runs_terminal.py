@@ -24,7 +24,10 @@ def play():
             run = ui.try_repair(screen,"--mouse" in sys.argv)
             if "--inline" in sys.argv:
                 screen.keys("Escape")
-                wait("↑ Answer")
+                inline = wait("↑ Answer")
+                if ui.COLS == 360:
+                    assert any("Run the tests" in row and "Review the change" in row
+                               for row in inline.splitlines()), inline
                 screen.keys("Up")
                 wait("◆ Keep this change?")
             if "--browser" in sys.argv:

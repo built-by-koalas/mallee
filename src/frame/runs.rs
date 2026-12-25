@@ -626,25 +626,39 @@ impl App {
         let answering = !self.frame.right && l.inline.as_ref() == Some(&g.id) && g.waits.is_some();
         let bottom = if answering && r.height >= 12 { footer(l, &mut self.frame.targets, f, r, g, false) } else { r.bottom() };
         let mut lines = vec![];
+        let mut focus = 0;
         if let Some(end) = &g.ends {
-            lines.push((end.clone(), view::HOME_TEXT))
+            lines.push(vec![(end.clone(), view::HOME_TEXT)])
         } else {
             for row in &g.rows {
-                for (i, s) in row.iter().enumerate() {
-                    let branch = if row.len() == 1 {
+                let columns = if w >= 100 && row.len() == 2 { 2 } else { 1 };
+                for (index, group) in row.chunks(columns).enumerate() {
+                    for s in group {
+                        if g.back.iter().any(|b| b.to == s.id && b.taken) {
+                            lines.push(vec![(format!("↩ Back to {}", s.name), view::home_key())])
+                        }
+                        if matches!(s.state, State::Asks | State::Working | State::Stopped) {
+                            focus = lines.len();
+                        }
+                    }
+                    let branch = if row.len() == 1 || columns == 2 {
                         "  "
-                    } else if i + 1 == row.len() {
+                    } else if index + 1 == row.len() {
                         "╰─"
                     } else {
                         "├─"
                     };
-                    if g.back.iter().any(|b| b.to == s.id && b.taken) {
-                        lines.push((format!("↩ Back to {}", s.name), view::home_key()))
-                    }
-                    lines.push((
-                        format!("{branch}{}{} {}  {}", mark(Some(s.state)), face(s), s.name, description(s)),
-                        if s.state == State::Idle { view::HOME_META } else { view::HOME_TEXT },
-                    ));
+                    lines.push(
+                        group
+                            .iter()
+                            .map(|s| {
+                                (
+                                    format!("{branch}{}{} {}  {}", mark(Some(s.state)), face(s), s.name, description(s)),
+                                    if s.state == State::Idle { view::HOME_META } else { view::HOME_TEXT },
+                                )
+                            })
+                            .collect(),
+                    );
                 }
             }
         }
@@ -652,8 +666,13 @@ impl App {
         let y = bottom - height;
         let hint = if g.waits.is_some() && !answering { "↑ Answer" } else { "Open graph" };
         line(f, x, y, w, &format!("▦ {}   {} of {} steps done   {hint}", g.title, g.done, g.total), view::home_key());
-        for (i, (s, style)) in lines.into_iter().take((height - 1) as usize).enumerate() {
-            line(f, x, y + 1 + i as u16, w, &s, style)
+        let visible = height.saturating_sub(1) as usize;
+        let start = (focus + 1).saturating_sub(visible);
+        for (i, cells) in lines.into_iter().skip(start).take(visible).enumerate() {
+            let width = w / cells.len() as u16;
+            for (col, (text, style)) in cells.into_iter().enumerate() {
+                line(f, x + col as u16 * width, y + 1 + i as u16, width, &text, style)
+            }
         }
         self.frame.targets.push((Rect::new(x, y, w, height), Target::Open(super::Tab::Run { run: g.id.clone() })));
         y - r.y
