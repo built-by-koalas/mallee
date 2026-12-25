@@ -557,8 +557,13 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, tab: &Tab, front: bool
     }
     if let Body::List(list) = &d.body {
         if list.is_empty() {
-            line(f, x + 2, y + 4, w - 4, "No notes or designs yet", view::HOME_TEXT);
-            return line(f, x + 2, y + 5, w - 4, "Ask an agent to write or draw one.", view::HOME_META);
+            let (title, hint) = match tab {
+                Tab::Page { page: Page::Notes } => ("No notes yet", "Ask an agent to write one."),
+                Tab::Page { page: Page::Designs } => ("No designs yet", "Ask an agent to draw one."),
+                _ => ("No notes or designs yet", "Ask an agent to write or draw one."),
+            };
+            line(f, x + 4, y + 3, w - 5, title, view::HOME_TEXT.bold());
+            return line(f, x + 4, y + 4, w - 5, hint, view::HOME_META);
         }
         let start = l.row.saturating_sub((h - 7) as usize);
         let mut py = y + 3;

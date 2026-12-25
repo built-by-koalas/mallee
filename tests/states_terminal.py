@@ -1,4 +1,4 @@
-"""python3 tests/states_terminal.py target/debug/mallee 120 [--starting | --retry | --outside | --gone-link | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--starting | --retry | --outside | --gone-link | --empty-docs | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
 For PNGs set MALLEE_SCREENS_TEXT=0, MALLEE_SCREENS_OUT and MALLEE_SCREENS_THEME (dark, light or mono).
 """
 import os
@@ -233,6 +233,23 @@ esac
             '[{"name":"fast","ssh":"fast.invalid"},{"name":"slow","ssh":"slow.invalid"}]')
     s=ui.new_frame(outside="--outside" in sys.argv)
     try:
+        if "--empty-docs" in sys.argv:
+            for page,label in [("Docs","No notes or designs yet"),("Notes","No notes yet"),("Designs","No designs yet")]:
+                s.keys("C-k","lit:"+page)
+                s.wait("Page",secs=8)
+                if "--mouse" in sys.argv:
+                    y,line=next((i,line) for i,line in enumerate(s.text().splitlines(),1) if page in line and "Page" in line)
+                    x=line.rindex(page)+2
+                    s.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+                else:
+                    s.keys("Enter")
+                s.wait(label,secs=8)
+                s.shot("empty-"+page.lower())
+                if page=="Notes":
+                    ui.run_api(op="note",action=dict(op="write",slug="list",title="Stock list",body="A short list",base=0))
+                    s.wait("Stock list",secs=8)
+            print("Empty document lists and live note",ui.COLS)
+            return
         if "--gone-link" in sys.argv:
             s.keys("lit:Keep my draft","C-k","lit:discontinued")
             s.wait("discontinued.txt",secs=8)
