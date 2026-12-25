@@ -8,6 +8,7 @@ import { FileLeads } from "./pieces/Cards.tsx";
 import { useFactories } from "./inbox/Factory.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { opensHere } from "./inbox/inbox.ts";
+import { Builder } from "./Builder.tsx";
 import { Apps } from "./Apps.tsx";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
@@ -98,6 +99,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
     does.desk.type(open.thread, text === "" ? words : `${text}\n${words}`);
   } : undefined;
   const up = status.at === "up";
+  const builder = route.at === "build" && <Builder ask={does.ask} up={up} threads={(world.threads ?? []).map(t=>({id:t.thread,title:nameOf(t)}))} add={onSay} />;
   const runs = useFactories(does.ask, up, route.at === "inbox");
   const none = world.threads?.length === 0;
   // (also before the list is there, and without a connection: each page has its heading)
@@ -128,6 +130,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
                 {...(route.at === "thread" && { side, onSide: setSide, agents: row ? [row, ...(open?.state?.helpers ?? [])] : [], entries: open?.entries ?? [], live: up && open?.state?.busy === true })} /> : undefined} />
             : route.at === "changes" ? <Work {...(onSay && { onSay })} thread={open?.thread ?? route.thread} title={row ? nameOf(row) : (open?.state?.title ?? "")} ask={does.ask} up={up && open?.asked === false} mark={JSON.stringify(open?.state?.files ?? [])} {...(route.file !== undefined && { file: route.file })} />
             : route.at === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.thread} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
+            : route.at === "build" ? route.thread && builder ? <Beside talk={<Page {...{world,now,does,up}} thread={route.thread} />} files={builder} /> : builder
             : route.at === "apps" ? <Apps route={route} ask={does.ask} up={up} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />

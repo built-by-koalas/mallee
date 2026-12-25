@@ -27,6 +27,7 @@ export function Apps({ route, ask, up }: { route: Extract<Route, { at: "apps" }>
       <div class="us-col">
         {error ? <p role="alert">{error}</p> : !apps ? <p>Loading apps…</p> :
           !app ? <>
+            <Go class="b" to={{at:"build"}}>Build an app</Go>
             {route.app && <p>App unavailable.</p>}
             {!apps.length && <p>Inspect a folder with <code>mallee apps inspect</code>, then use <code>mallee apps install</code>.</p>}
             {apps.map(a => <p key={a.id}><Go class="b" to={{ at: "apps", app: a.id }}>{a.name}</Go></p>)}

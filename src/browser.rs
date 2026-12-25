@@ -39,6 +39,12 @@ fn away() -> bool {
 }
 
 impl App {
+    pub(super) fn open_app_builder(&mut self) {
+        if self.browsing.as_ref().is_none_or(|j| j.is_finished()) {
+            self.browsing = Some(self.browser("Opening the app builder…", || web::open_page(None, away(), true).map(opened)));
+        }
+    }
+
     pub(super) fn open_in_browser(&mut self) { self.open_browser(false); }
 
     /// `address`: shown in any case, for who sits elsewhere and nothing here can tell.

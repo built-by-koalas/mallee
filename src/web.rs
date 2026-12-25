@@ -219,11 +219,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 /// Opens mallee in the browser, on this thread. The server that runs is used, one of another version replaced.
 /// `away`: the person sits at another computer, or wants the address alone.
-pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> {
+pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> { open_page(thread,away,false) }
+
+pub fn open_page(thread: Option<&str>, away: bool, builder:bool) -> Result<Opened, String> {
     crate::mux::missing()?;
     let screen = cfg!(target_os = "macos") || ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
     // (the server makes the browser's file, and takes it away again: this process can be ended before)
-    let ask = json!({"ask": "open", "thread": thread, "file": !away && screen});
+    let ask = json!({"ask": "open", "builder": builder, "thread": thread, "file": !away && screen});
     let before = stops()?;
     // (one that hung meanwhile must not begin again what the person ended)
     let overtaken = || if stops()? == before { Ok(()) } else { Err("Mallee in the browser was stopped meanwhile.".to_owned()) };
@@ -445,7 +447,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 /// Every call the page can make, by its name in `wire.ts` (and `find/calls.ts`, a part of it). One that isn't here is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
+enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
     StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File }
 
@@ -465,11 +467,11 @@ impl Call {
     /// (no `_` here: a new call must say it. In doubt it acts)
     fn does(self) -> Does {
         match self {
-            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::UsageDecisions | Call::Apps | Call::AppRead | Call::FactoryRuns
+            Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
             | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook => Does::Reads,
             Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
-            Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::AppAct | Call::FactoryAnswer | Call::Answer
+            Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::AppEdit | Call::AppAct | Call::FactoryAnswer | Call::Answer
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
             | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
             | Call::Mode | Call::PlanStart | Call::PlanComment
@@ -667,6 +669,7 @@ impl Server {
         match ask["ask"].as_str() {
             Some("open") if !self.stopping.load(SeqCst) => match self.address(ask["thread"].as_str()) {
                 Ok(address) => {
+                    let address=if ask["builder"]==true{address.replace("/#c=", "/build#c=")}else{address};
                     let file = (ask["file"] == true).then(|| http::leads_to(&address).ok()).flatten().map(|f| f.to_string_lossy().into_owned());
                     say(json!({"version": VERSION, "address": address, "file": file}));
                 }
@@ -1020,6 +1023,17 @@ impl Server {
                 Ok(said) => json!({"result": {"said": said}}),
                 Err(e) => refused(&e, "changed"),
             };
+        }
+        if matches!(method,"app_draft"|"app_edit") {
+            use crate::apps::{Registry,Manifest,GUIDE};
+            let result = Registry::open().and_then(|mut reg| {
+                let edit=if method=="app_edit"{Some((p["revision"].as_u64().ok_or("Missing draft revision")?,serde_json::from_value(p["edit"].clone()).map_err(|e|e.to_string())?))}else{None};
+                let d=reg.draft(edit)?;
+                let preview=d.preview()?;
+                let simulation=if let Some(fail)=p["failure"].as_bool(){Some(d.simulate(fail)?)}else{None};
+                Ok(json!({"source":d.source,"revision":d.revision,"original":d.original,"guide":GUIDE,"preview":preview,"error":Manifest::parse(&d.source).err(),"simulation":simulation}))
+            });
+            return match result {Ok(v)=>json!({"result":v}),Err(e)=>refused(&e,"changed")};
         }
         if matches!(method,"app_read"|"app_act") {
             let result = crate::apps::Registry::open().and_then(|mut reg| {
@@ -2310,8 +2324,8 @@ mod tests {
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["say", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "app_act", "factory_answer", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
-        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "app_read", "factory_runs", "usage_decisions", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
+        assert_eq!(acts, ["say", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "app_edit", "app_act", "factory_answer", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
+        assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));

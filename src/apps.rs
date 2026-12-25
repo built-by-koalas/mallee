@@ -1,4 +1,6 @@
 //! Local applications. Installed definitions are snapshots, never executable code.
+mod builder;
+pub use builder::{Draft, Edit, GUIDE};
 mod sdk;
 use crate::factory::app::Factory;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -88,7 +90,8 @@ impl Manifest {
                     || !label(&t.title)
                     || t.text.trim().is_empty()
                     || t.text.len() > 4096
-                    || t.text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t'))
+                    || t.text
+                        .contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t'))
                     || t.back.as_ref().is_some_and(|b| !prior.contains(b))
                     || !prior.insert(&t.id)
                 {
@@ -205,6 +208,13 @@ fn inspect(folder: &Path) -> Result<(PathBuf, String, Manifest)> {
 #[command(name = "mallee apps")]
 enum Command {
     List,
+    Draft,
+    Save {
+        revision: u64,
+    },
+    Export {
+        id: String,
+    },
     Events {
         id: String,
     },
@@ -303,6 +313,37 @@ pub fn run(args: &[String]) -> Result<()> {
                 .find(|r| r.id == record)
                 .ok_or("Unknown record")?;
             println!("{}", serde_json::json!({"factory":f,"stamp":r.preview(f)?}));
+            return Ok(());
+        }
+        Command::Export { id } => {
+            let source: String = Registry::open()?
+                .0
+                .query_row(
+                    "SELECT source FROM apps WHERE id=?1 AND installed",
+                    [id],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            print!("{source}");
+            return Ok(());
+        }
+        Command::Draft | Command::Save { .. } => {
+            use std::io::Read;
+            let edit = if let Command::Save { revision } = command {
+                let mut source = String::new();
+                std::io::stdin()
+                    .take(1_048_577)
+                    .read_to_string(&mut source)
+                    .map_err(err)?;
+                Some((revision, Edit::Save { source }))
+            } else {
+                None
+            };
+            let d = Registry::open()?.draft(edit)?;
+            println!(
+                "{}",
+                serde_json::json!({"guide":GUIDE,"source":d.source,"revision":d.revision,"error":Manifest::parse(&d.source).err()})
+            );
             return Ok(());
         }
         Command::Inspect { folder } => vec![inspect(&folder)?.2],

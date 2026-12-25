@@ -14,6 +14,7 @@ use crate::App;
 use crate::tabs::Tab;
 
 mod apps;
+mod builder;
 mod designs;
 pub mod factory;
 mod inbox;
@@ -49,6 +50,7 @@ pub enum Kind {
     Worktrees(String),
     /// plan limits and token counts at API rates
     Apps,
+    Builder,
     Usage,
 }
 
@@ -68,6 +70,7 @@ impl Kind {
             Kind::SignIn => ("⚇", "Mallee Relay · Sign in"),
             Kind::Team => ("◇", "Team"),
             Kind::Worktrees(_) => ("⑂", "Worktrees"),
+            Kind::Builder => ("▦", "App builder"),
             Kind::Apps => ("▦", "Apps"),
             Kind::Usage => ("", "Usage"),
         }
@@ -151,6 +154,7 @@ impl App {
             Kind::SignIn => sign_in::open(self),
             Kind::Team => team::open(self),
             Kind::Worktrees(project) => worktrees::open(self, project),
+            Kind::Builder => builder::open(self),
             Kind::Apps => apps::open(self),
             Kind::Usage => usage::open(self),
         };

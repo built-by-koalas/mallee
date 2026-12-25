@@ -1,0 +1,87 @@
+import {useEffect, useState} from "preact/hooks";
+import type {AppDraft, DraftEdit, LocalApp} from "./wire.ts";
+import type {Link} from "./link.ts";
+import {Go} from "./Go.tsx";
+import {Top} from "./Top.tsx";
+
+type Props = {ask: Link["ask"]; up:boolean; threads:{id:string; title:string}[]; add: ((words:string)=>void) | undefined};
+
+export function Builder({ask,up,threads,add}:Props) {
+  const [draft,show]=useState<AppDraft>();
+  const [text,type]=useState("");
+  const [apps,list]=useState<LocalApp[]>([]);
+  const [error,tell]=useState("");
+  const [busy,wait]=useState(false);
+  const [selected,choose]=useState("");
+  const [review,grant]=useState(false);
+  const dirty=draft && text!==draft.source;
+  function receive(d:AppDraft) {show(d);type(d.source);grant(false);tell("");}
+  useEffect(()=>{
+    if(!up)return;
+    let gone=false;
+    void ask("apps",{}).then(r=>{if(!gone && "result" in r)list(r.result);});
+    async function read(){
+      const r=await ask("app_draft",{});
+      if(gone)return;
+      if("error" in r){tell(r.error);return;}
+      if(!draft || r.result.revision>draft.revision){
+        if(dirty)tell("Draft changed elsewhere. Copy your edits before reloading.");
+        else receive(r.result);
+      }
+    }
+    if(!draft)void read();
+    const timer=window.setInterval(()=>{if(!busy)void read();},2000);
+    return ()=>{gone=true;clearInterval(timer);};
+  },[ask,up,draft,dirty,busy]);
+  async function edit(change?:DraftEdit,failure?:boolean){
+    if(!draft || busy || !up)return;
+    wait(true);
+    const r=change ? await ask("app_edit",{revision:draft.revision,edit:change},crypto.randomUUID())
+      : await ask("app_draft",failure===undefined?{}:{failure});
+    wait(false);
+    if("error" in r)tell(r.error);else receive(r.result);
+  }
+  const m=draft?.preview;
+  const page=m?.pages.find(p=>p.id===selected) ?? m?.pages[0];
+  const locked=busy || !up || !!dirty;
+  return <>
+    <Top title="App builder" back={{at:"apps"}}/>
+    <div class="scroll" tabIndex={0} role="region" aria-label="App builder"><div class="us-col app-data">
+      {error && <p role="alert">{error}</p>}
+      {draft && m && page && <>
+        <div class="app-tools">
+          <button class="b" disabled={locked} onClick={()=>void edit({op:"blank"})}>Blank</button>
+          <button class="b" disabled={locked} onClick={()=>void edit({op:"starter"})}>Briefs starter</button>
+          <select aria-label="Edit installed app" disabled={locked} onChange={e=>{const id=e.currentTarget.value;e.currentTarget.value="";if(id)void edit({op:"open",id});}}>
+            <option value="">Edit installed app…</option>{apps.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </div>
+        <h2>{m.name} · Sample preview</h2>
+        {draft.error && <p role="alert">Showing last valid preview. {draft.error}</p>}
+        <nav aria-label="Preview pages">{m.pages.map(p=><button class="b" key={p.id} aria-pressed={page.id===p.id} onClick={()=>choose(p.id)}>{p.title}</button>)}</nav>
+        <p>{page.text}</p>
+        {page.actions.map(id=><button key={id} class="b" disabled={locked} onClick={()=>void edit(undefined,false)}>Simulate {m.factories.find(f=>f.id===id)?.title}</button>)}
+        <div class="app-board"><div><button type="button" onClick={()=>add ? add(draft.guide+"\nSelected record list on page "+page.id) : void edit(undefined,false)}><strong>Sample topic</strong><small>New</small></button></div></div>
+        {page.fields.map(k=><label key={k}>{k}<input defaultValue="Sample text" /></label>)}
+        {m.factories.map(f=><details key={f.id}><summary>{f.title} · {f.retries} retries</summary><ol>{f.steps.map(s=><li key={s.id}>{s.owner} · {s.action} · {s.title} · {s.text}{s.back && " ↩ "+s.back}</li>)}</ol></details>)}
+        <div>
+          <button class="b" disabled={locked} onClick={()=>void edit(undefined,false)}>Simulate success</button>
+          <button class="b" disabled={locked} onClick={()=>void edit(undefined,true)}>Simulate failure</button>
+        </div>
+        {draft.simulation?.rows.map(r=>r.history.map(h=><section key={h.id}><h3>{h.title} · {h.status}</h3><pre>{h.events.join("\n")}</pre></section>))}
+        {add ? <button class="b" onClick={()=>add(draft.guide+"\nEdit page "+page.id+" in draft revision "+draft.revision+". ")}>Add page context to agent message</button>
+          : <details><summary>Build with an agent</summary>{threads.map(t=><p key={t.id}><Go to={{at:"build",thread:t.id}}>{t.title}</Go></p>)}<Go to={{at:"new"}}>New thread</Go></details>}
+        <label>App source<textarea rows={15} value={text} disabled={busy} onInput={e=>{type(e.currentTarget.value);grant(false);}} /></label>
+        <div>
+          <button class="b" disabled={busy||!dirty||!up} onClick={()=>void edit({op:"save",source:text})}>Save draft</button>
+          <button class="b" disabled={locked} onClick={()=>void edit({op:"undo"})}>Undo edit</button>
+          <button class="b" disabled={busy} onClick={()=>void edit()}>Reload draft</button>
+        </div>
+        <details><summary>Source changes</summary><pre>{draft.original.split("\n").filter(l=>l&&!text.split("\n").includes(l)).map(l=>"- "+l+"\n")}{text.split("\n").filter(l=>l&&!draft.original.split("\n").includes(l)).map(l=>"+ "+l+"\n")}</pre></details>
+        <p>Permissions · {m.permissions.join(", ")}. Installation saves the definition. No commands or agents start.</p>
+        <button class="b" disabled={locked || !!draft.error} onClick={()=>review?void edit({op:"install"}):grant(true)}>{review?"Confirm install "+m.id:"Review install"}</button>
+        {draft.original===text && <Go class="b" to={{at:"apps",app:m.id}}>Open installed app</Go>}
+      </>}
+    </div></div>
+  </>;
+}

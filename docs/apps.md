@@ -50,3 +50,20 @@ layout = "board"
 Fields bind form inputs to record fields. Actions name factories declared in this app. The default list includes record details, run history and artifacts. A board groups by status in the browser and stays a list in the terminal. Timeline hides artifacts and evidence hides the event list. All pages use the same underlying records.
 
 In the terminal use / to filter, arrows to select, Enter to open, n to add, e to edit, Tab to move between fields, Enter to save and Esc to cancel. A numbered action opens a preview. Enter confirms it. Use i for Inbox and s to stop the newest active run. The browser offers these actions as buttons. The two views refresh every two seconds.
+
+## Build with an agent
+
+Open Apps and press b, or open /build in the browser. Both use one host-local draft. Choose a blank definition, the Briefs starter, or an installed app. In the terminal, 1 and 2 load the templates and e opens the app selected before entering the builder. Press F2 for the conversation, type the change and press Enter to send it to the current agent. Ctrl+U clears the builder message. F2 returns to the interactive sample. Press w for the browser editor.
+
+In the browser choose a thread under Build with an agent. Select a page, add its context to the message, then describe your change. The selected agent must have access to the same host and CLI. Agent edits use the same revision check as the source editor.
+
+```sh
+mallee apps draft
+mallee apps save 3 < edited.toml
+```
+
+Use the revision returned by draft in place of 3. The save response includes validation errors. Invalid source stays editable alongside the last valid preview. Undo switches to the previous edit. Save before switching pages or leaving the browser editor. The builder never writes over the source folder.
+
+Use p or f to simulate success or failure with sample inputs. Synthetic worker responses and approvals exist only in memory. Literal checks still evaluate the sample output. A failed check can exhaust its retry budget and show a pending decision. Real runs happen in the installed app after a separate preview.
+
+Review permissions before installing. In the terminal press Shift+I then Enter. Change the ID and name to install a separate copy with fresh records. Export its current source with `mallee apps export <id>`. Export includes no private records or worker output.

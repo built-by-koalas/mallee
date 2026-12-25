@@ -424,6 +424,8 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
+export type AppDraft = {source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
+export type DraftEdit = {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
 export type AppPage = { id: string; title: string; text: string; layout: "board" | "list" | "timeline" | "evidence"; fields: string[]; actions: string[] };
 export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: string; text: string; owner: string; back?: string }[] };
 export type LocalApp = { id: string; name: string; entry: string; permissions: string[]; pages: AppPage[]; factories: AppFactory[] };
@@ -559,6 +561,8 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   apps: { params: Record<string, never>; result: LocalApp[] };
+  app_draft: { params: {failure?: boolean}; result: AppDraft };
+  app_edit: { params: {revision:number;edit:DraftEdit}; result: AppDraft };
   app_read: { params: { app: string }; result: AppView };
   app_act: { params: { app: string; action: AppAction }; result: AppView };
   factory_runs: { params: Record<string, never>; result: FactoryRun[] };

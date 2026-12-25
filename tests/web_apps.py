@@ -63,5 +63,35 @@ def records(browser: Browser, m: Mallee) -> None:
         expect(page.get_by_label("Title", exact=True)).to_have_value("Unsaved")
 
 
+def builder(browser: Browser, m: Mallee) -> None:
+    def cli(*args: str):
+        return json.loads(subprocess.check_output([BIN, "apps", *args], cwd=m.repo, env=m.env))
+    with window(browser, m, "/build") as w:
+        page = w.page
+        page.get_by_role("button", name="Briefs starter").click()
+        expect(page.get_by_role("heading", name="Briefs · Sample preview")).to_be_visible()
+        page.get_by_role("button", name="Simulate failure").click()
+        expect(page.get_by_role("heading", name="Prepare a brief · Needs you")).to_be_visible()
+        page.get_by_role("button", name="Simulate success").click()
+        expect(page.get_by_role("heading", name="Prepare a brief · Completed")).to_be_visible()
+        # Scripted agent reads and edits the same draft while the preview is open.
+        d = cli("draft")
+        source = d["source"].replace('name = "Briefs"', 'name = "Lab"')
+        subprocess.run([BIN,"apps","save",str(d["revision"])],input=source,text=True,
+                       env=m.env,cwd=m.repo,check=True,stdout=subprocess.PIPE)
+        expect(page.get_by_role("heading", name="Lab · Sample preview")).to_be_visible()
+        page.get_by_label("App source").fill(source.replace('actions = ["summarize"]','actions = ["missing"]'))
+        page.get_by_role("button", name="Save draft").click()
+        expect(page.get_by_text("Showing last valid preview", exact=False)).to_be_visible()
+        page.get_by_role("button", name="Undo edit").click()
+        expect(page.get_by_label("App source")).to_have_value(source)
+        assert cli("list")==[]
+        page.get_by_role("button",name="Review install").click()
+        page.get_by_role("button",name="Confirm install brief").click()
+        page.get_by_role("link",name="Open installed app").click()
+        expect(page.get_by_role("heading",name="Lab",exact=True)).to_be_visible()
+        assert cli("read","brief")["records"]==[]
+
+
 if __name__ == "__main__":
-    main({"records": with_mallee(records), "decision": with_mallee(decision), "notebook": with_mallee(notebook)})
+    main({"builder": with_mallee(builder), "records": with_mallee(records), "decision": with_mallee(decision), "notebook": with_mallee(notebook)})

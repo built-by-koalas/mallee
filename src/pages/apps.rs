@@ -6,11 +6,11 @@ use ratatui::{
 };
 use std::time::{Duration, Instant};
 
-struct Apps {
-    apps: Vec<Manifest>,
+pub(super) struct Apps {
+    pub(super) apps: Vec<Manifest>,
     at: usize,
     page: usize,
-    view: View,
+    pub(super) view: View,
     selected: String,
     query: String,
     searching: bool,
@@ -40,7 +40,7 @@ pub fn open(app: &mut App) -> Option<Box<dyn Page>> {
 }
 
 impl Apps {
-    fn new(apps: Vec<Manifest>, location: &(String, String)) -> Self {
+    pub(super) fn new(apps: Vec<Manifest>, location: &(String, String)) -> Self {
         let at = apps.iter().position(|m| m.id == location.0).unwrap_or(0);
         let page = apps
             .get(at)
@@ -108,7 +108,7 @@ impl Apps {
             })
             .collect()
     }
-    fn seek(&mut self, by: isize) {
+    pub(super) fn seek(&mut self, by: isize) {
         let rows = self.filtered();
         let old = rows.iter().position(|r| r.id == self.selected);
         let i = old
@@ -132,9 +132,9 @@ impl Apps {
         }
         self.form.as_mut().map(|f| &mut f.values[f.cursor].1)
     }
-    fn render(&self, f: &mut Frame, area: Rect) {
+    pub(super) fn render(&self, f: &mut Frame, area: Rect) {
         let Some(m) = self.apps.get(self.at) else {
-            f.render_widget(Paragraph::new("No apps installed. Use mallee apps inspect <folder> and mallee apps install <folder>.").wrap(Wrap{trim:false}),area);
+            f.render_widget(Paragraph::new("No apps installed. Press b to build one. Use mallee apps inspect <folder> and mallee apps install <folder>.").wrap(Wrap{trim:false}),area);
             return;
         };
         let p = &m.pages[self.page];
@@ -235,7 +235,14 @@ impl Apps {
             f.render_widget(block, area);
         }
     }
-    fn handle(&mut self, key: KeyCode) -> Did {
+    pub(super) fn handle(&mut self, key: KeyCode) -> Did {
+        if key == KeyCode::Char('b')
+            && !self.searching
+            && self.form.is_none()
+            && self.pending.is_none()
+        {
+            return Did::Open(Kind::Builder);
+        }
         if self.apps.is_empty() {
             return Did::Passed;
         }
@@ -450,6 +457,7 @@ impl Page for Apps {
             ]
         } else {
             &[
+                ("b", "build"),
                 ("←→", "app"),
                 ("tab", "page"),
                 ("/", "search"),
@@ -474,23 +482,47 @@ impl Page for Apps {
 #[test]
 fn record_round_trip() {
     crate::plan_comments::alone("record_round_trip", || {
-        mallee::apps::run(&["apps".into(),"install".into(),concat!(env!("CARGO_MANIFEST_DIR"),"/examples/apps/brief").into(),"--grant".into()]).unwrap();
-        let mut a = Apps::new(Registry::open().unwrap().list().unwrap(), &Default::default());
-        for key in [KeyCode::Char('n'),KeyCode::Char('A'),KeyCode::Tab,KeyCode::Char('b'),KeyCode::Enter,KeyCode::Esc,KeyCode::Char('/'),KeyCode::Char('b'),KeyCode::Enter,KeyCode::Enter,KeyCode::Char('1')] {a.handle(key);}
-        assert!(a.pending.is_some(),"{}",a.error);
-        for w in [32,120] {
-            let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(w,22)).unwrap();
-            terminal.draw(|f|a.render(f,f.area())).unwrap();
+        mallee::apps::run(&[
+            "apps".into(),
+            "install".into(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/examples/apps/brief").into(),
+            "--grant".into(),
+        ])
+        .unwrap();
+        let mut a = Apps::new(
+            Registry::open().unwrap().list().unwrap(),
+            &Default::default(),
+        );
+        for key in [
+            KeyCode::Char('n'),
+            KeyCode::Char('A'),
+            KeyCode::Tab,
+            KeyCode::Char('b'),
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Char('/'),
+            KeyCode::Char('b'),
+            KeyCode::Enter,
+            KeyCode::Enter,
+            KeyCode::Char('1'),
+        ] {
+            a.handle(key);
+        }
+        assert!(a.pending.is_some(), "{}", a.error);
+        for w in [32, 120] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 22)).unwrap();
+            terminal.draw(|f| a.render(f, f.area())).unwrap();
             assert!(terminal.backend().to_string().contains("Write"));
         }
         a.handle(KeyCode::Enter);
-        assert_eq!(a.row().unwrap().status,"Waiting for Writer");
+        assert_eq!(a.row().unwrap().status, "Waiting for Writer");
         a.handle(KeyCode::Char('e'));
         a.text().unwrap().push('z');
         a.refresh(None);
-        assert_eq!(a.text().unwrap(),"Az");
+        assert_eq!(a.text().unwrap(), "Az");
         a.handle(KeyCode::Esc);
         a.handle(KeyCode::Char('s'));
-        assert_eq!(a.row().unwrap().status,"Stopped");
+        assert_eq!(a.row().unwrap().status, "Stopped");
     });
 }
