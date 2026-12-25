@@ -1,0 +1,17 @@
+.popup-layer{position:fixed;inset:0;display:grid;place-items:center;z-index:45}
+.popup-card{background:var(--pop);box-shadow:var(--float);border-radius:var(--dialog-radius);overflow:hidden;display:flex;flex-direction:column;width:min(480px,100% - 16px);max-height:85dvh}
+.popup-card[data-running=true]{width:90%;height:85dvh}
+.popup-card button,.popup-card header{display:flex;align-items:center;padding-inline:12px;min-height:36px;color:var(--t1);gap:8px}
+.popup-card header{height:40px;flex:none;padding-right:4px}
+.popup-card header strong{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.popup-card button{cursor:pointer;border-radius:var(--button-radius)}
+.popup-card button:not(.pri):hover{background:var(--hov)}
+.popup-card .popup-ask{color:var(--wait);font-size:var(--small)}
+.popup-card .shell-screen{flex:1;min-height:0;height:auto}
+.popup-card .term-footer{display:none}
+.popup-list{overflow:auto;padding:4px}
+.popup-list button{width:100%}
+.popup-list span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;color:var(--t3)}
+.popup-review{display:flex;flex-wrap:wrap;gap:8px;padding:16px}
+.popup-review p{width:100%;overflow-wrap:anywhere}
+@media(max-width:600px){.popup-card[data-running=true]{width:calc(100% - 16px);height:calc(100dvh - 16px);max-height:none}}

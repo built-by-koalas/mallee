@@ -1,3 +1,4 @@
+import {Popup} from "./tells/Popup.tsx";
 import {Plan} from "./usage/Plan.tsx";
 import {Tasks} from "./inbox/Tasks.tsx";
 import {Waiting} from "./inbox/Waiting.tsx";
@@ -410,7 +411,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const onRight=right&&showRight;
   const pane=onRight?(drawing.right.length===1?drawing.right[0]:other):(drawing.left.length===1?drawing.left[0]:left);
   const tab=onRight?current:active;
-  const news=useNews(ask,up,tab,!!world.noticesOut,choose);
+  const [popup,pop]=useState(false);
+  const news=useNews(ask,up,popup?undefined:tab,!!world.noticesOut,choose);
   const at:ActionWhere={checkout,room,sides:single?1:2,...(tab&&{tab}),
     ...(selected?.thread?.cwd===checkout&&{thread:selected.thread})};
   useEffect(()=>{
@@ -423,6 +425,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     return ()=>{done=true};
   },[up,catalog,checkout,tab,active,single,opened,room.width,high]);
   function escape(){
+    if(popup)return false;
     if(document.activeElement?.matches(".doc-art textarea.edit"))return false;
     if(zoom)zoomIn(false);
     else if(narrow&&visible)show(false);
@@ -443,6 +446,12 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     fail("");
     const action=actions.find(a=>a.id===id);
     if(!action)return;
+    if(popup){
+      if(id==="pane.left")pop(false);
+      if(id==="pane.notice"){pop(false);news.visit()}
+      return;
+    }
+    if(id==="workspace.popups"){pop(true);return}
     if(inCode&&(id==="pane.up"||id==="pane.down")){
       root.current?.querySelector<HTMLElement>(".frame-pane:not([hidden]) "+(id==="pane.up"?".xterm textarea":".focus-reason,main .frame-pane:not([hidden]) .dock textarea"))?.focus();
       return;
@@ -671,7 +680,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         </button>)}
       </section>)}
     </div>}
-    {news.notice}
+    {popup?<Popup does={does} checkout={checkout} agent={source?.agent??""} hide={()=>pop(false)}
+      waiting={news.waiting?.at(-1)?.from} visit={()=>{pop(false);news.visit()}}/>:news.notice}
     {notice&&!error&&<div role="status" class="frame-error">{notice}</div>}
     {error&&<div role="alert"><button class="frame-error" onClick={()=>fail("")}>{error}</button></div>}
     <dialog><h2>Settings</h2><p>New layout is on.</p><form method="dialog"><button>Close</button></form></dialog>
