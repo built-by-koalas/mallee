@@ -212,7 +212,7 @@ pub fn peer(tool: &str, id: &str) -> Result<(), String> {
     let program = match tool {
         "shell" => vec![],
         "editor" => crate::api::offers::editor().ok_or("No editor installed on this machine.")?,
-        "workspace" => vec!["mallee".into()],
+        "workspace" => vec!["/usr/bin/env".into(), "MALLEE_START=here".into(), "mallee".into()],
         _ => return Err("Unknown remote tool.".into()),
     };
     if !list(&cwd)?.iter().any(|t| t.id==id && t.ours) {
