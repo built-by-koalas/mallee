@@ -342,3 +342,9 @@ A position can also be `{"before":"id"}` or `{"after":"id"}`. Set name, owner, t
 Send `suggest` with revision and words to get id, words, edits, rows and back. Only the current process holds the last 16 suggestions. Discard by leaving it unapplied. Send `apply` with that id to save one edit and receive the updated draft. Both calls are also available under those names on the web. Applying never installs. Ask again if the draft changed.
 
 For a command step, add kind `command`, then set its `text` to a program and arguments. Until the command is filled in, the draft has a problem and cannot install. `installing.may_run` lists the command lines. Show them and the selected checkout from the start card before calling `graph_start` with the matching revision. The older record start action cannot run commands. Simulation and installation never launch them.
+
+### Inbox and tasks in New layout
+
+`{"op":"inbox"}` lists outstanding questions across registered projects, oldest first. Use the opaque id to identify an entry. A run decision uses its AskKey. Open the step by run and step when present, otherwise open the thread. Answer there using the current question, then read the list again. The title may contain private text. Keep it inside Mallee.
+
+`{"op":"tasks","checkout":"/path/to/project"}` returns ordered board rows with group, thread and run. Send `{"op":"task","checkout":"/path/to/project","action":{"op":"add_task","what":"Check the result"}}` to add one. The other actions are `take_task` with n and a current pane target, `done` with n and result, and `reopen_task` with n. Read tasks after a change. The same action names work under workspace for the current checkout. Web methods inbox, tasks and task use the same fields without the outer op. Use a fresh key per task change.

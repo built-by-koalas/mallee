@@ -44,3 +44,7 @@ chmod +x ~/.config/mallee/popups/lazygit
 ```
 
 Then `/popup lazygit`. `mallee popup list` shows what's available. A popup runs in the current checkout with `MALLEE_ROOT`, `MALLEE_AGENT` and `MALLEE_POPUP` set. Check a project's popups before you run them: they're programs from the repository.
+
+## Tasks in New layout
+
+Each checkout has a board. Completed work is under Done. A task taken by an agent is under Working unless its conversation or a run in that conversation needs an answer. In that case it appears under Waiting on you. Everything unassigned is under To do. Not done clears the result and the owner and leaves past assignments in the history.

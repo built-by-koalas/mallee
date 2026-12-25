@@ -188,6 +188,16 @@ pub fn done(file: &Path, n: u32, came_to: &str) -> Result<Task, String> {
     Ok(t)
 }
 
+/// Return a completed task to the unassigned list without erasing its history.
+pub(crate) fn reopen(file: &Path, n: u32) -> Result<Task, String> {
+    let mut tasks = read(file);
+    let t = tasks.iter_mut().find(|t|t.n == n && t.done).ok_or("That task is no longer done.")?;
+    *t = Task { n, what: std::mem::take(&mut t.what), attempts: std::mem::take(&mut t.attempts), ..Default::default() };
+    let task = t.clone();
+    write(file,&tasks)?;
+    Ok(task)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

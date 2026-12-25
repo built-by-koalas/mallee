@@ -158,6 +158,7 @@ pub enum Action {
         n: u32,
         target: super::PaneTarget,
     },
+    ReopenTask { n: u32 },
     Done {
         n: u32,
         result: String,
@@ -467,6 +468,12 @@ impl Action {
                 let _lock = files::turn(&file)?;
                 let (_, pane) = super::recipients(wt).into_iter().find(|(p, q)| p == &target && !q.parent.is_empty()).ok_or("Subagent changed")?;
                 json!(board::take(&file, Some(n), &crate::sub::id_of(&pane.id), &[pane])?)
+            }
+            Self::ReopenTask { n } => {
+                if !super::side::enabled() { return Err("Turn on New layout first.".into()); }
+                let file = board();
+                let _lock = files::turn(&file)?;
+                json!(board::reopen(&file,n)?)
             }
             Self::Done { n, result } => {
                 let file = board();

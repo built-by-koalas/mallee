@@ -21,6 +21,7 @@ pub mod review;
 pub mod remarks;
 pub mod rpc;
 pub mod side;
+pub mod inbox;
 pub use rpc::ThreadKey;
 pub use side::State;
 pub mod story;
@@ -51,6 +52,9 @@ const METHODS: &[&str] = &[
     "panes",
     "save_panes",
     "pane_action",
+    "inbox",
+    "tasks",
+    "task",
     "side",
     "side_set",
     "desk",
@@ -137,6 +141,9 @@ pub enum Command {
         panes: panes::Panes,
     },
     Hello,
+    Inbox,
+    Tasks { checkout: String },
+    Task { checkout: String, action: inbox::Edit },
     Side {
         group: Option<side::Group>,
     },
@@ -407,6 +414,8 @@ pub enum Reply {
     },
     Actions(Vec<actions::Action>),
     Panes { panes: panes::Panes, stale: bool },
+    Inbox(Vec<inbox::Waiting>),
+    Tasks(Vec<inbox::Task>),
     Side(Vec<side::Row>),
     Hello { methods: Vec<String>, version: u32 },
     Desk(serde_json::Value),
@@ -678,6 +687,12 @@ impl Backend {
                 let (panes, stale) = self.panes(&checkout, Some((expect, panes)))?;
                 Reply::Panes { panes, stale }
             }
+            Command::Tasks { checkout } => Reply::Tasks(self.tasks(&checkout)?),
+            Command::Task { checkout, action } => {
+                action.apply(&self.checkout_dir(&checkout)?)?;
+                Reply::Accepted
+            }
+            Command::Inbox => Reply::Inbox(self.inbox()?),
             Command::Side { group } => Reply::Side(self.side(group.unwrap_or_else(side::group))?),
             Command::SideSet { group, fold } => {
                 side::set(group, fold)?;
@@ -694,6 +709,11 @@ impl Backend {
             Command::Review { slug, action } => {
                 Reply::Review(action.execute(&self.root, slug).map_err(err)?)
             }
+            Command::Workspace { action: workspace::Action::Tasks } if side::enabled() => {
+                let checkout = self.root.to_string_lossy().into_owned();
+                Reply::Workspace(serde_json::json!(self.tasks(&checkout)?))
+            }
+            Command::Workspace { action: workspace::Action::Inbox } if side::enabled() => Reply::Workspace(serde_json::json!(self.inbox()?)),
             Command::Workspace { action } => Reply::Workspace(action.execute(&self.root)?),
             Command::Hello => Reply::Hello {
                 methods: METHODS
@@ -705,6 +725,7 @@ impl Backend {
                                 | "say"
                                 | "begin"
                                 | "story"
+                                | "inbox" | "tasks" | "task"
                                 | "side"
                                 | "side_set"
                                 | "panes"

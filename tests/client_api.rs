@@ -870,7 +870,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 85);
+    assert_eq!(count, 88);
 }
 
 #[test]
@@ -1336,6 +1336,22 @@ fn frame_sidebar_matches_both_clients_and_tracks_workflow_decisions() {
     let runs = other.call(json!({"op":"desk","action":{"op":"request","method":"factory_runs","params":{}}}));
     assert_eq!(runs["result"][0]["origin_thread"],origin,"{runs}");
     assert_eq!(runs["result"][0]["ask"]["key"],ask["key"]);
+    let board = mallee::board::file(root.to_str().unwrap());
+    let assignment=json!({"n":1,"what":"Check","by":"s8","agent":"claude","pid":8,"name":"Helper",
+        "attempts":[{"agent":"claude","thread":"story","started":1,"ended":null}]});
+    fs::write(&board,json!([assignment]).to_string()).unwrap();
+    let tasks=json!({"op":"tasks","checkout":root});
+    let held=c.call(tasks.clone());
+    assert_eq!(held[0]["group"],"Waiting on you");
+    assert_eq!(held[0]["run"],run["id"]);
+    let inbox = c.call(json!({"op":"inbox"}));
+    assert_eq!(inbox.as_array().unwrap().len(),1);
+    assert_eq!(inbox[0]["thread"],origin);
+    assert_eq!(inbox[0]["run"],run["id"]);
+    assert_eq!(inbox[0]["kind"],"decision");
+    assert_eq!(inbox[0]["step"],ask["key"]["step"]);
+    let browser = other.call(json!({"op":"desk","action":{"op":"request","method":"inbox","params":{}}}));
+    assert_eq!(browser["result"], inbox);
     let waiting = other.call(side("state"));
     assert_eq!(waiting[0]["name"], "Waiting on you", "{waiting}");
     assert_eq!(waiting[1]["thread"], origin);
@@ -1350,6 +1366,17 @@ fn frame_sidebar_matches_both_clients_and_tracks_workflow_decisions() {
     assert!(!serde_json::from_value::<Old>(t.clone()).unwrap().running);
     c.call(json!({"op":"decide","app":"brief","key":ask["key"],"pick":"approve"}));
     assert_eq!(other.call(side("state"))[0]["name"], "Idle");
+    assert_eq!(other.call(json!({"op":"inbox"})),json!([]));
+    assert_eq!(other.call(tasks.clone())[0]["group"],"Working");
+    other.call(json!({"op":"task","checkout":root,"action":{"op":"done","n":1,"result":"OK"}}));
+    other.call(json!({"op":"workspace","action":{"op":"reopen_task","n":1}}));
+    let returned=c.call(tasks);
+    let task=&returned[0];
+    assert_eq!(task["group"],"To do");
+    assert_eq!(task["by"],"");
+    assert_eq!(task["pid"],0);
+    assert!(task["thread"].is_null());
+    assert!(task["attempts"][0]["ended"].is_number());
 }
 
 #[test]
@@ -2361,4 +2388,28 @@ echo '{"is_error":false,"result":"[{\"op\":\"add_step\",\"factory\":\"work\",\"k
     assert_eq!(ask("installing",json!({"revision":2}))["added"],json!(["Write"]));
     assert_eq!(ask("app_edit",json!({"revision":2,"edit":{"op":"undo"}}))["revision"],3);
     assert_eq!(native.call(json!({"op":"draft"}))["revision"],3);
+}
+
+#[test]
+fn inbox_tasks_are_checkout_scoped_and_reopen_without_an_owner() {
+    let home=tempfile::tempdir_in("/tmp").unwrap();
+    let root=home.path().canonicalize().unwrap().join("plain");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    let mut c=Client::at(&root,root.parent().unwrap());
+    let change=|action:Value|json!({"op":"task","checkout":root,"action":action});
+    let read=json!({"op":"tasks","checkout":root});
+    c.call(change(json!({"op":"add_task","what":"Check the result"})));
+    let rows=c.call(read.clone());
+    assert_eq!(rows[0]["group"],"To do");
+    let n=&rows[0]["n"];
+    c.call(change(json!({"op":"done","n":n,"result":"Checked"})));
+    assert_eq!(c.call(read.clone())[0]["group"],"Done");
+    c.call(json!({"op":"desk","action":{"op":"connect"}}));
+    let back=json!({"op":"reopen_task","n":n});
+    let reply=c.call(json!({"op":"desk","action":{"op":"request","method":"task","params":{"checkout":root,"action":back},"key":"reopen-once"}}));
+    assert_eq!(reply["result"],true,"{reply}");
+    assert_eq!(c.call(read),rows);
+    assert!(c.request(change(back))["error"].is_object());
+    assert!(c.request(json!({"op":"tasks","checkout":root.parent().unwrap()}))["error"].is_object());
 }

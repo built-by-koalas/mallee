@@ -71,6 +71,17 @@ export type StoryBody =
   | {kind:"ask";id:string;text:string;options:string[];answer:string;asking:{call?:string;place:number;of:number;notes?:string[];many?:boolean;picked?:number[];own?:string}|null};
 export type StoryItem = {id:string;at:number;body:StoryBody};
 export type SideState = "asks" | "working" | "failed" | "stopped" | "done" | "idle";
+export type InboxWaiting = {
+  id:string;kind:"question"|"decision"|"permission";from:string;title:string;thread:ThreadKey|null;
+  run:string|null;step:string|null;checkout:string;asked_at:number;
+};
+export type BoardTask = {
+  n:number;what:string;by:string;name:string;pid:number;agent:string;done:boolean;came_to:string;
+  attempts?:{agent:string;thread:string|null;started:number;ended:number|null}[];
+  group:"Waiting on you"|"Working"|"To do"|"Done";thread:ThreadKey|null;run:string|null;
+};
+export type BoardEdit = {op:"add_task";what:string}|{op:"done";n:number;result:string}|{op:"reopen_task";n:number}|
+  {op:"take_task";n:number;target:{pane:string;pid:number;provider:string;thread:string;cwd:string}};
 export type SideRow = {
   kind: "heading" | "project" | "worktree" | "more" | "thread" | "run" | "design" | "note" | "new";
   depth: number; id: string; name: string; note: string; project: string; count: number;
@@ -581,6 +592,9 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   panes: { params: {checkout:string}; result: PaneReply };
   pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"began";id:string;thread:ThreadKey} | {action:"split";tab:PaneTab;split:"beside"|"below";room:PaneRoom} | {action:"right"; open:boolean}}; result:PaneReply };
   save_panes: { params: {checkout:string; expect:number; panes:Panes}; result: PaneReply };
+  inbox: { params: Record<string,never>; result: InboxWaiting[] };
+  tasks: { params: { checkout:string }; result: BoardTask[] };
+  task: { params: { checkout:string; action:BoardEdit }; result: true };
   side: { params: { group?: SideGroup }; result: SideRow[] };
   side_set: { params: { group?: SideGroup; fold?: [string, boolean] }; result: true };
   terminals: { params: ({thread:ThreadId}|{checkout:string}) & {op:"list"}; result: TerminalTab[] };

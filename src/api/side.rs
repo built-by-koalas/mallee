@@ -1,3 +1,4 @@
+use super::inbox::{Waiting,Kind as WaitKind};
 use super::{Backend, Result, Thread, ThreadKey, artifacts, factory, readers};
 use crate::{alone, catalog::Sources, home, kept, places};
 use serde::{Deserialize, Serialize};
@@ -125,6 +126,7 @@ pub(super) struct Background {
     machines: BTreeMap<String, Vec<places::Machine>>,
 }
 pub(super) struct Catalog {
+    pub waiting: Vec<Waiting>,
     pub threads: Vec<Thread>,
     pub rows: Vec<Row>,
     pub revisions: BTreeMap<String, String>,
@@ -181,6 +183,11 @@ impl Backend {
             }
         }
         runs.extend(&saved);
+        let mut waiting: Vec<_> = saved.iter().filter_map(|r| Waiting::run(r,None)).collect();
+        for (app, state) in &apps {
+            waiting.extend(state.records.iter().flat_map(|r| &r.runs)
+                .filter_map(|job|Waiting::run(&job.run,Some((&app.name,job)))));
+        }
         for (i, project) in sources.roots.iter().enumerate() {
             let mut items = vec![];
             let mut project_row = Row::new(
@@ -243,9 +250,12 @@ impl Backend {
                     .copied()
                     .filter(|r| r.origin_thread.as_ref() == Some(&identity))
                     .collect();
-                if let Some(q) = related.iter().find_map(|r| r.ask.as_ref()) {
+                if entry.row.state == home::State::Asks {
+                    waiting.push(Waiting::local(identity.clone(),entry)?);
+                }
+                if let Some(q) = waiting.iter().find(|q| q.thread.as_ref() == Some(&identity)) {
                     t.state = State::Asks;
-                    t.asks = Some(q.question.split_whitespace().collect::<Vec<_>>().join(" "));
+                    t.asks = Some(q.title.split_whitespace().collect::<Vec<_>>().join(" "));
                 }
                 if entry.away && t.state != State::Asks || !seen.insert(key(&t)) {
                     continue;
@@ -309,6 +319,14 @@ impl Backend {
                             },
                         });
                         row.state = Some(if detail.asks.is_some() || detail.sign_in {
+                            let thread = row.thread.as_ref().unwrap();
+                            let title = detail.asks.as_ref().map_or_else(|| "Sign in".into(), |q| q.text.clone());
+                            waiting.push(Waiting {
+                                id: match detail.prompt {Some(id)=>id,None=>super::stamp(&(thread,&title))?},
+                                kind: if detail.sign_in {WaitKind::Permission} else {WaitKind::Question},
+                                from: w.agent.clone(), title, checkout: thread.cwd.clone(),
+                                thread: Some(thread.clone()), run: None, step: None, asked_at: 0
+                            });
                             State::Asks
                         } else {
                             match places::window_state(w, None) {
@@ -487,7 +505,11 @@ impl Backend {
                 folded = row.folded.then_some(row.depth);
             }
         }
+        waiting.sort_by_key(|w| w.asked_at);
+        let mut ids = HashSet::new();
+        waiting.retain(|w| ids.insert(w.id.clone()));
         Ok(Catalog {
+            waiting,
             rows,
             threads,
             revisions,

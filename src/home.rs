@@ -74,6 +74,7 @@ impl Row {
 /// A thread of this machine's, with what reaches it.
 #[derive(Clone, Default)]
 pub struct Thread {
+    pub(crate) question: Option<sub::Question>,
     pub row: Row,
     pub pane: Option<mux::Pane>,
     pub head: ConversationHead,
@@ -448,18 +449,19 @@ fn one_line(text: &str) -> String {
 }
 
 /// What an agent does or asks, in a line each, off its screen or stream, no key pressed.
-fn closer(p: &mux::Pane, state: sub::State) -> (String, Option<String>) {
+fn closer(p: &mux::Pane, state: sub::State) -> (String, Option<String>, Option<sub::Question>) {
     match state {
         sub::State::Waiting => {
-            let asks = sub::observe(p).1.map(|q| one_line(&q.asks.text)).filter(|t| !t.is_empty());
-            (String::new(), Some(asks.unwrap_or_else(|| "Waiting on you".into())))
+            let question = sub::observe(p).1;
+            let asks = question.as_ref().map(|q| one_line(&q.asks.text)).filter(|t| !t.is_empty());
+            (String::new(), Some(asks.unwrap_or_else(|| "Waiting on you".into())), question)
         }
         sub::State::Working if p.stream.is_empty() || crate::wired::is(&p.id) => {
             let d = if crate::wired::is(&p.id) { crate::wired::detail(&p.id) } else { session::detail_of(&p.agent, &mux::capture(&p.id)) };
-            (koala::short(if d.doing.is_empty() { &d.said } else { &d.doing }), None)
+            (koala::short(if d.doing.is_empty() { &d.said } else { &d.doing }), None, None)
         }
-        sub::State::Failed => (crate::acts::limited(p).unwrap_or_default(), None),
-        _ => (String::new(), None),
+        sub::State::Failed => (crate::acts::limited(p).unwrap_or_default(), None, None),
+        _ => (String::new(), None, None),
     }
 }
 
@@ -488,7 +490,7 @@ pub fn unnamed(p: &mux::Pane) -> String { format!("pane:{}:{}", p.pid, p.id) }
 pub(crate) fn named(p: &mux::Pane) -> String { if p.conversation().is_empty() { unnamed(p) } else { format!("{}:{}", p.agent, p.conversation()) } }
 
 fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current: Option<&str>, now: i64, seen: &mut Seen,
-    closer: impl Fn(&mux::Pane, sub::State) -> (String, Option<String>)) -> Vec<Thread> {
+    closer: impl Fn(&mux::Pane, sub::State) -> (String, Option<String>, Option<sub::Question>)) -> Vec<Thread> {
     let by_id: HashMap<_, _> = sources.panes.iter().map(|p| (p.id.as_str(), p)).collect();
     let (sessions, home) = (sources.sessions(), crate::tmux::session(&sources.home));
     let mut found: Vec<(Thread, String)> = Vec::new();
@@ -517,7 +519,7 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
             Some(sub::State::Done | sub::State::Idle) if !unread.is_empty() => State::Unread,
             _ => State::Idle,
         };
-        let (doing, asks) = was.map(|(p, s)| closer(p, s)).unwrap_or_default();
+        let (doing, asks, question) = was.map(|(p, s)| closer(p, s)).unwrap_or_default();
         let conv = if h.conv.id.is_empty() { &h.id } else { &h.conv.id };
         let thread = match pane {
             Some(p) if conv.is_empty() => unnamed(p),
@@ -543,7 +545,7 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
             at: pane.filter(|_| machine.is_empty()).map(|p| format!("{}#{}", h.cwd, p.id)),
             was: None, pinned: false, muted: false,
         };
-        found.push((Thread { row, pane: pane.cloned(), head: h, unread, away: false, archived: false }, parent.to_owned()));
+        found.push((Thread { row, question, pane: pane.cloned(), head: h, unread, away: false, archived: false }, parent.to_owned()));
     }
     // One id, one thread: a conversation copied to another folder is the live one, else the last written to;
     // two agents in the same one are told apart by their panes, the older pane's the conversation's id
@@ -738,8 +740,8 @@ mod tests {
     fn list(sources: &Sources, saved: Vec<Conversation>, now: i64, seen: &mut Seen) -> Vec<Row> {
         let heads = sources.heads(saved, 0);
         threads(sources, heads, "MacBook", Some("%5"), now, seen, |_, s| match s {
-            sub::State::Waiting => (String::new(), Some("Run it?".into())),
-            sub::State::Working => ("Testing".into(), None),
+            sub::State::Waiting => (String::new(), Some("Run it?".into()), None),
+            sub::State::Working => ("Testing".into(), None, None),
             _ => Default::default(),
         }).into_iter().map(|t| t.row).collect()
     }
@@ -990,7 +992,7 @@ mod tests {
         let mut looks = |state: &str, marks: Marks| {
             let s = sources(vec![pane("%1", "/src/shop", state)]);
             home.threads = threads(&s, s.every_head(vec![saved("c1", "/src/shop", 50), saved("c2", "/src/shop", 40)], 0), "MacBook", None, 1000, &mut Seen::default(),
-                |_, state| (String::new(), (state == sub::State::Waiting).then(|| "Run it?".into())));
+                |_, state| (String::new(), (state == sub::State::Waiting).then(|| "Run it?".into()), None));
             marks.put(&mut home.threads);
             home.changed()
         };

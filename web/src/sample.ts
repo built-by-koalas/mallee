@@ -982,6 +982,17 @@ class Host {
       const panes = "panes" in params ? params.panes : { revision: 0, left: empty, right: empty, right_open: false };
       return { result: { panes, stale: false } } as Told<M>;
     }
+    if (method === "inbox") {
+      const result: Calls["inbox"]["result"] = [{id:"demo",kind:"decision",from:"Repair",title:"Keep this change?",thread:null,
+        run:"sample-run",step:"approve",checkout:"/shop",asked_at:1}];
+      return {result} as Told<M>;
+    }
+    if (method === "tasks") {
+      const result: Calls["tasks"]["result"] = [{n:1,what:"Check the search",by:"",name:"",pid:0,agent:"",done:false,came_to:"",
+        group:"To do",thread:null,run:null}];
+      return {result} as Told<M>;
+    }
+    if (method === "task") return {result:true} as Told<M>;
     if (method === "side_set") return { result: true } as Told<M>;
     if (method === "side" || method === "apps" || method === "factory_runs") return { result: [] } as Told<M>;
     if (method === "usage_decisions") return { result: ["Compact factory reports", "Global · on (default)"] } as Told<M>;
