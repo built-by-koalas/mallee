@@ -15,6 +15,7 @@ pub(super) fn read(
     output: ChildStdout,
     mut input: Option<ChildStdin>,
     prompt: String,
+    model: Option<String>,
     tx: &SyncSender<Update>,
 ) -> Result<String> {
     let codex = input.is_some();
@@ -57,7 +58,7 @@ pub(super) fn read(
                 (Some(1), _) => {
                     send(json!({"method":"initialized"}))?;
                     send(json!({"id":2,"method":"thread/start","params":{
-                        "ephemeral":true,"sandbox":"read-only","approvalPolicy":"never",
+                        "model":model,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never",
                         "config":{"web_search":"disabled","mcp_servers":{},"project_doc_max_bytes":0}
                     }}))?;
                 }

@@ -43,6 +43,11 @@ pub enum Action {
         revision: u64,
         output: String,
     },
+    Agent {
+        id: String,
+        target: factory::app::Target,
+        command: factory::app::Control,
+    },
     Worker {
         id: String,
         run: String,
@@ -186,6 +191,22 @@ impl Snapshot {
                     return Err("An automatic agent owns this step".into());
                 }
                 job.submit(revision, output)?;
+            }
+            Action::Agent {
+                id,
+                target,
+                command,
+            } => {
+                let job = self
+                    .record(&id)?
+                    .runs
+                    .iter_mut()
+                    .find(|j| j.run.id == target.run)
+                    .ok_or("Unknown run")?;
+                if !m.permissions.contains(&Permission::Factories) {
+                    return Err("Factory permission required".into());
+                }
+                job.control(&target, command)?;
             }
             Action::Worker {
                 id,
@@ -687,4 +708,47 @@ fn decision_is_single_use_across_connections() {
         reg.answer("repair", &ask.key, Pick::Approve, "", Screen::Terminal)
             .is_err()
     );
+}
+
+#[test]
+fn provider_commands_are_bound_to_the_original_recipient() {
+    use factory::app::{Control, Target};
+    let src = super::builder::GRAPH
+        .replace("action=\"worker\"", "action=\"codex\"")
+        .replace("\"records\",", "\"records\",\"codex\",");
+    let m = Manifest::parse(&src).unwrap();
+    let mut job = Job::new(
+        "repair",
+        m.factories[0].clone(),
+        "task".into(),
+        "record".into(),
+        "v1".into(),
+        "one".into(),
+    )
+    .unwrap();
+    let mut target = Target {
+        thread: job.run.thread.clone(),
+        run: job.run.id.clone(),
+        step: "review".into(),
+        attempt: 1,
+        revision: 1,
+    };
+    assert!(job.control(&target, Control::Pause).is_err());
+    target.step = "fix".into();
+    job.control(&target, Control::Pause).unwrap();
+    assert!(job.agent().is_none());
+    assert!(job.control(&target, Control::Resume).is_err());
+    target.revision += 1;
+    job.control(&target, Control::Resume).unwrap();
+    target.revision += 1;
+    job.control(
+        &target,
+        Control::Message {
+            text: "Use fixtures".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(job.run.attempt().unwrap().number, 2);
+    assert!(job.submit(target.revision, "late".into()).is_err());
+    assert_eq!(job.instructions[0].target.step, "fix");
 }

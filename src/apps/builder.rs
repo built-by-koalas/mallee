@@ -170,6 +170,11 @@ impl Registry {
                 let mut value = toml_edit::Value::from(agent.provider().unwrap_or("worker"));
                 *value.decor_mut() = decor;
                 *action = toml_edit::Item::Value(value);
+                if old != agent
+                    && let Some(table) = doc["factories"][i]["steps"][j].as_table_like_mut()
+                {
+                    table.remove("model");
+                }
                 m.factories[i].steps[j].action = agent;
                 let permissions = doc["permissions"]
                     .as_array_mut()

@@ -24,6 +24,8 @@ pub struct Task {
     pub back: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
@@ -52,6 +54,8 @@ pub struct Job {
     pub events: Vec<String>,
     #[serde(default)]
     pub outputs: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub instructions: Vec<Instruction>,
 }
 
 /// In v2 the list is topologically ordered. Every dependency is required.
@@ -70,6 +74,17 @@ impl Factory {
         let mut ancestors = BTreeMap::<&str, std::collections::BTreeSet<&str>>::new();
         for (i, t) in self.steps.iter().enumerate() {
             let bad = |field: &str| format!("{}.{}.route.{field}", self.id, t.id);
+            if t.model.as_ref().is_some_and(|name| {
+                t.action.provider().is_none()
+                    || name.is_empty()
+                    || name.starts_with('-')
+                    || name.len() > 128
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+            }) {
+                return Err(format!("Invalid model for {}", t.id));
+            }
             if version == 1 {
                 if t.route.is_some() {
                     return Err(bad("requires version 2"));
@@ -253,6 +268,7 @@ impl Job {
             producers: BTreeMap::new(),
             events: vec![],
             outputs: BTreeMap::new(),
+            instructions: vec![],
         };
         job.advance()?;
         Ok(job)
@@ -549,9 +565,52 @@ impl Job {
         Ok(())
     }
 
+    pub(crate) fn control(&mut self, target: &Target, command: Control) -> Result<(), String> {
+        let i = self.run.index().ok_or("No agent")?;
+        let task = &self.factory.steps[i];
+        let a = self.run.steps[i].attempts.last_mut().ok_or("No attempt")?;
+        if task.action.provider().is_none()
+            || self.run.thread != target.thread
+            || self.run.id != target.run
+            || task.id != target.step
+            || a.number != target.attempt
+            || self.run.revision != target.revision
+            || self.run.state != RunState::Working
+            || a.ended.is_some()
+        {
+            return Err("Agent target changed".into());
+        }
+        match command {
+            Control::Pause if a.state == AttemptState::Waiting => a.state = AttemptState::Stopped,
+            Control::Resume if a.state == AttemptState::Stopped => a.state = AttemptState::Waiting,
+            Control::Stop => return self.stop(),
+            Control::Retry | Control::Message { .. } => {
+                if let Control::Message { text } = command {
+                    if text.trim().is_empty() || text.len() > 8192 {
+                        return Err("Invalid message".into());
+                    }
+                    self.instructions.push(Instruction {
+                        target: target.clone(),
+                        text,
+                    });
+                }
+                a.state = AttemptState::Stopped;
+                a.ended = Some(now());
+                self.advance()?;
+            }
+            _ => return Err("Invalid agent transition".into()),
+        }
+        self.run.revision += 1;
+        self.run.changed = now();
+        Ok(())
+    }
+
     pub(crate) fn agent(&self) -> Option<&Task> {
         let task = self.factory.steps.get(self.run.index()?)?;
-        (self.run.state == RunState::Working && task.action.provider().is_some()).then_some(task)
+        (self.run.state == RunState::Working
+            && self.run.attempt()?.state == AttemptState::Waiting
+            && task.action.provider().is_some())
+        .then_some(task)
     }
 
     pub(crate) fn submit(&mut self, revision: u64, output: String) -> Result<(), String> {
@@ -574,10 +633,9 @@ impl Job {
         let step = r.index().ok_or("Missing workflow step")?;
         self.producers
             .insert(self.artifacts.len(), self.factory.steps[step].owner.clone());
-        if graph
-            && !r
-                .attempt()
-                .is_some_and(|a| a.state == AttemptState::Waiting)
+        if !r
+            .attempt()
+            .is_some_and(|a| a.state == AttemptState::Waiting)
         {
             return Err("Worker paused".into());
         }
@@ -666,4 +724,28 @@ pub enum WorkerAction {
     Pause,
     Resume,
     Retry,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub thread: String,
+    pub run: String,
+    pub step: String,
+    pub attempt: u32,
+    pub revision: u64,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Control {
+    Pause,
+    Resume,
+    Stop,
+    Retry,
+    Message { text: String },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Instruction {
+    pub target: Target,
+    pub text: String,
 }

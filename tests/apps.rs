@@ -102,6 +102,7 @@ fn autonomous_step_is_exclusive_recoverable_and_stoppable() {
     fs::write(
         &provider,
         r#"#!/bin/sh
+case " $* " in *" --model test-model "*) ;; *) exit 7;; esac
 echo call >> "$HOME/calls"
 if [ ! -f "$HOME/ready" ]; then exit 1; fi
 echo '{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"unfinished "}}}'
@@ -111,8 +112,8 @@ exec /bin/sleep 20
     )
     .unwrap();
     fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-    let source =
-        include_str!("../examples/apps/brief/mallee.toml").replace("\"worker\"", "\"claude\"");
+    let source = include_str!("../examples/apps/brief/mallee.toml")
+        .replace("\"worker\"", "\"claude\", model=\"test-model\"");
     fs::write(root.join("mallee.toml"), &source).unwrap();
     assert!(!cli(&["install", ".", "--grant"]).status.success());
     fs::write(
