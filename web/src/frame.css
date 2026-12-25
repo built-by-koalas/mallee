@@ -28,6 +28,7 @@
 .frame-heading, .frame-side small, .frame-search kbd {font-size:var(--small);line-height:var(--small-l);color:var(--t3);font-weight:400}
 .frame-project, .frame-worktree, .frame-side [aria-current=true] {font-weight:600}
 .frame-side small, .frame-name {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.frame-tree small {max-width:50%}
 .frame-mark {color:var(--t3)}
 .frame-mark.working {color:var(--tint-t)}
 .frame-count, .frame-mark.asks {color:var(--wait)}
