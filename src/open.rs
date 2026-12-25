@@ -43,6 +43,15 @@ impl Opened {
         self.t.pane.as_ref().filter(|p| !p.machine.is_empty()).map_or(self.t.head.cwd.as_str(), |p| p.folder())
     }
 
+    fn missing_folder(&self) -> bool {
+        if self.t.away || self.t.row.koala || self.elsewhere().is_some() { return false; }
+        let path = Path::new(self.folder());
+        path.is_absolute() && match path.metadata() {
+            Ok(info) => !info.is_dir(),
+            Err(e) => matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+        }
+    }
+
     /// Where a command it asks leave for runs, unless its call names another: a thread's own folder can be one inside
     /// its checkout, which is what the list has.
     pub(crate) fn works_in(&self) -> String {
@@ -89,6 +98,7 @@ impl Opened {
             state[key] = json!(value);
         }
         state["cwd"] = json!(tilde(folder));
+        if self.t.head.gone { state["folder_gone"] = json!(true); }
         state["helpers"] = json!(self.helpers);
         let modes = self.modes(s);
         if !modes.is_empty() {
@@ -732,6 +742,9 @@ impl Home {
 
     /// Something for the open thread: for no other one, wherever it is.
     fn to_open(&mut self, s: &mut Session, method: &str, p: &Value, id: &Value) -> Option<Result<Value, Refusal>> {
+        if self.new_layout && method == "say" && s.opened.as_ref().is_some_and(|o| o.is(p["thread"].as_str().unwrap_or("")) && o.missing_folder()) {
+            return Some(Err("The folder is gone. Nothing was sent.".into()));
+        }
         // before it goes to another machine: an older mallee there would say the words to a model nobody chose
         let chosen = match self.chosen(s, p) {
             Ok(chosen) => chosen,
@@ -963,6 +976,7 @@ impl Home {
         }
         s.opened = Some(Box::new(Opened { asked: asked.into(), t: t.clone(), helpers: self.helpers(&t.row.thread), jobs: self.jobs_of(t),
             starting: self.phone.resuming.get(&t.row.thread).cloned(), chosen: None, review: Default::default() }));
+        if self.new_layout && let Some(o) = &mut s.opened { o.t.head.gone = o.missing_folder(); }
         s.dirty = true;
         Ok(())
     }
@@ -1028,12 +1042,15 @@ impl Home {
     /// The open thread as the list now has it: named, with other helpers, taken up on the desktop.
     fn refresh(&self, s: &mut Session) {
         let Some(o) = &mut s.opened else { return };
+        let gone = self.new_layout && o.missing_folder();
+        if gone != o.t.head.gone { o.t.head.gone = gone; s.dirty = true; }
         let Some(t) = self.threads.iter().find(|t| t.row.is(&o.t.row.thread)) else { return };
         let (helpers, jobs) = (self.helpers(&t.row.thread), self.jobs_of(t));
         // a review can come while its thread does nothing
         let review = o.review.get().is_some_and(|(_, was)| o.kept() != was);
         if t.row != o.t.row || helpers != o.helpers || jobs != o.jobs || review { s.dirty = true; }
         (o.t, o.helpers, o.jobs) = (t.clone(), helpers, jobs);
+        o.t.head.gone = gone;
         if o.starting.is_none() && s.home() && let Some(p) = running(t) && let Ok(lease) = lease(&p) {
             attach(s, lease, p, t);
         }
@@ -1323,6 +1340,30 @@ mod tests {
         };
         lines.extend(home.tick(s).0);
         lines
+    }
+
+    #[test]
+    fn missing_folder_keeps_the_thread_and_refuses_a_stale_send() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("library");
+        std::fs::create_dir(&folder).unwrap();
+        let (mut home, mut s) = (Home::new(root.path().into()), session());
+        (home.watched, home.read, home.web, home.new_layout) = (true, true, true, true);
+        home.threads = vec![at_rest("a", &folder)];
+        ask(&mut home, &mut s, 1, "open", json!({"thread":"claude:a"}));
+        assert!(crate::serve::state(&s).get("folder_gone").is_none());
+        std::fs::rename(&folder, root.path().join("moved")).unwrap();
+        let reply = ask(&mut home, &mut s, 2, "say", json!({"thread":"claude:a","text":"keep this"}));
+        assert_eq!(reply[0]["error"], "The folder is gone. Nothing was sent.");
+        s.dirty = false;
+        home.threads.clear();
+        home.refresh(&mut s);
+        let state = crate::serve::state(&s);
+        assert!(s.dirty && state["folder_gone"] == true && state["thread"] == "claude:a");
+        std::fs::rename(root.path().join("moved"), folder).unwrap();
+        s.dirty = false;
+        home.refresh(&mut s);
+        assert!(s.dirty && crate::serve::state(&s).get("folder_gone").is_none());
     }
 
     #[test]

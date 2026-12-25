@@ -220,6 +220,7 @@ pub struct Home {
     marks: bool,
     /// asked by `mallee web` on this machine, which says so as it starts it: what only the browser may do. No phone can
     pub(crate) web: bool,
+    pub(crate) new_layout: bool,
     last: Value,
     /// told only what changed since the last list
     changes: bool,
@@ -229,7 +230,7 @@ pub struct Home {
 impl Home {
     pub fn new(project: PathBuf) -> Self {
         Self { host: places::host_name().unwrap_or_else(|| "computer".into()), project, watched: false, only_here: false,
-            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, web: false, last: Value::Null, changes: false, phone: Default::default() }
+            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, web: false, new_layout: false, last: Value::Null, changes: false, phone: Default::default() }
     }
 
     /// `marks`: for `mallee web` alone, on this machine: names, pins and what is put away stay on it.
