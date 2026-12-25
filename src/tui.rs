@@ -464,7 +464,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ["check"] => println!("Valid layout · {}", path.display()),
         ["undo"] => { undo(&text)?; println!("Previous layout restored · {}", path.display()); }
         ["test"] => {
-            crate::keys::run(&["check".into()])?;
+            crate::key_cli::run(&["check".into()])?;
             println!("Valid layout · {}\nTesting your settings and sample settings in private sessions with scripted agents…", path.display());
             // A stop sent to the command's PID must reach the owner of the disposable sessions.
             use std::os::unix::process::CommandExt;

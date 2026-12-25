@@ -21,7 +21,8 @@ mod frame;
 mod grid;
 mod hosted;
 mod in_hand;
-mod keys;
+mod key_cli;
+use mallee::keys;
 mod nav;
 mod next;
 mod pages;
@@ -6713,7 +6714,7 @@ impl App {
                     self.show_archived = true;
                     self.open_filter(Overlay::Timeline);
                 }
-                "Edit keys…" => self.session.note = keys::edit(),
+                "Edit keys…" => self.session.note = key_cli::edit(),
                 "Quit" => self.quit = true,
                 _ => {}
             },
@@ -8798,7 +8799,7 @@ fn run() -> Result<(), String> {
         return tui::run(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "keys") {
-        return keys::run(&all[1..]);
+        return key_cli::run(&all[1..]);
     }
     if matches!(all.first().map(String::as_str), Some("--version" | "-V" | "version" | "update")) {
         return update::run(&all).map_err(|e| format!("mallee: {e}"));

@@ -41,6 +41,7 @@ pub mod icons;
 pub mod impact;
 pub mod job;
 pub mod jobs;
+pub mod keys;
 mod koala;
 mod ends;
 mod find;
