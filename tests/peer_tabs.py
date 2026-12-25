@@ -85,6 +85,7 @@ def check(home, binary):
                 conn=send("changed there")
                 until(lambda:(dest/"edited").exists())
                 assert (dest/"edited").read_text().strip()=="changed there"
+                until(lambda:any(t["id"]==tab and t["ended"] is not None for t in call("sync")["workspace"]["terminals"]))
             else:
                 until(lambda:"$" in term("screen",tab=tab))
                 conn=send("echo $$ > first")

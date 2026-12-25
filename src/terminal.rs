@@ -218,6 +218,8 @@ pub fn peer(tool: &str, id: &str) -> Result<(), String> {
     if !list(&cwd)?.iter().any(|t| t.id==id && t.ours) {
         create_program(&cwd,id,&program,None,None,None)?;
     }
+    // The local tab keeps the final screen. The peer must release SSH when the tool exits.
+    tmux(&socket(&cwd)?, &["set-option","-w","-t",&format!("{}:",target(id)?),"remain-on-exit","off"])?;
     Err(Command::new("tmux").env_remove("TMUX").env_remove("TMUX_PANE")
         .args(attach(&cwd,id)?).exec().to_string())
 }
