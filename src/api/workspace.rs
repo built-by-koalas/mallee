@@ -451,7 +451,7 @@ impl Action {
                 jobs::close(&job)?;
                 Value::Null
             }
-            Self::Tasks => json!(board::read(&board())),
+            Self::Tasks => json!(board::checked(&board())?),
             Self::AddTask { what } => {
                 if what.trim().is_empty() {
                     return Err("Expected task description".into());
