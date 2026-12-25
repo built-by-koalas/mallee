@@ -10,11 +10,18 @@ type PanelProps={ask:Link["ask"];close:()=>void};
 function useSelection(length:number){
   const [index,select]=useState(0);
   const selected=useRef<HTMLButtonElement>(null);
-  useLayoutEffect(()=>selected.current?.scrollIntoView({block:"nearest"}),[index,length]);
+  const follow=useRef(false);
+  useLayoutEffect(()=>{
+    selected.current?.scrollIntoView({block:"nearest"});
+    if(follow.current)selected.current?.focus({preventScroll:true});
+    follow.current=false;
+  },[index,length]);
   function move(e:KeyboardEvent){
     if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return false;
     e.preventDefault();
-    select(Math.max(0,Math.min(length-1,index+(e.key==="ArrowUp"?-1:1))));
+    const next=Math.max(0,Math.min(length-1,index+(e.key==="ArrowUp"?-1:1)));
+    follow.current=next!==index&&e.target instanceof HTMLButtonElement;
+    select(next);
     return true;
   }
   return {index,select,selected,move};
@@ -143,8 +150,8 @@ export function SettingsPanel({ask,close}:PanelProps){
           const label=row.choices.find(([v])=>v===row.value)?.[1]??row.value;
           const active=i===index;
           return <div class="setting" key={row.id} data-selected={active} onFocusIn={()=>select(i)}>
-            {row.kind==="few"?<div class="setting-row">{name}<div class="setting-values">{row.choices.map(([v,label],j)=>
-              <button key={v} ref={active&&!j?selected:null} aria-pressed={v===row.value} onClick={()=>void save(row,v)}>{label}</button>)}</div></div>:
+            {row.kind==="few"?<div class="setting-row">{name}<div class="setting-values">{row.choices.map(([v,label])=>
+              <button key={v} ref={active&&v===row.value?selected:null} aria-pressed={v===row.value} onClick={()=>void save(row,v)}>{label}</button>)}</div></div>:
               <button class="setting-row" ref={active?selected:null} aria-label={row.name}
                 {...(row.kind==="switch"?{role:"switch","aria-checked":row.value==="true"}:{"aria-expanded":choices===row.id})}
                 onClick={()=>{select(i);toggle(row)}}>{name}
