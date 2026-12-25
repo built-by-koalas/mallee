@@ -1035,7 +1035,19 @@ steps=[
       await button("Edit text").click();
       assert.equal(await edit.inputValue(),"No matches");
       await edit.fill("Snapshot three");
+      const rejectEdit=async route=>{
+        const {method,params}=route.request().postDataJSON();
+        if(method==="design"&&params.action.op==="text")
+          return route.fulfill({json:{error:"No space left on device",kind:"full",undo:"Nothing was lost so far."}});
+        return route.continue();
+      };
+      await p.route("**/api/do",rejectEdit);
       await edit.press("Enter");
+      await tab.getByRole("alert").waitFor();
+      await p.unroute("**/api/do",rejectEdit);
+      assert.equal(await edit.count(),1,"failed edit must stay open");
+      assert.equal(await edit.inputValue(),"Snapshot three");
+      await tab.getByRole("button",{name:"Try again"}).click();
       await version("3");
       await tab.locator("select").selectOption("1");
       await tab.getByText("Version 3 is newer").waitFor();
