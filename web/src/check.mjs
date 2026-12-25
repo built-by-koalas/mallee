@@ -1039,19 +1039,45 @@ steps=[
       await version("3");
       await tab.locator("select").selectOption("1");
       await tab.getByText("Version 3 is newer").waitFor();
+      const held=Promise.withResolvers();
+      let readFails=true,writeFails=true;
+      await p.route("**/api/do",async route=>{
+        const {method,params}=route.request().postDataJSON();
+        if(method==="design"&&params.action.op==="version"&&params.action.version===2)await held.promise;
+        if(method==="note"&&readFails&&params.action.op==="read"){
+          readFails=false;
+          return route.fulfill({json:{error:"Temporary read failure"}});
+        }
+        if(method==="note"&&writeFails&&params.action.op==="write"){
+          writeFails=false;
+          return route.fulfill({json:{error:"No space left on device",kind:"full",undo:"Nothing was lost so far."}});
+        }
+        return route.continue();
+      });
+      const build=tab.getByRole("button",{name:"Build it"});
       await tab.locator("select").selectOption("2");
-      await tab.getByText("Version 3 is newer").waitFor();
-      await tab.getByRole("button",{name:"Build it"}).click();
+      try{
+        assert(await build.isDisabled(),"cannot build the previous design while loading version 2");
+        assert(await tab.getByRole("button",{name:"Use this one"}).isDisabled(),"cannot restore the previous design either");
+      }finally{held.resolve()}
+      await build.click();
       if(phone)await button("Back to the agent").click();
       await p.getByText("Built version 2",{exact:true}).first().waitFor();
       if(phone)await button("Show sidebar").first().click();
       await side.getByRole("button",{name:/Notes/}).last().click();
       await p.locator(".docs-index h2").filter({hasText:/Elsewhere/}).waitFor();
       await p.locator(".docs-index button").first().click();
+      await tab.getByText("Temporary read failure").waitFor();
+      await tab.getByRole("alert").waitFor({state:"hidden"});
       await p.frameLocator(".doc-note").locator(".ql-editor").waitFor();
       const editor=p.frameLocator(".doc-note").locator(".ql-editor");
       await editor.press("End");
       await editor.pressSequentially(" updated");
+      await tab.getByText("The disk is full. Nothing was lost so far.",{exact:false}).waitFor();
+      await p.screenshot({path:out+"/note-full-"+width+".png"});
+      assert.match(await editor.innerText(),/updated/);
+      await tab.getByRole("button",{name:"Try again"}).click();
+      await tab.getByRole("alert").waitFor({state:"hidden"});
       await version("2");
       await p.screenshot({path:out+"/note-"+width+".png"});
       const write=(body,base)=>{
