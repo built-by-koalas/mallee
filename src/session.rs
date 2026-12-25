@@ -6894,6 +6894,7 @@ impl Session {
         let rx = std::mem::replace(&mut self.rx, std::sync::mpsc::channel().1);
         *self = Session {
             sessions: true, preview: false, dirty: true,
+            new_layout_web: self.new_layout_web,
             koala_project: self.koala_project.take(),
             agents: std::mem::take(&mut self.agents),
             // (what is still typed says so on the channel kept)
