@@ -2,6 +2,16 @@
 
 From a fresh install to a reviewed change, in about five minutes. You need mallee [installed](install.md) and one agent signed in.
 
+## Try New layout
+
+New layout starts off. To try it in both clients, run `mallee layout set new-layout true` before opening Mallee. Run `mallee layout set new-layout false` to switch back.
+
+If you see **No projects yet**, choose **Open a folder**. In the terminal, press **Enter**, type the path and press **Enter** again. An ordinary folder works without Git. Choose a signed-in agent and ask a question such as “What’s in this folder?” Press **Enter** to send it.
+
+![Open a folder from an empty workspace in Chrome](screens/frame-first.png)
+
+The steps below describe the default layout. For the alternative shortcuts see [New layout keys](keys.md#new-layout).
+
 ## 1. Open a project
 
 ```sh

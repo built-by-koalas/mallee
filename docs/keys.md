@@ -203,6 +203,10 @@ For the review screen, see [Review](review.md#read-it).
 
 ## New layout
 
+Use **Ctrl+K** to search while writing. Type a name, move with **↑** and **↓**, then press **Enter** to open it or **Esc** to return to the draft. **Ctrl+P** opens agent and model choices. Press **Ctrl+Z** then **,** for [Settings](customize.md#new-layout).
+
+![Finding the Tasks page in the terminal](screens/frame-find.png)
+
 The opt-in layout uses the same `keys.toml` in both clients. Run
 `mallee keys show` for the resolved bindings and `mallee keys check` after
 editing. Each leader has its own table. For example, this moves Inbox to

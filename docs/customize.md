@@ -136,6 +136,10 @@ fresh configuration does not add this line. Before going back to a version
 that predates the switch, remove the entire `new-layout` line from
 `tui.toml`. Older versions reject unknown settings even when set to false.
 
+Open **Settings** from the sidebar or press **Ctrl+Z** then **,**. Type a filter such as `notices.asks` to find the switch for questions. **↑** and **↓** select a setting. **←** and **→** change it. **Esc** closes Settings. Changes apply to the shared file immediately. Clear the filter to find **Undo last change** when available.
+
+![Terminal Settings with the Window page selected](screens/frame-settings.png)
+
 ## Popups in New layout
 
 Use `mallee popup open type` for the built-in typing game. Executable files in a checkout's `.mallee/popups/` take precedence over your own in `~/.config/mallee/popups/` and the built-in game. The extension runs in that checkout, with `MALLEE_ROOT`, `MALLEE_AGENT` and `MALLEE_POPUP` set.

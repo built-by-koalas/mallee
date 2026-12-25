@@ -2,6 +2,14 @@
 
 Read your threads, write to your agents and answer their questions in a browser on this computer. It's the same work as in the terminal: the same projects, the same threads, the same agents. You can have a thread open in both at once.
 
+## New layout
+
+With [New layout](customize.md#new-layout) enabled, open a thread on the left and tools such as **Machines**, **Changes** or **Tasks** on the right. Use **Ctrl+K** to search. On a phone, use **Back to the agent** to return from tools.
+
+![The first reply in an ordinary folder in Chrome, using a pretend agent](screens/frame-answer.png)
+
+If the stream disconnects, the draft stays in the box. Reconnecting does not send it. If the server version changes, use **Reload** when you’re ready. If a send was already in progress, check the conversation before sending again.
+
 ## Open it
 
 In a terminal:
