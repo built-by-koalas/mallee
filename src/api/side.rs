@@ -99,6 +99,22 @@ pub fn group() -> Group {
         Group::Project
     }
 }
+/// Remove only the exact entry from recent projects. A disconnected disk can come back.
+pub fn forget_missing(project: &str) -> Result<()> {
+    if !enabled() { return Err("Turn on New layout first.".into()); }
+    let file = crate::config_file("projects");
+    let _turn = crate::files::turn(&file)?;
+    let was = crate::files::read(&file)?;
+    if !was.lines().any(|line| line == project) {
+        return Err("This folder is not in recent projects.".into());
+    }
+    if !super::panes::missing_checkout(Path::new(project)) {
+        return Err("This folder is available again or cannot be checked. The project was kept.".into());
+    }
+    let keep: String = was.split_inclusive('\n').filter(|line| line.trim_end_matches(['\r', '\n']) != project).collect();
+    crate::files::write(&file, &keep)
+}
+
 pub fn set(g: Option<Group>, fold: Option<(String, bool)>) -> Result<()> {
     if !enabled() {
         return Err("Turn on New layout first.".into());

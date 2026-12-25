@@ -1203,6 +1203,32 @@ fn desk_and_native_terminal_share_the_open_threads_tab() {
 }
 
 #[test]
+fn forget_missing_only_removes_the_selected_recent_project() {
+    let (_tmp, root) = project();
+    let home = root.parent().unwrap();
+    let config = home.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    let file = config.join("projects");
+    let missing = home.join("old place");
+    let keep = format!("{}\n{}-other\n", root.display(), missing.display());
+    let original = format!("{}\n{keep}", missing.display());
+    std::fs::write(&file, &original).unwrap();
+    let mut client = Client::at(&root, home);
+    let forget = json!({"op":"side_set","forget_missing":missing});
+    assert!(client.request(forget.clone()).get("error").is_some());
+    std::fs::write(config.join("tui.toml"), "new-layout = true\n").unwrap();
+    std::fs::create_dir(&missing).unwrap();
+    assert!(client.request(forget.clone()).get("error").is_some());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    std::fs::rename(&missing, home.join("returned")).unwrap();
+    assert!(client.request(json!({"op":"side_set","forget_missing":missing,"group":"state"})).get("error").is_some());
+    client.call(forget.clone());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), keep);
+    assert!(client.request(forget).get("error").is_some());
+    assert!(home.join("returned").is_dir());
+}
+
+#[test]
 fn frame_sidebar_matches_both_clients_and_tracks_workflow_decisions() {
     use std::fs;
     let (_tmp, root) = project();
