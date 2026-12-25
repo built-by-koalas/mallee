@@ -1258,7 +1258,12 @@ steps=[
     await tools.getByRole("tab",{name:"Machines",selected:true}).waitFor();
     for(const [width,height] of [[1440,900],[1180,760],[390,844]]) {
       await p.setViewportSize({width,height});
-      if(width===390)await side.getByRole("button",{name:"Hide sidebar"}).click();
+      if(width===390){
+        await side.waitFor({state:"hidden"});
+        await tools.getByRole("button",{name:"Show sidebar"}).click();
+        await side.getByRole("button",{name:"Hide sidebar"}).click();
+        await tools.waitFor();
+      }
       for(const colorScheme of ["light","dark"]) {
         await p.emulateMedia({colorScheme});
         await p.evaluate(()=>document.fonts.ready);
