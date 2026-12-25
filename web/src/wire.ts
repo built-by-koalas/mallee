@@ -428,7 +428,7 @@ export type AppDraft = {source: string; original: string; revision: number; guid
 export type AppAgent = "worker"|"claude"|"codex"|"pi";
 export type DraftEdit = {op:"assign";factory:string;step:string;agent:AppAgent} | {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
 export type AppPage = { id: string; title: string; text: string; layout: "board" | "list" | "timeline" | "evidence"; fields: string[]; actions: string[] };
-export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: AppAgent|"compose"|"review"|"require"; text: string; owner: string; back?: string }[] };
+export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: AppAgent|"compose"|"review"|"require"; text: string; owner: string; back?: string | null }[] };
 export type LocalApp = { id: string; name: string; entry: string; permissions: string[]; pages: AppPage[]; factories: AppFactory[] };
 export type AppAction =
   | { op: "create"; id: string; title: string; fields: Record<string,string> }
@@ -442,7 +442,7 @@ export type AppRow = { work:AppWork[]; unavailable:string[]; id: string; version
 export type AppHistory = {
   live: string | null;
   id: string; title: string; active: boolean; status: string; question: string | null;
-  stages: {title: string; owner: string; provider: string | null; attempts: number; passed: boolean; current: boolean}[];
+  stages: (AppFactory["steps"][number] & {provider: string | null; attempts: number; passed: boolean; current: boolean})[];
   producers: Record<number,string>; events: string[]; artifacts: string[]; decisions: string[];
 };
 export type AppView = { revision: number; rows: AppRow[] };

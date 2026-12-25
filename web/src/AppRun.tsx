@@ -1,3 +1,4 @@
+import {Workflow} from "./Workflow.tsx";
 import type { ComponentChildren } from "preact";
 import type { AppHistory, AppPage } from "./wire.ts";
 
@@ -12,6 +13,10 @@ export function AppRun({ run, layout, children }: Props) {
       <h3 aria-live="polite">{run.title} · <span class={run.question ? "app-wait" : ""}>{run.status}</span></h3>
       {children}
     </div>
+    {layout !== "evidence" && <>
+      <div class="app-caption flow-caption">Workflow · {progress} of {run.stages.length}</div>
+      <Workflow steps={run.stages} waiting={!!run.question}/>
+    </>}
     {run.question && <p class="app-question">{run.question}</p>}
     <div class="app-result">
       <div>
@@ -36,15 +41,7 @@ export function AppRun({ run, layout, children }: Props) {
         </div>}
         {layout === "timeline" && <ol>{run.events.map((event,i) => <li key={i}>{event}</li>)}</ol>}
       </div>
-      {layout !== "evidence" && <aside aria-label="Workflow">
-        <div class="app-caption">Workflow · {progress} of {run.stages.length}</div>
-        <ol class="app-stages">{run.stages.map((s,i) =>
-          <li key={i} aria-current={s.current ? "step" : undefined} class={s.passed ? "passed" : ""}>
-            <span class="app-mark" aria-label={s.passed ? "Passed" : s.current ? "Current" : "Pending"}>{s.passed ? "✓" : s.current ? "●" : i+1}</span>
-            <div><strong>{s.title}</strong><small>{s.owner}{s.provider && " · "+s.provider}{s.attempts > 1 && " · attempt " + s.attempts}</small></div>
-          </li>)}</ol>
-        {layout !== "timeline" && <details><summary>Activity log</summary><ol>{run.events.map((v,i) => <li key={i}>{v}</li>)}</ol></details>}
-      </aside>}
+      {layout === "board" || layout === "list" ? <details><summary>Activity log</summary><ol>{run.events.map((v,i) => <li key={i}>{v}</li>)}</ol></details> : null}
     </div>
   </section>;
 }

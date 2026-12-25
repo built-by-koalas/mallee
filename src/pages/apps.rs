@@ -18,6 +18,7 @@ pub(super) struct Apps {
     searching: bool,
     pub(super) detail: bool,
     versions: bool,
+    node: Option<(String, usize)>,
     scroll: u16,
     form: Option<Form>,
     pending: Option<Action>,
@@ -42,6 +43,112 @@ pub fn open(app: &mut App) -> Option<Box<dyn Page>> {
     view.detail = !view.selected.is_empty();
     view.refresh(None);
     Some(Box::new(view))
+}
+
+fn graph<'a>(
+    lines: &mut Vec<Line<'a>>,
+    h: &'a mallee::apps::History,
+    focus: Option<usize>,
+    compact: bool,
+) {
+    use mallee::factory::app::Action as Step;
+    let steps = &h.stages;
+    let edges: Vec<_> = steps
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, s)| {
+            let label = match s.task.action {
+                Step::Review => "Send back",
+                Step::Require => "Fail",
+                _ => return None,
+            };
+            let target = s.task.back.as_ref()?;
+            let to = steps.iter().position(|t| &t.task.id == target)?;
+            Some((i, to, label))
+        })
+        .collect();
+    let passed = steps.iter().filter(|s| s.passed).count();
+    lines.push(Line::from(format!("Workflow · {passed} of {}", steps.len())).dark_gray());
+    for (i, s) in steps.iter().enumerate() {
+        // Keep room for the text even with many returns. Each edge also names its target.
+        let mut rails = String::new();
+        let mut across = false;
+        for &(from, to, _) in edges.iter().take(4) {
+            let crossing = across && i > to && i < from;
+            rails.push_str(if i == from {
+                "╰─"
+            } else if i == to {
+                "╭─"
+            } else if crossing {
+                "┼─"
+            } else if across {
+                "──"
+            } else if i > to && i < from {
+                "│ "
+            } else {
+                "  "
+            });
+            across |= i == from || i == to;
+        }
+        rails.push_str(if edges.iter().take(4).any(|&(_, to, _)| to == i) {
+            "▶ "
+        } else if across {
+            "─ "
+        } else {
+            "  "
+        });
+        let icon = if s.current && h.question.is_some() {
+            "◆".yellow()
+        } else if s.current {
+            "▶".cyan()
+        } else if s.passed {
+            "✓".green()
+        } else {
+            "○".dark_gray()
+        };
+        let task = &s.task;
+        let mut text = format!(" {}  {}", i + 1, task.title);
+        if s.attempts > 1 {
+            text.push_str(&format!(" ×{}", s.attempts));
+        }
+        let mut name = Span::raw(text);
+        if s.current {
+            name = name.bold().cyan()
+        }
+        if focus == Some(i) {
+            name = name.reversed()
+        }
+        let mut row = vec![
+            rails.fg(Color::Indexed(246)),
+            icon,
+            name,
+            Span::raw(format!(" · {}", s.provider.unwrap_or(&task.owner))).fg(Color::Indexed(246)),
+        ];
+        if let Some((_, to, label)) = edges.iter().find(|(from, _, _)| *from == i) {
+            row.push(format!("  {label} ↩ {}", to + 1).yellow());
+        }
+        lines.push(Line::from(row));
+        if !compact && i + 1 < steps.len() {
+            let mut link = String::new();
+            for &(from, to, _) in edges.iter().take(4) {
+                link.push_str(if i >= to && i < from { "│ " } else { "  " });
+            }
+            lines.push(Line::from(vec![
+                link.dark_gray(),
+                Span::raw("  "),
+                if s.passed {
+                    "↓".green()
+                } else {
+                    "↓".dark_gray()
+                },
+            ]));
+        }
+    }
+    if let Some(s) = focus.and_then(|i| steps.get(i)) {
+        lines.push(Line::from(format!("{} · {}   Esc close", s.task.owner, s.task.title)).bold());
+        lines.extend(s.task.text.lines().map(Line::from));
+    }
 }
 
 impl Apps {
@@ -69,6 +176,7 @@ impl Apps {
             searching: false,
             detail: false,
             versions: false,
+            node: None,
             scroll: 0,
             form: None,
             pending: None,
@@ -133,6 +241,7 @@ impl Apps {
         if next != self.selected {
             self.selected = next;
             self.versions = false;
+            self.node = None;
             self.detail = false;
             self.pending = None;
             self.scroll = 0;
@@ -319,6 +428,14 @@ impl Apps {
                 for h in &r.history {
                     lines.push(Line::default());
                     lines.push(Line::from(format!("{}  ·  {}", h.title, h.status)).bold());
+                    if p.layout != Layout::Evidence {
+                        let focus = self
+                            .node
+                            .as_ref()
+                            .filter(|(id, _)| id == &h.id)
+                            .map(|(_, i)| *i);
+                        graph(&mut lines, h, focus, area.height < 27 && h.live.is_none());
+                    }
                     if let Some(text) = &h.live {
                         lines.push(Line::from(format!("● Live · {}", h.status)).cyan().bold());
                         lines.extend(text.lines().map(Line::from));
@@ -381,34 +498,6 @@ impl Apps {
                             .map(|v| Line::from(v).yellow()),
                     );
                     if p.layout != Layout::Evidence {
-                        lines.push(Line::default());
-                        lines.push(Line::from("Workflow").bold());
-                        for stage in &h.stages {
-                            let icon = if stage.passed {
-                                "✓".green()
-                            } else if stage.current {
-                                "▶".yellow()
-                            } else {
-                                "○".dark_gray()
-                            };
-                            let count = if stage.attempts > 1 {
-                                format!("  ×{}", stage.attempts)
-                            } else {
-                                String::new()
-                            };
-                            lines.push(Line::from(vec![
-                                icon,
-                                Span::raw(format!("  {:<12}  ", stage.owner)).bold(),
-                                Span::raw(format!(
-                                    "{}{count}{}",
-                                    stage.title,
-                                    stage
-                                        .provider
-                                        .map(|p| format!(" · {p}"))
-                                        .unwrap_or_default()
-                                )),
-                            ]));
-                        }
                         if p.layout == Layout::Timeline || self.versions {
                             lines.push(Line::default());
                             lines.extend(h.events.iter().cloned().map(Line::from));
@@ -563,6 +652,7 @@ impl Apps {
                     cursor: 0,
                 });
             }
+            KeyCode::Esc if self.node.take().is_some() => {}
             KeyCode::Esc if self.detail => {
                 self.detail = false;
                 self.scroll = 0;
@@ -578,6 +668,7 @@ impl Apps {
                 self.refresh(None);
             }
             KeyCode::Tab => {
+                self.node = None;
                 self.page = (self.page + 1) % m.pages.len();
                 self.scroll = 0;
             }
@@ -589,6 +680,26 @@ impl Apps {
             KeyCode::Char('/') => {
                 self.detail = false;
                 self.searching = true;
+            }
+            KeyCode::Char('[' | ']')
+                if self.detail && m.pages[self.page].layout != Layout::Evidence =>
+            {
+                if let Some(h) = self.row().and_then(|r| r.history.first())
+                    && !h.stages.is_empty()
+                {
+                    let n = h.stages.len();
+                    let i = self
+                        .node
+                        .as_ref()
+                        .filter(|(id, _)| id == &h.id)
+                        .map(|(_, i)| *i);
+                    let at = match key {
+                        KeyCode::Char('[') => (i.unwrap_or(0) + n - 1) % n,
+                        _ => (i.map_or(0, |v| v + 1)) % n,
+                    };
+                    self.node = Some((h.id.clone(), at));
+                    self.scroll = 0;
+                }
             }
             KeyCode::Char('v') if self.detail => {
                 self.versions = !self.versions;
@@ -723,6 +834,7 @@ impl Page for Apps {
         } else if self.detail {
             &[
                 ("tab", "page"),
+                ("[]", "step"),
                 ("v", "versions"),
                 ("e", "edit"),
                 ("i", "Inbox"),

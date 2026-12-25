@@ -337,7 +337,7 @@ impl Page for Builder {
             | KeyCode::Down
             | KeyCode::Enter
             | KeyCode::Esc
-            | KeyCode::Char('v') => {
+            | KeyCode::Char('v' | '[' | ']') => {
                 return self.preview.handle(key.code);
             }
             _ => return Did::Passed,

@@ -53,6 +53,12 @@ In TOML use `claude`, `codex` or `pi` as the action and include each chosen prov
 
 Each automatic agent step runs a fresh CLI turn in a temporary directory. Starting a run authorizes sending the step instructions, record title and fields, previous artifact, recent events and latest reviewer feedback to the agent assigned to that step. Calls and revisions consume your account allowance. Installation and simulation make no calls. Use the repository factory for tasks requiring a checkout or test commands.
 
+### Following a workflow
+
+The graph in the builder preview and on each run shows the steps in execution order. Return arrows point to the step that gets another attempt. In Gatherly a failed prefix check returns to the editor within the retry budget. Sending the announcement back from review returns to the writer with your feedback. Each run keeps its own definition.
+
+Click a node in the browser to read its instructions. On narrow screens scroll the graph horizontally or drag its background. In the terminal open a record and use `[` and `]` to inspect steps in its latest run. Press Esc to close the instructions. A check mark means passed, a triangle marks the current step and a diamond marks a decision. The terminal draws up to four return paths and labels every return with its destination number.
+
 During a Claude or Codex step, open the same record in Apps in either client. The live draft shows assistant text as it arrives, grouping partial tokens into words and catching up on bursts. Codex uses an ephemeral read-only app-server turn over stdio. Claude uses streaming JSON with partial messages. Only a successful final response becomes a version or goes to the next step. Stop clears the preview. A crashed driver can leave an unlocked preview file in the local Mallee config directory, which clients ignore.
 
 The host saves the run before launching a background process. Results advance the run only while the step revision and permissions still match. Stop cancels the active turn. On failure or interruption, inspect `mallee apps read APP` and use `mallee apps resume APP RUN` to retry the current step. A second driver cannot run the same revision concurrently. A retry after a process crash can repeat a provider call. Each turn times out after five minutes.

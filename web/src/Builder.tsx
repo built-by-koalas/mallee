@@ -1,3 +1,4 @@
+import {Workflow} from "./Workflow.tsx";
 import {useEffect, useState} from "preact/hooks";
 import type {AppAgent,AppDraft, DraftEdit, LocalApp} from "./wire.ts";
 import type {Link} from "./link.ts";
@@ -108,7 +109,7 @@ export function Builder({ask,up,threads,add}:Props) {
             </>}
             {draft.simulation?.rows.map(r=>r.history.map(h=><AppRun key={h.id} run={h} layout={page.layout}/>))}
             {m.factories.map(f=><details key={f.id} open={!draft.simulation}><summary>{f.title} · {f.steps.length} steps</summary>
-              <ol class="app-stages">{f.steps.map((s,i)=><li key={s.id}><span class="app-mark">{i+1}</span><div><strong>{s.title}</strong> · {s.owner}<small>{s.action}{s.back && " ↩ "+s.back}</small><p>{s.text}</p></div></li>)}</ol></details>)}
+              <Workflow steps={f.steps}/></details>)}
           </section>
         </div>
       </>}

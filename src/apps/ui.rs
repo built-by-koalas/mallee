@@ -41,8 +41,8 @@ pub struct Row {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Stage {
-    pub title: String,
-    pub owner: String,
+    #[serde(flatten)]
+    pub task: crate::factory::app::Task,
     pub provider: Option<&'static str>,
     pub attempts: usize,
     pub passed: bool,
@@ -111,15 +111,14 @@ impl View {
                     let stages = job
                         .factory
                         .steps
-                        .iter()
+                        .into_iter()
                         .zip(&run.steps)
                         .map(|(task, step)| Stage {
-                            title: task.title.clone(),
-                            owner: task.owner.clone(),
                             provider: task.action.provider(),
                             attempts: step.attempts.len(),
                             passed: step.passed,
                             current: !run.state.over() && run.at.as_ref() == Some(&task.id),
+                            task,
                         })
                         .collect();
                     History {
