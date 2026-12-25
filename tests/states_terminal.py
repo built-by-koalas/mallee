@@ -127,7 +127,16 @@ esac
         def enabled():
             return ui.run_api(op="settings",words="notices.asks")["pages"][0]["rows"][0]["value"]
         before=enabled()
+        backup=ui.HOME/"config/mallee/tui.undo.json"
+        backup.mkdir()
         s.keys("Right")
+        s.wait("Couldn't save:",secs=5)
+        s.wait("Enter Try again",secs=5)
+        assert enabled()==before
+        s.shot("save-failed")
+        backup.rmdir()
+        s.keys("Enter")
+        s.wait("‹ off ›" if before=="true" else "‹ on ›",gone="Couldn't save:",secs=5)
         assert enabled()!=before
         s.shot("notices")
         ui.run_api(op="set",id="notices.asks",value=before)

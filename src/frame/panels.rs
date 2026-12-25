@@ -24,6 +24,7 @@ pub(super) struct Panel {
     error: Option<String>,
     reply: Option<mpsc::Receiver<Result<Reply, String>>>,
     writing: bool,
+    retry: Option<(String, String)>,
     refresh: Option<Instant>,
     area: Rect,
     hits: Vec<(u16, usize)>,
@@ -76,6 +77,10 @@ impl App {
         let Some(p) = &mut self.frame.panel else {
             return;
         };
+        p.retry = match &cmd {
+            Command::Set { id, value } if p.editing.is_none() => Some((id.clone(), value.clone())),
+            _ => None,
+        };
         p.writing = matches!(cmd, Command::Set { .. } | Command::UndoSetting);
         let (tx, rx) = mpsc::channel();
         p.reply = Some(rx);
@@ -111,6 +116,7 @@ impl App {
                         problem,
                         can_undo,
                     }) => {
+                        p.retry = None;
                         p.error = problem;
                         if wrote {
                             p.editing = None;
@@ -128,6 +134,17 @@ impl App {
                         if pending {
                             p.refresh = Some(now + Duration::from_millis(70))
                         }
+                    }
+                    Err(e) if wrote => {
+                        p.error = Some(
+                            if mallee::api::failure::describe(&e).0
+                                == mallee::api::failure::Kind::Full
+                            {
+                                "The disk is full. Your settings are unchanged.".into()
+                            } else {
+                                format!("Couldn't save: {e}")
+                            },
+                        );
                     }
                     Err(e) => p.error = Some(e),
                     _ => p.error = Some("Unexpected workspace reply.".into()),
@@ -230,6 +247,14 @@ impl App {
                 let row = p.rows().nth(p.index);
                 if let Some((_, r)) = row {
                     let id = r.id.clone();
+                    if key.code == Enter
+                        && let Some((_, value)) =
+                            p.retry.as_ref().filter(|(failed, _)| failed == &id)
+                    {
+                        let value = value.clone();
+                        self.panel_request(Command::Set { id, value });
+                        return true;
+                    }
                     let n = r.choices.len();
                     if n == 0 {
                         let mut value = Composer::default();
@@ -463,7 +488,13 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
     {
         line(f, x + 3, y0, w - 6, "Nothing matches.", view::HOME_META)
     }
-    let hint = if p.editing.is_some() {
+    let hint = if !p.writing
+        && p.retry
+            .as_ref()
+            .is_some_and(|(id, _)| p.rows().nth(p.index).is_some_and(|(_, row)| &row.id == id))
+    {
+        "Enter Try again  Esc close"
+    } else if p.editing.is_some() {
         "Enter change  Esc cancel"
     } else if p.settings {
         "↑↓ choose  ←→ change  Tab page  Esc close"
