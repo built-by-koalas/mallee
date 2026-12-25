@@ -1,3 +1,4 @@
+import { Opening } from "./ui/Pane.tsx";
 import type { ComponentChildren } from "preact";
 import {Before} from "./Runs.tsx";
 import {storyKey as runSource} from "./world.ts";
@@ -64,7 +65,7 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
   if (!entries && !story?.page) {
     // Its state without a conversation: nothing was said in it yet. A moment is left for the conversation to come.
     if (!open.asked && !open.coming && state && sent.length === 0) return <div class="scroll late"><Nothing kept={state.transcript !== false} /></div>;
-    return <div class="scroll"><div class="column">{sent.length > 0 && !open.coming ? going : <><Rows count={7} label="Reading the thread" /><p class="now late">Still opening. Words sent just before may still be on their way there.</p></>}</div></div>;
+    return <div class="scroll"><div class="column">{sent.length > 0 && !open.coming ? going : desk.newLayout ? <Opening key={open.thread} text="Opening the thread…"/> : <><Rows count={7} label="Reading the thread" /><p class="now late">Still opening. Words sent just before may still be on their way there.</p></>}</div></div>;
   }
   const last = all.at(-1);
   const whole = replies(all, state?.busy === true);
