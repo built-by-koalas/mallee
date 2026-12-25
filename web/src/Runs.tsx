@@ -211,30 +211,19 @@ export function StepThread({run,id}:{run:string;id:string}){
   </div>;
 }
 
-export function RunGraph({run}:{run:string}){
-  const session=useRun(run);
-  const {graph:g,open,single,back,status}=session;
-  const [chosen,select]=useState("");
-  const [confirm,stop]=useState(false);
+export function useGround(visible:boolean){
   const [width,size]=useState(0);
   const ground=useRef<HTMLDivElement>(null);
-  const drag=useRef<{x:number;y:number}|undefined>(undefined);
-  const nodes=useRef(new Map<string,HTMLButtonElement>());
-  const rows=g?.rows??[];
-  const all=rows.flat();
-  const current=all.find(s=>s.id===chosen)??all.find(s=>s.state==="asks")??all.find(s=>s.state==="working"||s.state==="stopped")??all.at(-1);
   useLayoutEffect(()=>{
     const el=ground.current;
     if(!el)return;
     const observer=new ResizeObserver(()=>size(el.clientWidth));
     observer.observe(el);return ()=>observer.disconnect();
-  },[!!g]);
-  useLayoutEffect(()=>{
-    if(!current||!width)return;
-    const el=nodes.current.get(current.id);
-    el?.scrollIntoView({block:"nearest",inline:"center"});
-  },[current?.id,width]);
-  if(!g)return status;
+  },[visible]);
+  return {ground,width};
+}
+
+export function diagram(width:number,rows:Graph["rows"],back:Graph["back"]){
   const multi=width<440?156:width<700?186:240;
   const panel=Math.max(width,...rows.map(r=>r.length===1?272:r.length*(multi+20)+12));
   const positions=rows.map((row,i)=>row.map((s,j)=>{
@@ -242,6 +231,41 @@ export function RunGraph({run}:{run:string}){
     return {s,w,x:panel/2+(j-(row.length-1)/2)*(w+20),y:20+i*96};
   }));
   const points=positions.flat();
+  const lines=<svg aria-hidden="true" width={panel} height={rows.length*96} fill="none" stroke-width="1.5">
+          {positions.map((row,i)=>row.map(({s,x,y})=><g key={s.id} stroke={s.state==="done"?"var(--tint-t)":"var(--t3)"}>
+            {i>0&&<path d={`M${x} ${y}v-12q0 -8 ${Math.sign(panel/2-x)*8} -8H${panel/2} M${x-3} ${y-5}l3 4 3 -4`}/>}
+            {i<rows.length-1&&<path d={`M${x} ${y+56}v12q0 8 ${Math.sign(panel/2-x)*8} 8H${panel/2}`}/>}
+          </g>))}
+          {back.map((b,i)=>{
+            const a=points.find(p=>p.s.id===b.from),z=points.find(p=>p.s.id===b.to);
+            if(!a||!z)return null;
+            const side=a.x<panel/2?-1:1;
+            const edge=panel/2+side*Math.min(panel/2-8,Math.max(...points.map(p=>Math.abs(p.x-panel/2)+p.w/2))+20+i%2*12);
+            return <path stroke-dasharray="4 4" stroke={b.taken?"var(--wait)":"var(--t3)"}
+              d={`M${a.x+side*a.w/2} ${a.y+28}H${edge}V${z.y+28}H${z.x+side*z.w/2}`}><title>{b.why}</title></path>;
+          })}
+        </svg>;
+  return {panel,points,lines};
+}
+
+export function RunGraph({run}:{run:string}){
+  const session=useRun(run);
+  const {graph:g,open,single,back,status}=session;
+  const [chosen,select]=useState("");
+  const [confirm,stop]=useState(false);
+  const {ground,width}=useGround(!!g);
+  const drag=useRef<{x:number;y:number}|undefined>(undefined);
+  const nodes=useRef(new Map<string,HTMLButtonElement>());
+  const rows=g?.rows??[];
+  const all=rows.flat();
+  const current=all.find(s=>s.id===chosen)??all.find(s=>s.state==="asks")??all.find(s=>s.state==="working"||s.state==="stopped")??all.at(-1);
+  useLayoutEffect(()=>{
+    if(!current||!width)return;
+    const el=nodes.current.get(current.id);
+    el?.scrollIntoView({block:"nearest",inline:"center"});
+  },[current?.id,width]);
+  if(!g)return status;
+  const {panel,points,lines}=diagram(width,rows,g.back);
   const enter=(s:StepView)=>open({kind:"step",step:s.id,run,kept:false});
   const edit=()=>open({kind:"page",page:{app:g.app}});
   function key(e:KeyboardEvent){
@@ -289,20 +313,7 @@ export function RunGraph({run}:{run:string}){
       onPointerMove={e=>{if(drag.current)e.currentTarget.scrollTo(drag.current.x-e.clientX,drag.current.y-e.clientY)}}
       onLostPointerCapture={()=>{drag.current=undefined}}>
       <div style={{width:panel,height:rows.length*96}}>
-        <svg aria-hidden="true" width={panel} height={rows.length*96} fill="none" stroke-width="1.5">
-          {positions.map((row,i)=>row.map(({s,x,y})=><g key={s.id} stroke={s.state==="done"?"var(--tint-t)":"var(--t3)"}>
-            {i>0&&<path d={`M${x} ${y}v-12q0 -8 ${Math.sign(panel/2-x)*8} -8H${panel/2} M${x-3} ${y-5}l3 4 3 -4`}/>}
-            {i<rows.length-1&&<path d={`M${x} ${y+56}v12q0 8 ${Math.sign(panel/2-x)*8} 8H${panel/2}`}/>}
-          </g>))}
-          {g.back.map((b,i)=>{
-            const a=points.find(p=>p.s.id===b.from),z=points.find(p=>p.s.id===b.to);
-            if(!a||!z)return null;
-            const side=a.x<panel/2?-1:1;
-            const edge=panel/2+side*Math.min(panel/2-8,Math.max(...points.map(p=>Math.abs(p.x-panel/2)+p.w/2))+20+i%2*12);
-            return <path stroke-dasharray="4 4" stroke={b.taken?"var(--wait)":"var(--t3)"}
-              d={`M${a.x+side*a.w/2} ${a.y+28}H${edge}V${z.y+28}H${z.x+side*z.w/2}`}><title>{b.why}</title></path>;
-          })}
-        </svg>
+        {lines}
         {points.map(({s,x,y,w})=><button key={s.id} ref={el=>{if(el)nodes.current.set(s.id,el);else nodes.current.delete(s.id)}}
           class="run-node" data-state={s.state} style={{width:w,top:y,left:x-w/2}} aria-current={current===s?"step":undefined}
           tabIndex={current===s?0:-1} aria-label={[s.name,s.by,tries(s),s.state].filter(Boolean).join(", ")}

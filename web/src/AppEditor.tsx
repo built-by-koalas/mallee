@@ -2,6 +2,7 @@ import {useEffect,useLayoutEffect,useRef,useState} from "preact/hooks";
 import type {AppDraft,AppHistory,Calls,DraftEdit,Graph,LocalApp,PaneTab,StepEdit,StepSpot} from "./wire.ts";
 import type {Link} from "./link.ts";
 import {Icon,Logo} from "./Marks.tsx";
+import {diagram,useGround} from "./Runs.tsx";
 import {move} from "./motion.ts";
 import "./app-editor.css";
 
@@ -24,7 +25,7 @@ export function AppList({ask,open,checkout}:{ask:Link["ask"];open:Open;checkout:
   const [card,show]=useState<Graph>();
   const [busy,wait]=useState(false);
   useEffect(()=>{void ask("apps",{}).then(r=>"error" in r?tell(r.error):set(r.result))},[]);
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     past([]);show(undefined);type("");tell("");
     if(!app)return;
     let gone=false;
@@ -252,7 +253,7 @@ export function StepSettings({editor:e}:{editor:Editor}){
       const agent=p.currentTarget.value;
       if(agent==="worker"||agent==="claude"||agent==="codex"||agent==="pi")void e.edit({op:"assign",factory,step:s.id,agent});
     }}>{["worker","claude","codex","pi"].map(a=><option value={a}>{a==="worker"?"External worker":a}</option>)}</select></label>}
-    <Field title={decision?"Question":command?"Command":"Instructions"} editor={e} value={s.text} long={!command} save={save("text")}/>
+    <Field title={decision?"Question":command?"Command":s.action==="require"?"Required text":"Instructions"} editor={e} value={s.text} long={!command} save={save("text")}/>
     {(decision||command||s.action==="require")&&<label>{decision?"Send back to":"If it fails, go back to"}
       <select value={s.back??""} onChange={p=>save("back")(p.currentTarget.value)}><option value="">None</option>
         {e.factory?.steps.slice(0,e.factory.steps.indexOf(s)).map(t=><option value={t.id}>{t.title}</option>)}</select></label>}
@@ -268,7 +269,11 @@ export function AppBoard({editor:e}:{editor:Editor}){
   const [words,type]=useState("");
   const [text,source]=useState(false);
   const dialog=useRef<HTMLDialogElement>(null);
-  const ground=useRef<HTMLDivElement>(null);
+  const {ground,width}=useGround(!!d&&!text);
+  const picker=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{
+    if(e.spot)picker.current?.querySelector<HTMLButtonElement>(".app-choice")?.focus();
+  },[e.spot]);
   const positions=useRef(new Map<string,number>());
   const [announce,say]=useState("");
   const rows=e.proposal?.rows??e.graph?.rows??[];
@@ -288,14 +293,21 @@ export function AppBoard({editor:e}:{editor:Editor}){
     positions.current=next;
   },[rows]);
   if(!d)return <p class="app-sheet">{e.message||"Opening draft…"}</p>;
+  const {points,lines,panel}=diagram(width,rows,e.proposal?.back??e.graph?.back??[]);
   const problems=d.problems?.length??0;
   const count=d.source===d.original?0:d.undo_count??0;
   const undo=()=>void e.edit({op:"undo"});
   const offer=e.install;
-  const add=(at:StepSpot)=><button class="app-plus" aria-label="Add here" data-drop={typeof at==="object"&&"before" in at?at.before:""}
+  const add=(at:StepSpot,row:number)=><button style={{top:row*96}} class="app-plus" aria-label="Add here" data-drop={typeof at==="object"&&"before" in at?at.before:""}
     onClick={()=>e.menu(at)}>+</button>;
   function key(p:KeyboardEvent){
-    if(p.key==="Escape"){e.menu(undefined);e.propose(undefined);source(false);return}
+    if(p.key==="Escape"){
+      if(e.spot){
+        (ground.current?.querySelector<HTMLButtonElement>("[aria-current=step]")??ground.current?.querySelector<HTMLButtonElement>(".app-plus"))?.focus();
+        p.stopPropagation();
+      }
+      e.menu(undefined);e.propose(undefined);source(false);return}
+    if(e.spot)return;
     if(p.target instanceof HTMLTextAreaElement||p.target instanceof HTMLInputElement||p.target instanceof HTMLSelectElement||p.isComposing)return;
     const button=p.target instanceof HTMLElement?p.target.closest<HTMLElement>("[data-node]"):undefined;
     const index=all.findIndex(s=>s.id===(button?.dataset.node??e.chosen));
@@ -316,7 +328,7 @@ export function AppBoard({editor:e}:{editor:Editor}){
   return <section class="run-graph flow-editor" aria-label="Edit app" onKeyDown={key}>
     <header><strong>{d.preview.name}</strong><div><button aria-pressed={!text} onClick={()=>source(false)}>Edit</button>
       <button aria-pressed={text} onClick={()=>source(!text)}>Show as text</button></div>
-      <span>{!count?"Same as installed":count+" change"+(count===1?"":"s")+", not installed"}</span>
+      <span>{!count?d.original?"Same as installed":"Not installed":count+" change"+(count===1?"":"s")+", not installed"}</span>
       <button disabled={!count||e.busy} onClick={undo}>Undo</button>
       <button disabled={e.busy||!!problems} title={problems?"Fix "+problems+" problem"+(problems===1?"":"s")+" first.":""} class="b pri" onClick={e.preview}>Install</button>
     </header>
@@ -324,21 +336,22 @@ export function AppBoard({editor:e}:{editor:Editor}){
     <span class="app-status" aria-live="polite">{announce}</span>
     {text?<div class="app-sheet"><Field title="App source" long value={d.source} editor={e} save={source=>void e.edit({op:"save",source})}/></div>:
     <div ref={ground} class="run-ground app-grid">
-      {rows.map(row=><div class="app-level">
-        {row[0]&&add({before:row[0].id})}
-        <div class="app-pair">{row.map(s=>
-          <button key={s.id} data-node={s.id} class="run-node" aria-current={e.chosen===s.id?"step":undefined}
+      <div style={{width:panel,height:rows.length*96+24}}>
+        {lines}
+        {points.map(({s,x,y,w})=>
+          <button key={s.id} style={{width:w,top:y+12,left:x-w/2}} data-node={s.id} class="run-node" aria-current={e.chosen===s.id?"step":undefined}
             data-drop={s.id} data-side="true" data-state={d.problems?.some(p=>p.step===s.id)?"asks":s.state}
             onPointerDown={p=>e.drag(p,{step:s.id})} onClick={()=>e.inspect(s.id)}>
             <span>{s.kind==="agent"&&s.by!=="Agent"?<Logo agent={s.by}/>:<Icon of={s.kind==="command"?"command":s.kind==="question"?"person":"box"}/>}</span>
             <div><strong>{s.name}</strong><small>{s.kind==="question"?"Waits for your answer":s.kind==="agent"?s.by:s.line}</small></div>
             {e.proposal&&!e.factory?.steps.some(t=>t.id===s.id)&&<i>New</i>}
-          </button>)}</div>
-      </div>)}
-      {add("end")}
+          </button>)}
+        {rows.map((row,i)=>row[0]&&add({before:row[0].id},i))}
+        {add("end",rows.length)}
+      </div>
       {!all.length&&<p>Add a step or describe a change</p>}
     </div>}
-    {e.spot&&<div class="app-menu" role="group" aria-label="Add a step"><button class="app-close" onClick={()=>e.menu(undefined)}>×</button>
+    {e.spot&&<div ref={picker} class="app-menu" role="group" aria-label="Add a step"><button class="app-close" onClick={()=>e.menu(undefined)}>×</button>
       <Kinds editor={e} at={e.spot}/></div>}
     {e.message&&<div role="status">{e.message}</div>}
     {d.problems?.map(p=><div role="alert">{p.words}</div>)}
