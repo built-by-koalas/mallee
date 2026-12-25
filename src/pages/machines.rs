@@ -54,7 +54,10 @@ impl Page for Machines {
             let sign = if m.answers { "●" } else { "○" };
             let count = m.threads.len();
             let state = if !m.answers {
-                "No answer".to_owned()
+                match m.since {
+                    Some(at) => format!("No answer since {}", view::clock(at as i64)),
+                    None => "Connecting…".to_owned(),
+                }
             } else if count == 1 {
                 "1 thread".into()
             } else {
@@ -66,12 +69,13 @@ impl Page for Machines {
                 .map(|p| name(p))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let state_width = Line::from(state.as_str()).width();
             let left = view::cut(
                 &format!("{sign} {title}   {projects}"),
-                (area.width as usize).saturating_sub(state.len() + 5),
+                (area.width as usize).saturating_sub(state_width + 5),
             );
             let gap = (area.width as usize)
-                .saturating_sub(Line::from(left.as_str()).width() + state.len() + 3);
+                .saturating_sub(Line::from(left.as_str()).width() + state_width + 3);
             self.rows.push((
                 format!("{left}{}{state}", " ".repeat(gap)),
                 Open::Machine(m.name.clone()),

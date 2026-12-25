@@ -34,8 +34,35 @@ def play():
             s.close()
         return
     ui.make_home()
+    if "--peers" in sys.argv:
+        ssh=ui.HOME/"bin/ssh"
+        assert " " not in str(ssh)
+        ssh.write_text("""#!/bin/sh
+case "$*" in
+  *slow.invalid*) exec sleep 15 ;;
+  *fast.invalid*) echo '[{"path":"/shop","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
+  *) exit 255 ;;
+esac
+""")
+        ssh.chmod(0o700)
+        (ui.HOME/"config/mallee/runtimes.json").write_text(
+            '[{"name":"fast","ssh":"fast.invalid"},{"name":"slow","ssh":"slow.invalid"}]')
     s=ui.new_frame(outside="--outside" in sys.argv)
     try:
+        if "--peers" in sys.argv:
+            s.keys("C-k","lit:Machines")
+            s.wait("Page",secs=6)
+            s.keys("Enter")
+            s.wait("This Mac",secs=6)
+            s.wait("● fast",secs=6)
+            s.wait("○ slow",secs=6)
+            s.shot("peers")
+            s.wait("No answer since",secs=12)
+            s.keys("Down","Enter")
+            s.wait("Sample",secs=6)
+            s.shot("offline")
+            print("Responsive peer remains readable while the other times out",ui.COLS)
+            return
         s.keys("lit:Keep this draft","C-k","lit:zzzxxyy")
         s.wait("Nothing matches.",secs=6)
         s.keys("C-u","lit:Tasks")
