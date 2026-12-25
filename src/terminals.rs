@@ -408,6 +408,7 @@ impl App {
     pub(super) fn shell_key(&mut self, key: KeyEvent) -> bool {
         if self.tabs.typing.is_none() { return false; }
         if self.layout.new_layout {
+            if !self.keys.starts_panes(key) && self.frame_terminal_key(key.code) { return true; }
             if self.keys.starts_panes(key) {
                 self.prefix = !self.prefix;
                 self.session.dirty = true;

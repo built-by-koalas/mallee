@@ -559,6 +559,12 @@ impl Backend {
             workspace,
         })
     }
+    pub fn close_terminal(&mut self, tab: &str, sure: bool) -> std::result::Result<(), terminal::CloseError> {
+        terminal::close(&self.root, tab, sure)?;
+        self.panes.retain(|_, connection| connection.tab != tab);
+        Ok(())
+    }
+
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
             Command::Places { project } => Reply::Places(self.places(&project)?),
@@ -870,8 +876,7 @@ impl Backend {
                     Reply::Terminals(terminal::list(&self.root)?)
                 }
                 Terminal::Close { tab, sure } => {
-                    terminal::close(&self.root, &tab, sure).map_err(err)?;
-                    self.panes.retain(|_, connection| connection.tab != tab);
+                    self.close_terminal(&tab, sure).map_err(err)?;
                     Reply::Terminals(terminal::list(&self.root)?)
                 }
                 Terminal::Restart { tab } => {

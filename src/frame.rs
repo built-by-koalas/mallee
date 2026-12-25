@@ -22,6 +22,8 @@ enum Request {
     Mode(String),
     Place(bool, u16, u16),
     Shell,
+    End(String, bool),
+    Restart(String),
     Change(Action),
     Group(Group),
     Fold(String, bool),
@@ -32,6 +34,8 @@ struct Snapshot {
     panes: Panes,
     actions: Vec<Shortcut>,
     shells: Vec<mallee::terminal::Shared>,
+    editors: std::collections::HashMap<String, mallee::terminal::Editor>,
+    busy: Option<(String, String)>,
     conversations: Vec<(mallee::api::ThreadKey, Vec<Item>)>,
 }
 struct Worker {
@@ -55,11 +59,12 @@ impl Worker {
                 }
             };
             let (mut right, mut width, mut height) = (false, 0, 0);
-            let mut local = None;
+            let mut local: Option<Panes> = None;
             let mut request = Request::Refresh;
             loop {
                 let result = (|| {
                     let mut mode = None;
+                    let mut busy = None;
                     let panes = match request {
                         Request::Shell => {
                             let Reply::Terminal(t) = backend.execute(Command::Terminal { action: Terminal::Create })? else {
@@ -67,6 +72,21 @@ impl Worker {
                             };
                             backend.pane_action(&root, Action::Open { tab: Tab::Terminal { tab: t.id } })?
                         }
+                        Request::End(tab, sure) => match backend.close_terminal(&tab, sure) {
+                            Ok(()) => backend.pane_action(&root, Action::Close { tab: Tab::Terminal { tab } })?,
+                            Err(e @ mallee::terminal::CloseError::Busy(_)) => {
+                                busy = Some((tab, e.to_string()));
+                                backend.panes(&root, None)?.0
+                            }
+                            Err(e) => return Err(e.to_string()),
+                        },
+                        Request::Restart(tab) => {
+                            backend.execute(Command::Terminal { action: Terminal::Restart { tab } })?;
+                            backend.panes(&root, None)?.0
+                        }
+                        Request::Refresh if local.as_ref().is_some_and(|p| p.right_open &&
+                            p.right.panes.iter().any(|pane| pane.tabs.iter().any(|t| matches!(t, Tab::Terminal { .. })))) =>
+                            backend.panes(&root, None)?.0,
                         Request::Change(action) => backend.pane_action(&root, action)?,
                         other => {
                             match other {
@@ -118,6 +138,14 @@ impl Worker {
                     } else {
                         vec![]
                     };
+                    let mut editors = std::collections::HashMap::new();
+                    for t in &shells {
+                        if t.running.as_deref() == Some("nvim") && t.ours
+                            && let Ok(Reply::Editor(Some(place))) = backend.execute(Command::Editor { tab: t.id.clone(), checkout: None })
+                        {
+                            editors.insert(t.id.clone(), place);
+                        }
+                    }
                     let mut conversations = Vec::new();
                     if panes.left.panes.len() == 2 {
                         for p in &panes.left.panes {
@@ -133,12 +161,17 @@ impl Worker {
                             }
                         }
                     }
-                    Ok(Snapshot { mode, rows, panes, actions, shells, conversations })
+                    Ok(Snapshot { mode, rows, panes, actions, shells, conversations, editors, busy })
                 })();
+                let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty()) {
+                    Duration::from_millis(500)
+                } else {
+                    Duration::from_secs(2)
+                };
                 if updates.send(result).is_err() {
                     break;
                 }
-                request = match requests.recv_timeout(Duration::from_secs(2)) {
+                request = match requests.recv_timeout(interval) {
                     Ok(r) => r,
                     Err(mpsc::RecvTimeoutError::Timeout) => Request::Refresh,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -185,6 +218,7 @@ pub(super) struct Window {
     choose: usize,
     regions: Vec<(Rect, bool, usize)>,
     pending_shell: bool,
+    warned: Option<(String, String, std::time::Instant)>,
     pending_thread: Option<mallee::api::ThreadKey>,
     held_page: Option<(pages::Kind, Box<dyn pages::Page>)>,
     observed_thread: Option<mallee::api::ThreadKey>,
@@ -300,6 +334,9 @@ impl App {
                     continue;
                 }
             };
+            if let Some((tab, message)) = &data.busy {
+                self.frame.warned = Some((tab.clone(), message.clone(), std::time::Instant::now()));
+            }
             if data.mode != self.layout.mode {
                 self.apply_layout(crate::tui::Layout { mode: data.mode, ..self.layout.clone() });
                 self.session.note = match data.mode {
@@ -485,7 +522,30 @@ impl App {
         self.frame.pending_shell = true;
         self.request_frame(Request::Shell)
     }
+    pub(super) fn frame_terminal_key(&mut self, code: KeyCode) -> bool {
+        if !self.uses_frame() || !self.frame.right || self.prefix {
+            return false;
+        }
+        if code == KeyCode::F(12) {
+            self.frame_choose(Target::Back);
+            return true;
+        }
+        let Some(data) = &self.frame.data else { return false };
+        let Some(Tab::Terminal { tab }) = current(&data.panes.right) else { return false };
+        if data.shells.iter().any(|t| t.id == *tab && t.ended.is_some()) {
+            if code == KeyCode::Enter {
+                self.request_frame(Request::Restart(tab.clone()));
+            }
+            return true;
+        }
+        false
+    }
     fn frame_choose(&mut self, target: Target) {
+        if let Target::Close(Tab::Terminal { tab }) = target {
+            let sure = self.frame.warned.take().is_some_and(|(id, _, when)| id == tab && when.elapsed() < Duration::from_secs(5));
+            self.request_frame(Request::End(tab, sure));
+            return;
+        }
         let send = |app: &Self, a| app.request_frame(Request::Change(a));
         self.session.dirty = true;
         self.frame.cursor = None;
@@ -1137,7 +1197,15 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
         }
         for (i, tab) in p.tabs.iter().enumerate().skip(start).take(count) {
             let selected = i == p.current as usize;
-            let name = view::cut(&label(tab, &data.rows), span.saturating_sub(6) as usize);
+            let title = match tab {
+                Tab::Terminal { tab } => {
+                    let running = data.shells.iter().find(|t| t.id == *tab).and_then(|t| t.running.as_deref());
+                    let dirty = data.editors.get(tab).is_some_and(|e| e.unsaved);
+                    format!("$ {}{}{}", running.unwrap_or("Terminal"), if dirty { " +" } else { "" }, if running.is_some() { " ●" } else { "" })
+                }
+                _ => label(tab, &data.rows),
+            };
+            let name = view::cut(&title, span.saturating_sub(6) as usize);
             let len = Span::raw(&name).width() as u16;
             line(f, at, y, len, &name, if selected { view::HOME_TEXT.bold() } else { view::HOME_META });
             window.targets.push((Rect::new(at, y, len, 2), Target::Open(tab.clone())));
@@ -1325,7 +1393,17 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
         if front && app.frame.right {
             app.frame.targets.push((Rect::new(x + w - 10, y + 2, 6, 1), Target::Back));
         }
-        line(f, x + 1, y + h - 1, w - 2, "⌃Q h to the agent  ⌃Q panes", view::HOME_META);
+        let shell = app.frame.data.as_ref().and_then(|d| d.shells.iter().find(|t| t.id == *tab));
+        let hint = if let Some((id, warning, when)) = &app.frame.warned
+            && id == tab && when.elapsed() < Duration::from_secs(5) {
+            warning.clone()
+        } else if let Some(t) = shell && let Some(status) = t.ended {
+            let code = if status == 0 { String::new() } else { format!(": {status}") };
+            format!("{} ended{code}.  Enter Run again", t.title)
+        } else {
+            "⌃Q H to the agent  ⌃Q panes  every other key goes to the program".to_owned()
+        };
+        line(f, x + 1, y + h - 1, w - 2, &hint, view::HOME_META);
         return;
     }
     if (front && app.frame.picker.is_some()) || matches!(tab, None | Some(Tab::Page { page: Page::New })) {

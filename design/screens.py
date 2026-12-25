@@ -861,6 +861,23 @@ def frame_conversation():
 
 
 @scene
+def frame_terminal():
+    s = new_frame()
+    s.keys("C-q", "T")
+    s.wait("‹ Back", secs=8)
+    s.keys("lit:nvim -u NONE -i NONE src/search.js", "Enter")
+    s.wait("return products", secs=8)
+    s.keys("lit:4G0")
+    s.shot("frame-terminal")
+    s.keys("C-q", "X")
+    s.wait("Close again to stop it.", secs=8)
+    s.shot("frame-end")
+    s.keys("C-q", "X")
+    s.wait("Both tests pass", "‹ Back", secs=8)
+    return s
+
+
+@scene
 def frame_tools():
     s = new_frame()
     s.keys("C-z", "i")

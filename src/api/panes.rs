@@ -318,7 +318,12 @@ impl Backend {
             })
         };
         p.left.retain(&mut exists)?;
+        let had_tabs = !p.right.panes.is_empty();
         p.right.retain(&mut exists)?;
+        // A terminal may already have disappeared before Close reaches the pane store.
+        if had_tabs && p.right.panes.is_empty() {
+            p.right_open = false;
+        }
         if p.left.panes.is_empty() && dir.is_dir() {
             if let Some(h) = heads
                 .get_or_insert_with(|| readers::list_all(&roots))
