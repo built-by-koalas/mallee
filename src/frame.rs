@@ -1,4 +1,5 @@
 //! The opt-in terminal frame. Only focus, the sidebar cursor and hit targets live here.
+mod begin;
 use crate::{App, Overlay, pages, view};
 use mallee::api::{
     Backend, Command, Reply, Terminal,
@@ -34,6 +35,8 @@ struct Snapshot {
     conversations: Vec<(mallee::api::ThreadKey, Vec<Item>)>,
 }
 struct Worker {
+    notify: mpsc::Sender<(String, begin::Update)>,
+    started: mpsc::Receiver<(String, begin::Update)>,
     checkout: String,
     send: mpsc::Sender<Request>,
     receive: mpsc::Receiver<Result<Snapshot, String>>,
@@ -142,7 +145,8 @@ impl Worker {
                 };
             }
         });
-        Self { checkout, send, receive }
+        let (notify, started) = mpsc::channel();
+        Self { checkout, send, receive, notify, started }
     }
 }
 #[derive(Clone)]
@@ -158,13 +162,17 @@ enum Target {
     Open(Tab),
     Close(Tab),
     Add(bool),
+    BeginKey(KeyCode),
+    Model(String, usize),
 }
 #[derive(Default)]
 pub(super) struct Window {
     worker: Option<Worker>,
     data: Option<Snapshot>,
     hidden: bool,
-    pub(super) begin: bool,
+    opening: Option<String>,
+    begun: Option<(String, mallee::api::ThreadKey)>,
+    drafts: std::collections::HashMap<String, begin::Draft>,
     cursor: Option<usize>,
     offset: usize,
     right: bool,
@@ -286,6 +294,7 @@ impl App {
                 Ok(d) => d,
                 Err(e) => {
                     self.frame.pending_shell = false;
+                    self.frame.opening = None;
                     self.frame.pending_thread = None;
                     self.session.note = e;
                     continue;
@@ -296,7 +305,22 @@ impl App {
                 self.session.note = match data.mode {
                     crate::tui::Mode::Canvas => "Canvas: your next line is under the last reply.",
                     crate::tui::Mode::Chat => "Chat: the box stays at the bottom.",
-                }.into();
+                }
+                .into();
+            }
+            // Never exec into the new checkout before the old tab change is durable.
+            if let Some((id, thread)) = &self.frame.begun
+                && !data.panes.left.panes.iter().flat_map(|p| &p.tabs).any(|t| matches!(t, Tab::Begin{id:i,..} if i==id))
+            {
+                let t = thread.clone();
+                self.frame.drafts.remove(id);
+                self.frame.begun = None;
+                if t.cwd != self.checkout().to_string_lossy()
+                    || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent)
+                {
+                    self.open_checkout(t.cwd.into(), Some(t.id));
+                    continue;
+                }
             }
             let changed = self.frame.data.as_ref().is_none_or(|old| old.panes != data.panes);
             let tools_changed = self
@@ -402,9 +426,13 @@ impl App {
             }
             self.frame.data = Some(data);
         }
+        self.begin_tick();
     }
     pub(super) fn frame_mode(&self) {
-        if let Some(target) = self.frame.data.as_ref()
+        if let Some(target) = self
+            .frame
+            .data
+            .as_ref()
             .and_then(|d| d.actions.iter().find(|a| a.id == "workspace.mode"))
             .and_then(|a| a.target.clone())
         {
@@ -426,13 +454,6 @@ impl App {
         }
     }
 
-    fn frame_begin(&mut self, dir: String) {
-        if !self.leave_page() || !self.leave_thread() {
-            return;
-        }
-        self.frame.begin = true;
-        self.switch_to = Some((dir.into(), None, None));
-    }
     fn focus_frame_pane(&mut self, right: bool, index: usize) {
         let Some(data) = &self.frame.data else { return };
         let side = if right { &data.panes.right } else { &data.panes.left };
@@ -448,7 +469,7 @@ impl App {
             }
             self.frame.right = false;
         }
-        if matches!(tab, Tab::Chooser) {
+        if matches!(tab, Tab::Chooser | Tab::Begin { .. }) {
             self.request_frame(Request::Change(Action::Open { tab }));
         } else {
             self.frame_choose(Target::Open(tab));
@@ -471,6 +492,15 @@ impl App {
         self.frame.zoom = false;
         self.tabs.typing = None;
         match target {
+            Target::Model(id, i) => {
+                if let Some(d) = self.frame.drafts.get_mut(&id) {
+                    d.pick(i)
+                }
+            }
+            Target::BeginKey(code) => {
+                self.frame.right = false;
+                self.begin_key(KeyEvent::from(code));
+            }
             Target::Options(tab) => {
                 self.frame_choose(Target::Open(tab));
                 self.prefix = true;
@@ -487,6 +517,11 @@ impl App {
             }
             Target::Tool(page) => self.frame_choose(Target::Open(Tab::Page { page })),
             Target::Close(tab) => {
+                if let Tab::Begin { id, .. } = &tab
+                    && self.frame.drafts.get(id).is_some_and(|d| d.sending)
+                {
+                    return;
+                }
                 if self.frame.right
                     && self.frame.data.as_ref().is_some_and(|d| current(&d.panes.right) == Some(&tab))
                     && !self.leave_page()
@@ -496,7 +531,7 @@ impl App {
                 send(self, Action::Close { tab })
             }
             Target::Open(tab) => {
-                if matches!(tab, Tab::Chooser) {
+                if matches!(tab, Tab::Chooser | Tab::Begin { .. }) {
                     if !self.leave_page() {
                         return;
                     }
@@ -528,7 +563,7 @@ impl App {
                 }
                 send(self, Action::Open { tab })
             }
-            Target::Add(false) => self.frame_begin(self.checkout().to_string_lossy().into_owned()),
+            Target::Add(false) => self.new_conversation(self.checkout().to_string_lossy().into_owned(), false),
             Target::Add(true) => {
                 if !self.leave_page() {
                     return;
@@ -548,7 +583,7 @@ impl App {
                         }
                     }
                     Kind::Run => self.frame_choose(Target::Open(Tab::Run { run: row.id.trim_start_matches("run:").into() })),
-                    Kind::New => self.frame_begin(row.project),
+                    Kind::New => self.new_conversation(row.project, false),
                     Kind::Design => self.frame_choose(Target::Tool(Page::Designs)),
                     Kind::Note => self.frame_choose(Target::Tool(Page::Notes)),
                     _ => {
@@ -609,6 +644,9 @@ impl App {
         use KeyCode::*;
         if !self.uses_frame() || self.frame.data.is_none() {
             return false;
+        }
+        if !self.prefix && !self.leader && self.begin_key(key) {
+            return true;
         }
         let data = self.frame.data.as_ref().unwrap();
         if self.prefix || self.leader {
@@ -776,6 +814,7 @@ impl App {
                 self.frame_sidebar(true);
                 self.request_frame(Request::Group(group));
             }
+            "workspace.new_worktree" => self.new_conversation(self.checkout().to_string_lossy().into_owned(), true),
             "workspace.mode" => self.frame_mode(),
             "workspace.inbox" => self.frame_choose(Target::Inbox),
             "workspace.usage" => self.frame_choose(Target::Tool(Page::Usage)),
@@ -1181,7 +1220,9 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
 
 fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: bool) {
     let Rect { x, y, width: w, height: h } = area;
-    if matches!(tab, Some(Tab::Chooser)) {
+    if let Some(Tab::Begin { id, .. }) = tab {
+        begin::draw(app, f, area, id, front);
+    } else if matches!(tab, Some(Tab::Chooser)) {
         if let Some(data) = &app.frame.data {
             let mut items = vec![Target::Add(false)];
             items.extend(available(data).into_iter().map(Target::Row));

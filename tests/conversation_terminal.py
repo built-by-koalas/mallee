@@ -1,10 +1,11 @@
 """Conversations in Canvas and Chat on a private terminal with a pretend agent."""
+import json
 import os
 import time
 
 from frame_terminal import ui
-from tui_terminal import isolated
-from words_terminal import Garden
+from tui_terminal import Terminal, isolated, prepare
+from words_terminal import CLAUDE, Garden
 
 
 def delivery(root):
@@ -15,6 +16,74 @@ def delivery(root):
     g.t.keys("Enter")
     g.tells("Plant the peas", words)
     print("The pretend agent received all 500 lines once")
+
+
+def begin(root):
+    g = Garden(root)
+    g.t.keys("-l", "prior words")
+    g.t.keys("C-q", "c")
+    g.t.expect("What should we do in garden?")
+    g.t.expect("In the folder itself")
+    g.t.keys("C-p")
+    g.t.expect("Enter select")
+    g.t.keys("Down","Escape")
+    g.t.expect("In the folder itself", absent="Enter select")
+    g.t.click("In the folder itself")
+    g.t.expect("In its own copy")
+    assert not list(root.glob("garden.*"))
+    g.t.keys("Escape")
+    g.t.expect("prior words", absent="In its own copy")
+    assert not list(root.glob("garden.*"))
+    g.t.keys("C-q", "c")
+    g.t.expect("In the folder itself")
+    g.t.keys("-l", "Grow more herbs")
+    before = g.t.expect("Grow more herbs")
+    assert g.told() == ["Plant the peas"]
+    g.t.keys("Enter", "Enter")
+    after = g.t.expect("Done: Grow more herbs")
+    def at(screen):
+        return next(i for i, row in enumerate(screen.splitlines()) if "Grow more herbs" in row and "❯" in row)
+    assert at(before) == at(after), after
+    assert g.told() == ["Plant the peas", "Grow more herbs"]
+    sessions = [json.loads(line)[0] for line in (g.home / "told").read_text().splitlines()]
+    assert sessions[0] != sessions[1], sessions
+    g.t.keys("C-q", "1")
+    g.t.expect("prior words")
+    print("New tab, place, cancellation, double Enter, distinct recipients and prior draft passed")
+
+
+def own_copy(root):
+    g = Garden(root)
+    g.t.keys("C-z", "n")
+    g.t.expect("In its own copy")
+    g.t.keys("-l", "Grow thyme")
+    assert not list(root.glob("garden.*"))
+    g.t.click("Enter start")
+    g.t.expect("Done: Grow thyme")
+    assert g.told() == ["Plant the peas", "Grow thyme"]
+    assert len(list(root.glob("garden.*"))) == 1
+    tabs = g.home / "config/mallee/panes"
+    for file in tabs.glob("*.json"):
+        assert '"begin"' not in file.read_text()
+    print("Mouse start opened exactly one new checkout and retired its draft")
+
+
+def folder(root):
+    home, repo, config, agent = prepare(root)
+    agent.write_text(CLAUDE)
+    agent.chmod(0o700)
+    (config / "projects").write_text(f"{repo}\n")
+    t = Terminal(home, cwd=repo, args=("claude",))
+    t.expect("New thread")
+    t.keys("C-q", "c")
+    t.expect("In the folder itself")
+    t.keys("Down")
+    t.expect("Its own copy needs git.")
+    t.keys("-l", "Count the trees")
+    t.keys("Enter")
+    t.expect("Done: Count the trees")
+    assert not (repo / ".git").exists()
+    print("Started in a folder without Git")
 
 
 def long_history():
@@ -75,6 +144,9 @@ if __name__ == "__main__":
             long_history()
             os.environ["MALLEE_TEST_FRAME"] = "1"
             isolated(delivery)
+            isolated(begin)
+            isolated(own_copy)
+            isolated(folder)
         finally:
             for socket in [*ui.ROOT.glob("tmux-*/mallee-ui-*"), *ui.ROOT.rglob("pty-*"), ui.SOCK, ui.HOME / "private.sock"]:
                 if socket.is_socket():
