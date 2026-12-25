@@ -340,6 +340,10 @@ impl Backend {
         })
     }
     fn sync(&mut self, old: Cursor) -> Result<Changes> {
+        let panes = recipients(self.root.to_str().ok_or("Invalid workspace path")?);
+        self.snapshot(old, panes.into_iter().map(|(t, _)| t).collect())
+    }
+    fn snapshot(&mut self, old: Cursor, recipients: Vec<PaneTarget>) -> Result<Changes> {
         let mut cursor = Cursor::default();
         let mut apps = vec![];
         for (manifest, state) in self.registry.installed()? {
@@ -409,7 +413,7 @@ impl Backend {
                     ".mled",
                 ),
             ))?,
-            recipients: recipients(&root).into_iter().map(|(t, _)| t).collect(),
+            recipients,
             tasks: board::read(&board::file(&root)),
             projects,
             root,

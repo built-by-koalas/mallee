@@ -303,9 +303,11 @@ fn watch(
 }
 
 fn sample(backend: &mut Backend) -> Result<Vec<Update>> {
+    let panes = recipients(backend.root.to_str().ok_or("Invalid workspace path")?);
+    let targets = panes.iter().map(|(t, _)| t.clone()).collect();
     let Changes {
         workspace, apps, ..
-    } = backend.sync(Cursor::default())?;
+    } = backend.snapshot(Cursor::default(), targets)?;
     let workspace = workspace.ok_or("Missing initial workspace")?;
     let mut notices = Vec::new();
     let mut check = |app: Option<&str>, run: &factory::Run| {
@@ -341,12 +343,11 @@ fn sample(backend: &mut Backend) -> Result<Vec<Update>> {
             });
         }
     }
-    for target in &workspace.recipients {
-        let screen = crate::mux::capture(&target.pane);
-        if let Some(a) = crate::asks::on_pane(&target.pane, &target.provider, &screen) {
+    for (target, pane) in panes {
+        if let Some(q) = crate::sub::observe(&pane).1 {
             notices.push(Notice::Permission {
-                target: target.clone(),
-                prompt: crate::asks::describe(&a, &target.provider),
+                target,
+                prompt: workspace::prompt(&pane, &q),
             });
         }
     }

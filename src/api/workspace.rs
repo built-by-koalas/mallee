@@ -6,6 +6,27 @@ use std::path::Path;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Layout,
+    Keys,
+    SaveLayout {
+        settings: std::collections::BTreeMap<String, String>,
+    },
+    UndoLayout,
+    Screen {
+        target: super::PaneTarget,
+    },
+    Interrupt {
+        target: super::PaneTarget,
+    },
+    End {
+        target: super::PaneTarget,
+    },
+    Answer {
+        target: super::PaneTarget,
+        shown: String,
+        n: Option<Vec<u64>>,
+        text: Option<String>,
+    },
     Worktrees,
     New {
         branch: String,
@@ -97,8 +118,26 @@ pub enum Action {
     },
 }
 
-pub(super) fn jobs_in(wt: &str) -> Result<Vec<crate::job::Job>,String>{
- Ok(jobs::list()?.into_iter().filter(|j| j.run.wt == wt).collect())
+pub(super) fn jobs_in(wt: &str) -> Result<Vec<crate::job::Job>, String> {
+    Ok(jobs::list()?
+        .into_iter()
+        .filter(|j| j.run.wt == wt)
+        .collect())
+}
+
+pub(super) fn prompt(p: &crate::mux::Pane, q: &crate::sub::Question) -> Value {
+    let mut value = crate::asks::describe(&q.asks, &p.agent);
+    value["shown"] = json!(crate::asks::shown_id(
+        &p.id,
+        &p.agent,
+        &q.asks,
+        q.request.as_deref()
+    ));
+    value["custom"] = json!(q.custom);
+    if let Some(id) = &q.request {
+        value["request"] = json!(id);
+    }
+    value
 }
 
 impl Action {
@@ -112,7 +151,79 @@ impl Action {
                 .ok_or("Task no longer active")
         };
         let current = |name: &str, run: &str| jobs::current(wt, name, Some(run));
+        let find = |target: super::PaneTarget| {
+            super::recipients(wt)
+                .into_iter()
+                .find(|(t, _)| t == &target)
+                .map(|(_, p)| p)
+                .ok_or("Agent target changed")
+        };
         Ok(match self {
+            Self::Layout | Self::Keys | Self::SaveLayout { .. } | Self::UndoLayout => {
+                // Configuration validation and undo live in the CLI alongside the bindings.
+                let mut cli = std::process::Command::new(crate::executable().map_err(super::err)?);
+                match self {
+                    Self::Layout => {
+                        cli.args(["layout", "show"]);
+                    }
+                    Self::Keys => {
+                        cli.args(["keys", "show"]);
+                    }
+                    Self::SaveLayout { settings } => {
+                        cli.args(["layout", "set"]);
+                        for (key, value) in settings {
+                            cli.args([key, value]);
+                        }
+                    }
+                    Self::UndoLayout => {
+                        cli.args(["layout", "undo"]);
+                    }
+                    _ => unreachable!(),
+                }
+                let result = cli.current_dir(root).output().map_err(super::err)?;
+                if !result.status.success() {
+                    return Err(String::from_utf8_lossy(&result.stderr).trim().into());
+                }
+                Value::String(String::from_utf8(result.stdout).map_err(super::err)?)
+            }
+            Self::Screen { target } => {
+                let p = find(target)?;
+                let screen = crate::mux::capture(&p.id);
+                let question = crate::sub::observe(&p).1.map(|q| prompt(&p, &q));
+                p.current(&crate::mux::try_all_panes()?)?;
+                json!({"screen":screen,"question":question})
+            }
+            Self::Interrupt { target } => {
+                crate::sub::interrupt(&find(target)?)?;
+                Value::Null
+            }
+            Self::End { target } => {
+                use crate::sub::Stopped;
+                match crate::sub::stop_agent(&find(target)?, &[])? {
+                    Stopped::All => Value::Null,
+                    Stopped::Changed(_) => return Err("End the subagents first".into()),
+                    Stopped::Part(why) => return Err(why),
+                }
+            }
+            Self::Answer { target, shown, n, text } => {
+                let p = find(target)?;
+                crate::halt::asked(&p.id)?;
+                let q = crate::sub::observe(&p).1.ok_or("No question pending")?;
+                if !q.verified() || crate::asks::shown_id(&p.id, &p.agent, &q.asks, q.request.as_deref()).as_deref() != Some(&shown) {
+                    return Err("Question changed. Read it again.".into());
+                }
+                let reply = match (n, text) {
+                    (Some(ns), None) => {
+                        crate::asks::changes(&q.asks, &ns)?;
+                        crate::asks::Reply::Choices(ns)
+                    }
+                    (None, Some(t)) if q.custom && !t.trim().is_empty() => crate::asks::Reply::Words(t),
+                    _ => return Err("Choose an option or enter a reply".into()),
+                };
+                crate::sub::by_command(&p, &q.asks, q.request.as_deref(), &reply)?;
+                crate::sub::answer_shown(&p, &q, q.asks.ticked.clone(), reply)?;
+                Value::Null
+            }
             Self::Worktrees => json!(alone::worktrees(wt)),
             Self::New { branch, from, machine, prefix } => {
                 let spec = branch::WorktreeSpec { checkout: wt.into(), branch, from, prefix, machine, ..Default::default() };

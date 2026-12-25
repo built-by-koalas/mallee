@@ -485,3 +485,30 @@ fn team_routing_validates_before_loading_a_device() {
         assert_eq!(v["error"]["code"], "rejected", "{v}");
     }
 }
+
+#[test]
+fn layout_round_trip_uses_native_validation_and_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = Client::new(tmp.path());
+    let ws = |a: Value| json!({"op":"workspace","action":a});
+    let layout = ws(json!({"op":"layout"}));
+    let before = c.call(layout.clone());
+    let save = |n: &str| ws(json!({"op":"save_layout","settings":{"sidebar-width":n}}));
+    assert!(c.request(save("8")).get("error").is_some());
+    assert_eq!(c.call(layout.clone()), before);
+    c.call(save("43"));
+    assert!(
+        c.call(layout.clone())
+            .as_str()
+            .unwrap()
+            .contains("sidebar-width = 43")
+    );
+    c.call(ws(json!({"op":"undo_layout"})));
+    assert_eq!(c.call(layout), before);
+    assert!(
+        c.call(ws(json!({"op":"keys"})))
+            .as_str()
+            .unwrap()
+            .contains("[sidebar]")
+    );
+}
