@@ -12,6 +12,7 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 pub mod stream;
+pub mod rpc;
 pub const VERSION: u32 = 1;
 const METHODS: &[&str] = &[
     "hello",
