@@ -245,11 +245,19 @@ impl Backend {
         let cwd = dir.to_str().ok_or("Invalid checkout.")?;
         let roots = [cwd.to_owned()];
         let mut heads = None;
+        let mut active = None;
         let mut installed = None;
         let mut terminals = None;
         let mut runs = None;
         let mut exists = |tab: &Tab| -> Result<bool> {
             Ok(match tab {
+                // A just-started agent can have a pane address before it writes a transcript.
+                Tab::Thread(k) if k.id.starts_with("pane:") => {
+                    if active.is_none() {
+                        active = Some(self.side(side::group())?);
+                    }
+                    active.as_ref().is_some_and(|rows| rows.iter().any(|r| r.thread.as_ref() == Some(k)))
+                }
                 Tab::Thread(k) => heads
                     .get_or_insert_with(|| readers::list_all(&roots))
                     .iter()
