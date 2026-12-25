@@ -48,7 +48,7 @@ export interface World {
 
 export function apply(world: World, line: FromServer): World {
   switch (line.event) {
-    case "layout": return {...world,noticesOut:!!line.layout.notices?.out};
+    case "layout": return {...world,noticesOut:!!line.layout.notices?.out,...(world.newLayout&&line.layout.new_layout&&{vimKeys:!!line.layout.vim_keys})};
     case "hello": {
       const { newLayout: _, vimKeys: __, ...rest } = world;
       return { ...rest, os: line.os, ...(line.layout?.new_layout && { newLayout: true, noticesOut:!!line.layout.notices?.out, vimKeys: !!line.layout.vim_keys }) };

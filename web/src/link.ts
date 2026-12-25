@@ -3,6 +3,7 @@ import { TerminalSocket } from "./terminalSocket.ts";
 import { read, type Ask, type Calls, type FromServer, type Method, type Told, type Uploaded, type ThreadId } from "./wire.ts";
 
 export type Status =
+  | { at: "updated" }
   | { at: "connecting" }
   | { at: "up" }
   /** Since when nothing new can come, in ms. It tries again by itself. */
@@ -55,6 +56,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     let since: number | undefined;
     let tries = 0;
     let frame=false;
+    let version:string|undefined;
     let wake = (): void => {};
     let full = false;
     let alive = 0;
@@ -76,7 +78,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
 
     /** One connection, from its first line to its last. `key`: this one isn't good. `stopped`: mallee was ended there, and
      *  no key that is here helps. */
-    async function follow(): Promise<"again" | "key" | "stopped"> {
+    async function follow(): Promise<"again" | "key" | "stopped" | "updated"> {
       const stop = new AbortController();
       const cancel=()=>stop.abort();
       signal?.addEventListener("abort",cancel);
@@ -96,6 +98,8 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           const line = readable(text);
           if (!line) continue;
           if (line.event === "hello") {
+            if(frame && version!==undefined && version!==line.version)return "updated";
+            version=line.version;
             frame=!!line.layout?.new_layout;
             stream = line.stream;
             shells.connect();
@@ -131,6 +135,10 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
       while(!signal?.aborted) {
         const how = await follow();
         if(signal?.aborted)return;
+        if(how==="updated"){
+          hears.status({at:"updated"});
+          return;
+        }
         if (how !== "again") {
           if (how === "stopped") keys.length = 0;
           if (keys.length === 0) {

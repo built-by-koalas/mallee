@@ -70,6 +70,23 @@ if (process.env.FRAME_URL) {
       act({op:"worker",id,run:run.id,step:"fix",attempt:1,command:{complete:{output:"Search fixed"}}});
     }
     try{
+      if(process.env.BUILD_MODE==="states")await p.addInitScript(()=>{
+        const get=window.fetch;
+        let offline=false,changed=false,controller;
+        window.disconnectFixture=(mode)=>{
+          offline=mode==="offline";
+          changed=mode==="updated";
+          if(offline||changed)controller?.abort();
+          else window.dispatchEvent(new Event("focus"));
+        };
+        window.fetch=(input,init)=>{
+          if(input!=="/api/stream")return get(input,init);
+          if(offline)return Promise.reject(new TypeError("fixture disconnected"));
+          if(changed)return Promise.resolve(new Response(JSON.stringify({event:"hello",version:"test-update",stream:"test",host:"local",os:"mac",layout:{new_layout:true}})+"\n"));
+          controller=new AbortController();
+          return get(input,{...init,signal:AbortSignal.any([controller.signal,init.signal])});
+        };
+      });
       await p.setViewportSize({width,height:phone?844:width===1180?760:900});
       await p.goto(url.href);
       if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
@@ -81,8 +98,16 @@ if (process.env.FRAME_URL) {
       const probe=pop.getByRole("button",{name:/probe/});
       if(process.env.BUILD_MODE==="states"){
         await box.waitFor();
+        const lost=p.getByText("Not connected. Your words are kept. Trying again…",{exact:true});
+        await p.evaluate(()=>window.disconnectFixture("offline"));
+        await lost.waitFor();
         await box.fill("Keep these words");
+        await shot("disconnected");
+        assert(await p.locator("main .dock").getByRole("button",{name:"Send",exact:true}).first().isDisabled());
+        await p.evaluate(()=>window.disconnectFixture("online"));
+        await lost.waitFor({state:"hidden"});
         await p.waitForTimeout(650);
+        assert.equal(await box.inputValue(),"Keep these words");
         await p.keyboard.press("Control+k");
         const search=p.getByRole("dialog",{name:"Search",exact:true});
         const field=search.getByRole("textbox");
@@ -129,6 +154,9 @@ if (process.env.FRAME_URL) {
         await p.locator(".machine-row").first().click();
         await p.getByRole("button",{name:"Add a project"}).waitFor();
         await shot("machines");
+        await p.evaluate(()=>window.disconnectFixture("updated"));
+        await p.getByRole("button",{name:"Reload",exact:true}).waitFor();
+        await shot("updated");
         assert.deepEqual(errors,[]);
         console.log("Search, Settings, live edit and undo",width);
         await browser.close();

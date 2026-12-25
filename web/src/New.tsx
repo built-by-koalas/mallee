@@ -126,6 +126,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
           {!home && !frame && <Koala thinks={starting} />}
           {props.over}
           {!frame&&<h2>{prompt}</h2>}
+          {!up&&frame&&<p class="note" role="status">{disconnected}</p>}
           <div ref={boxRef} class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
             <Added files={box.files} onRemove={(id) => void desk.unadd(NEW, id)} />
             <span class="line-sign" aria-hidden="true"><Icon of="right" /></span>
@@ -159,7 +160,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
               </div>
               {adds === true && <Attach off={!up || starting} onAdd={take} />}
               {box.adding && <span class="count" role="status">Adding…</span>}
-              {!up && <span class="hint">{frame?disconnected:"Not connected. Your words are kept."}</span>}
+              {!up&&!frame&&<span class="hint">Not connected. Your words are kept.</span>}
               <Tip words={starting ? "Starting…" : "Start"} keys="↵" also={NEW_LINE}><button aria-label="Start" class={frame?"b sq":ready ? "b pri" : "b"} disabled={!ready} onClick={start}>{frame?<Icon of="send"/>:starting ? "Starting…" : "Start"}</button></Tip>
             </div>
           </div>
