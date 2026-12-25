@@ -1173,6 +1173,7 @@ steps=[
       await p.waitForTimeout(1400);
       assert(await warned());
       assert.match(await editor.innerText(),/unsaved/);
+      assert(await tab.isVisible(),"Keep the note visible until the conflict is resolved");
       await button("Take theirs").click();
       await p.locator("[data-new-layout]").waitFor({state:"detached"});
       assert.equal(network,false);

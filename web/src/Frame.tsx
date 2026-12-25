@@ -1,4 +1,5 @@
 import {Opening,SafePane} from "./ui/Pane.tsx";
+import {hasEdits} from "./editing.ts";
 import {failureText} from "./words.ts";
 import {SearchPanel,SettingsPanel} from "./find/Panels.tsx";
 import {Popup} from "./tells/Popup.tsx";
@@ -274,8 +275,12 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     if(id && id!==world.open?.thread)does.open(id,false);
   };
   useLayoutEffect(()=>{if(narrow)show(false)},[narrow,route]);
+  const shownRoute=useRef<Route|undefined>(undefined);
   useEffect(()=>{
     if(!up || !loaded)return;
+    // Reconnecting for a layout change must leave the editor's conflict controls in reach.
+    if(shownRoute.current===route&&hasEdits())return;
+    shownRoute.current=route;
     if(route.at==="new"){
       const draft=offered.current;
       offered.current=undefined;
