@@ -154,3 +154,5 @@ The pairing scene changes the editor in the terminal and then in Chromium, runs 
 ### Drafts in New layout
 
 Opening another app saves your draft, including invalid text. Open the app again to continue. Undo restores the exact earlier text for up to 50 edits. Installing clears undo for that draft. Review the permissions and providers in the installation preview. Installation never starts a run. Existing jobs keep their own definition.
+
+Graph edits keep the existing TOML text outside the fields being changed. Moving a step beside another gives it the same dependencies and makes later steps wait for both. The entry step must run alone. A suggestion sends the draft and your request to a single Claude turn with tools disabled. Only a list of step edits can be previewed. Apply saves them as a single undoable change.

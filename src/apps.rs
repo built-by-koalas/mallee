@@ -1,7 +1,8 @@
 //! Local applications. Installed definitions are snapshots, never executable code.
 mod agent;
+pub(crate) use agent::suggest;
 mod builder;
-pub use builder::{Draft, Edit, GUIDE, Installing, Problem};
+pub use builder::{Draft, Edit, GUIDE, Installing, Problem, Field, Spot, StepKind};
 mod repository;
 pub use repository::{RepositoryRun, Work};
 mod sdk;

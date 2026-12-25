@@ -1,4 +1,6 @@
 //! Project a saved run or a read-only start card into the same dependency rows.
+mod suggest;
+pub use suggest::Suggestion;
 use super::{Backend, State, ThreadKey, side, stamp};
 use crate::{
     apps,

@@ -897,6 +897,14 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "suggest") {
+      const result:Calls["suggest"]["result"] = {id:"sample",words:"I'd add a decision.",edits:[{op:"add_step",factory:"work",kind:"decision",at:"end"}],rows:[[{id:"review-1",name:"Decision",kind:"question",by:"You",line:"Approve this work?",state:"idle",attempts:[],can:[]}]],back:[]};
+      return {result} as Told<M>;
+    }
+    if (method === "apply") {
+      const result:Calls["apply"]["result"] = {revision:2,source:"",original:"",problems:[],undo_count:1};
+      return {result} as Told<M>;
+    }
     if (method === "installing") {
       const result: Calls["installing"]["result"] = {added:["Lint"],removed:[],changed:[],reordered:[],may_run:["npm run lint"],may_use:["claude","codex"],new_permissions:[],running:1};
       return {result} as Told<M>;

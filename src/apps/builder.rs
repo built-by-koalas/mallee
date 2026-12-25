@@ -1,6 +1,8 @@
 //! A shared draft has its own revision and never writes over the original app folder.
 use super::*;
+mod steps;
 use crate::factory::{Pick, Screen, app::Action as Step};
+pub use steps::{Field, Spot, StepKind};
 const BLANK: &str = "version = 1\nid = \"my-app\"\nname = \"My app\"\nentry = \"home\"\npermissions = [\"records\"]\nfactories = []\npages = [{id=\"home\",title=\"Home\",fields=[\"notes\"]}]\n";
 const STARTER: &str = include_str!("../../examples/apps/brief/mallee.toml");
 pub const GUIDE: &str = "Use mallee apps draft to read the shared draft JSON. Edit only its source (TOML). Pipe the complete TOML to mallee apps save REVISION. On conflict, re-read and reconcile. Do not install or run live work. Version 1 uses id, name, entry, permissions (records and factories, plus the matching permission for each provider), pages and factories. Pages have id, title, fields, actions (factory IDs) and layout (list, board, timeline, evidence). Factories have id, title, retries (0-2), steps. Each step has id, title, owner, action (compose, require, worker for external submission, claude/codex/pi for automatic text generation, review), text, optional back (earlier step id). Use lowercase IDs. Include factories = [] if none. Compose uses {title}, {source}, {previous}, {feedback}.";
@@ -17,6 +19,8 @@ pub struct Draft {
     pub problems: Option<Vec<Problem>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Problem {
@@ -35,6 +39,56 @@ struct Saved {
 }
 
 impl Draft {
+    fn assign(&mut self, factory: &str, step: &str, agent: Step) -> Result<()> {
+        let mut m = Manifest::parse(&self.source)?;
+        let i = m
+            .factories
+            .iter()
+            .position(|f| f.id == factory)
+            .ok_or("Unknown factory")?;
+        let j = m.factories[i]
+            .steps
+            .iter()
+            .position(|s| s.id == step)
+            .ok_or("Unknown step")?;
+        let old = m.factories[i].steps[j].action;
+        if !old.assignable() || !agent.assignable() {
+            return Err("Only worker steps can be assigned".into());
+        }
+        let mut doc = self.source.parse::<toml_edit::DocumentMut>().map_err(err)?;
+        let action = &mut doc["factories"][i]["steps"][j]["action"];
+        let decor = action.as_value().ok_or("Missing action")?.decor().clone();
+        let mut value = toml_edit::Value::from(agent.provider().unwrap_or("worker"));
+        *value.decor_mut() = decor;
+        *action = toml_edit::Item::Value(value);
+        if old != agent
+            && let Some(table) = doc["factories"][i]["steps"][j].as_table_like_mut()
+        {
+            table.remove("model");
+        }
+        m.factories[i].steps[j].action = agent;
+        let permissions = doc["permissions"]
+            .as_array_mut()
+            .ok_or("Missing permissions")?;
+        if let Some(previous) = old.provider()
+            && !m
+                .factories
+                .iter()
+                .flat_map(|f| &f.steps)
+                .any(|s| s.action == old)
+        {
+            permissions.retain(|p| p.as_str() != Some(previous));
+        }
+        if let Some(name) = agent.provider()
+            && !permissions.iter().any(|p| p.as_str() == Some(name))
+        {
+            permissions.push(name);
+        }
+        self.source = doc.to_string();
+        Manifest::parse(&self.source)?;
+        Ok(())
+    }
+
     fn describe(&mut self, count: usize) {
         self.undo_count = Some(count);
         let mut problems = Vec::new();
@@ -92,12 +146,33 @@ impl Default for Draft {
             original: String::new(),
             problems: None,
             undo_count: None,
+            notes: vec![],
         }
     }
 }
-#[derive(Deserialize, Serialize, Debug)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
+    AddStep {
+        factory: String,
+        kind: StepKind,
+        at: Spot,
+    },
+    MoveStep {
+        factory: String,
+        step: String,
+        at: Spot,
+    },
+    RemoveStep {
+        factory: String,
+        step: String,
+    },
+    SetStep {
+        factory: String,
+        step: String,
+        field: Field,
+        value: String,
+    },
     Assign {
         factory: String,
         step: String,
@@ -350,59 +425,21 @@ impl Registry {
             .map_err(err)?;
         }
 
+        d.notes.clear();
         match op {
-            Edit::Assign {
-                factory,
-                step,
-                agent,
-            } => {
-                let mut m = Manifest::parse(&d.source)?;
-                let i = m
-                    .factories
-                    .iter()
-                    .position(|f| f.id == factory)
-                    .ok_or("Unknown factory")?;
-                let j = m.factories[i]
-                    .steps
-                    .iter()
-                    .position(|s| s.id == step)
-                    .ok_or("Unknown step")?;
-                let old = m.factories[i].steps[j].action;
-                if !old.assignable() || !agent.assignable() {
-                    return Err("Only worker steps can be assigned".into());
+            Edit::AddStep { .. }
+            | Edit::MoveStep { .. }
+            | Edit::RemoveStep { .. }
+            | Edit::SetStep { .. } => {
+                if !layout {
+                    return Err("Enable New layout first.".into());
                 }
-                let mut doc = d.source.parse::<toml_edit::DocumentMut>().map_err(err)?;
-                let action = &mut doc["factories"][i]["steps"][j]["action"];
-                let decor = action.as_value().ok_or("Missing action")?.decor().clone();
-                let mut value = toml_edit::Value::from(agent.provider().unwrap_or("worker"));
-                *value.decor_mut() = decor;
-                *action = toml_edit::Item::Value(value);
-                if old != agent
-                    && let Some(table) = doc["factories"][i]["steps"][j].as_table_like_mut()
-                {
-                    table.remove("model");
+                d.change(&op)?;
+                if d.source.len() > 1_048_576 {
+                    return Err("Draft exceeds 1 MiB".into());
                 }
-                m.factories[i].steps[j].action = agent;
-                let permissions = doc["permissions"]
-                    .as_array_mut()
-                    .ok_or("Missing permissions")?;
-                if let Some(previous) = old.provider()
-                    && !m
-                        .factories
-                        .iter()
-                        .flat_map(|f| &f.steps)
-                        .any(|s| s.action == old)
-                {
-                    permissions.retain(|p| p.as_str() != Some(previous));
-                }
-                if let Some(name) = agent.provider()
-                    && !permissions.iter().any(|p| p.as_str() == Some(name))
-                {
-                    permissions.push(name);
-                }
-                d.source = doc.to_string();
-                Manifest::parse(&d.source)?;
             }
+            Edit::Assign { .. } => d.change(&op)?,
             Edit::Save { source } => {
                 if source.len() > 1_048_576 {
                     return Err("Draft exceeds 1 MiB".into());

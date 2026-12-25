@@ -44,6 +44,8 @@ const METHODS: &[&str] = &[
     "graph_start",
     "graph_control",
     "installing",
+    "suggest",
+    "apply",
     "actions",
     "do",
     "panes",
@@ -183,6 +185,8 @@ pub enum Command {
     },
     Draft,
     Installing { revision: u64 },
+    Suggest { revision: u64, words: String },
+    Apply { id: String },
     Edit {
         revision: u64,
         edit: apps::Edit,
@@ -419,6 +423,7 @@ pub enum Reply {
     Run(Box<factory::Run>),
     Draft(apps::Draft),
     Installing(apps::Installing),
+    Suggestion(graph::Suggestion),
     Simulation(apps::Snapshot),
     Preview { stamp: String },
     State(apps::Snapshot),
@@ -770,6 +775,8 @@ impl Backend {
                     .ok_or("Unknown thread")?;
                 Reply::Turns(readers::read(&c))
             }
+            Command::Suggest { revision, words } => Reply::Suggestion(self.suggest(revision, words)?),
+            Command::Apply { id } => Reply::Draft(self.apply_suggestion(&id)?),
             Command::Installing { revision } => Reply::Installing(self.registry.installing(revision)?),
             Command::Draft => Reply::Draft(self.registry.draft(None)?),
             Command::Edit { revision, edit } => {

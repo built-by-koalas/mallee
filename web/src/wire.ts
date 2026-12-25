@@ -499,9 +499,15 @@ export interface Sent {
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
 export type DraftProblem = { step:string; field:string; words:string };
-export type AppDraft = {problems?:DraftProblem[];undo_count?:number;source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
+export type AppDraft = {notes?:string[];problems?:DraftProblem[];undo_count?:number;source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
 export type AppAgent = "worker"|"claude"|"codex"|"pi";
-export type DraftEdit = {op:"assign";factory:string;step:string;agent:AppAgent} | {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
+export type StepSpot = {before:string}|{after:string}|{beside:string}|"end";
+export type StepEdit =
+  | {op:"add_step";factory:string;kind:"agent"|"decision";at:StepSpot}
+  | {op:"move_step";factory:string;step:string;at:StepSpot}
+  | {op:"remove_step";factory:string;step:string}
+  | {op:"set_step";factory:string;step:string;field:"name"|"owner"|"text"|"back";value:string};
+export type DraftEdit = StepEdit | {op:"assign";factory:string;step:string;agent:AppAgent} | {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
 export type AppPage = { id: string; title: string; text: string; layout: "board" | "list" | "timeline" | "evidence"; fields: string[]; actions: string[] };
 export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: AppAgent|"compose"|"review"|"require"; text: string; owner: string; back?: string | null }[] };
 export type LocalApp = { id: string; name: string; entry: string; permissions: string[]; pages: AppPage[]; factories: AppFactory[] };
@@ -708,6 +714,8 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   apps: { params: Record<string, never>; result: LocalApp[] };
+  suggest: {params:{revision:number;words:string};result:{id:string;words:string;edits:DraftEdit[];rows:Graph["rows"];back:Graph["back"]}};
+  apply: {params:{id:string};result:{revision:number;source:string;original:string;problems:DraftProblem[];undo_count:number}};
   installing: {params:{revision:number};result:{added:string[];removed:string[];changed:string[];reordered:string[];may_run:string[];may_use:string[];new_permissions:string[];running:number}};
   app_draft: { params: {failure?: boolean;fields?: Record<string,string>}; result: AppDraft };
   app_edit: { params: {revision:number;edit:DraftEdit}; result: AppDraft };

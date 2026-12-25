@@ -327,3 +327,14 @@ Read one attempt with `story` and `of: {"kind":"step","run":"app-0123456789abcde
 Read `draft` (`app_draft` on the web). `problems` lists step, field and words for each issue. An empty step identifies the source as a whole. Use the current revision for each `edit` (`app_edit` on the web). Opening another app saves the current work and its undo history. Reopening it returns a fresh revision. On conflict, reload before sending any more edits.
 
 Send `{"op":"installing","revision":3}` before offering Install. Both transports return added, removed, changed and reordered step titles, may_run, may_use, new_permissions and a count of running jobs. This starts nothing. To confirm, send `{"op":"edit","revision":3,"edit":{"op":"install"}}` with the same revision. An invalid draft or a changed revision prevents installation.
+
+Use `edit` with a factory ID and one of these operations. The first addition in a blank app makes the factory and links its page.
+
+- `{"op":"add_step","factory":"work","kind":"agent","at":"end"}`
+- `{"op":"move_step","factory":"work","step":"worker-2","at":{"beside":"worker-3"}}`
+- `{"op":"set_step","factory":"work","step":"worker-1","field":"name","value":"Plan"}`
+- `{"op":"remove_step","factory":"work","step":"worker-2"}`
+
+A position can also be `{"before":"id"}` or `{"after":"id"}`. Set name, owner, text or back. Use assign for agents. A decision is kind `decision`. Show notes about removed references. Read graph with `of: {draft: {app, factory}}` to draw the rows.
+
+Send `suggest` with revision and words to get id, words, edits, rows and back. Only the current process holds the last 16 suggestions. Discard by leaving it unapplied. Send `apply` with that id to save one edit and receive the updated draft. Both calls are also available under those names on the web. Applying never installs. Ask again if the draft changed.

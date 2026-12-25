@@ -2159,3 +2159,91 @@ fn builder_install_preview_matches_the_reviewed_revision() {
     assert!(a.request(json!({"op":"edit","revision":3,"edit":{"op":"install"}}))["error"].is_object());
     assert_eq!(a.call(json!({"op":"installing","revision":4}))["changed"], json!([]));
 }
+
+#[test]
+fn builder_changes_graph_without_clients_rewriting_toml() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    let mut a = Client::at(&root, root.parent().unwrap());
+    let mut b = Client::at(&root, root.parent().unwrap());
+    let request = |revision:u64, edit:Value| json!({"op":"edit","revision":revision,"edit":edit});
+    let source = "# preserve this\nversion = 1\nid = \"my-app\"\nname = 'Project' # exact name\nentry = \"home\"\npermissions = [\"records\"]\nfactories = []\npages = [{id=\"home\",title=\"Home\",fields=[\"notes\"]}]\n";
+    a.call(request(0,json!({"op":"save","source":source})));
+    let add = |kind:&str,at:Value| json!({"op":"add_step","factory":"work","kind":kind,"at":at});
+    let edits = [
+        add("agent",json!("end")),
+        add("decision",json!("end")),
+        add("agent",json!({"before":"review-1"})),
+        add("agent",json!({"beside":"worker-2"})),
+        json!({"op":"set_step","factory":"work","step":"worker-3","field":"name","value":"Lint"}),
+        json!({"op":"move_step","factory":"work","step":"worker-3","at":{"after":"worker-1"}}),
+        json!({"op":"remove_step","factory":"work","step":"worker-3"}),
+    ];
+    let graph = json!({"op":"graph","of":{"draft":{"app":"my-app"}}});
+    for (i, edit) in edits.iter().enumerate() {
+        let saved = a.call(request(i as u64+1,edit.clone()));
+        let text = saved["source"].as_str().unwrap();
+        assert!(text.contains("name = 'Project' # exact name") && text.starts_with("# preserve this"),"{text}");
+        assert_eq!(saved["problems"], json!([]), "{text}");
+        let g = b.call(graph.clone());
+        assert_eq!(g["revision"],(i+2).to_string());
+        match i {
+            4 => assert_eq!(g["rows"][1][1]["name"],"Lint"),
+            5 => assert_eq!(g["rows"][2][0]["id"],"worker-2"),
+            6 => assert!(!saved["notes"].as_array().unwrap().is_empty()),
+            _ => {}
+        }
+    }
+    let mut draft = Value::Null;
+    for i in 0..edits.len() {
+        draft = b.call(request((i+1+edits.len()) as u64,json!({"op":"undo"})));
+    }
+    assert_eq!(draft["source"],source);
+}
+
+#[test]
+fn builder_suggestions_are_read_only_until_applied_once() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    std::fs::write(home.path().join("claude"), r#"#!/bin/sh
+case "$*" in *"--safe-mode --tools  --strict-mcp-config --no-session-persistence"*) ;; *) exit 1;; esac
+cat >> "$HOME/prompts"
+echo >> "$HOME/prompts"
+cat "$HOME/output"
+"#).unwrap();
+    let emit = |edits: Value| std::fs::write(home.path().join("output"),
+        json!({"is_error":false,"result":edits.to_string()}).to_string()).unwrap();
+    let mut a = Client::at(&root,root.parent().unwrap());
+    let mut b = Client::at(&root,root.parent().unwrap());
+    let original = a.call(json!({"op":"draft"}));
+    let ask = json!({"op":"suggest","revision":0,"words":"Draft the article and check it."});
+    emit(json!([{"op":"install"}]));
+    assert!(a.request(ask.clone())["error"].to_string().contains("only step edits"));
+    emit(json!([
+        {"op":"add_step","factory":"work","kind":"agent","at":"end"},
+        {"op":"set_step","factory":"work","step":"worker-1","field":"name","value":"Draft"},
+        {"op":"assign","factory":"work","step":"worker-1","agent":"pi"},
+        {"op":"add_step","factory":"work","kind":"decision","at":"end"}
+    ]));
+    let p = a.call(ask.clone());
+    assert_eq!(p["rows"][0][0]["name"],"Draft");
+    assert_eq!(p["rows"][1][0]["kind"],"question");
+    assert_eq!(b.call(json!({"op":"draft"})),original);
+    let apply = json!({"op":"apply","id":p["id"]});
+    assert_eq!(a.call(apply.clone())["undo_count"],1);
+    assert!(a.request(apply)["error"].is_object());
+    let preview = b.call(json!({"op":"installing","revision":1}));
+    assert_eq!(preview["may_use"],json!(["pi"]));
+    assert_eq!(preview["new_permissions"],json!(["records","factories","pi"]));
+    assert!(b.call(json!({"op":"sync"}))["apps"].as_array().unwrap().is_empty());
+    assert_eq!(b.call(json!({"op":"edit","revision":1,"edit":{"op":"undo"}}))["source"],original["source"]);
+    let pending = a.call(json!({"op":"suggest","revision":2,"words":"Draft the article and check it."}));
+    b.call(json!({"op":"edit","revision":2,"edit":{"op":"starter"}}));
+    assert!(a.request(json!({"op":"apply","id":pending["id"]}))["error"].to_string().contains("changed meanwhile"));
+    let prompts = std::fs::read_to_string(home.path().join("prompts")).unwrap();
+    assert_eq!(prompts.matches("Draft the article and check it.").count(),3);
+}
