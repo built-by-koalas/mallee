@@ -131,7 +131,8 @@ export function App({ world, status, route, projects, listed, came, now, does }:
           ? <SecondConversation source={source} key={id} parent={does} thread={id} now={now}/>
           : <Page {...{world,now,does,up,source}} thread={id} />}
           begin={(draft,began) => <New key={draft.id} project={draft.project??undefined} {...(draft.provider&&{provider:draft.provider})} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={params=>does.start(params,began)} />}
-          content={page => page === "empty" && none && listed && projects.length===0 ?
+          content={page => page === "unlisted" && open ? <Page {...{world, now, does, up}} thread={open.thread} />
+            : page === "empty" && none && listed && projects.length===0 ?
             <div class="pane-state"><h2>No projects yet</h2>
               <p>A project is a folder your agents work in. It doesn't need git.</p>
               <button class="b" disabled={!up} onClick={()=>setAdds(true)}>Open a folder</button>

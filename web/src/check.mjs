@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","large-search","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","gone-link","large-search","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -228,6 +228,23 @@ if (process.env.FRAME_URL) {
         assert.equal(await draft.inputValue(),"Keep this after switching");
         assert.deepEqual(errors,[]);
         console.log("Empty workspace to first reply",width);
+        await browser.close();
+        process.exit(0);
+      }
+      if(process.env.BUILD_MODE==="gone-link"){
+        await p.locator(".frame-pane").first().waitFor({timeout:15000});
+        if(phone)await button("Show sidebar").first().click();
+        await side.getByRole("button",{name:/Empty search returns everything/}).first().click();
+        await p.locator("main .dock textarea").first().waitFor();
+        await p.goto(new URL("/t/claude%3Amissing-thread",url).href);
+        await p.getByText("That isn't here any more.",{exact:true}).waitFor({timeout:9000});
+        await shot("gone-link");
+        const back=p.getByRole("button",{name:"Back",exact:true});
+        if(phone)await back.click();else await back.press("Enter");
+        await p.waitForURL(u=>u.pathname==="/");
+        await p.locator("main .dock textarea").first().waitFor({timeout:9000});
+        assert.deepEqual(errors,[]);
+        console.log("Missing thread link returned to workspace",width);
         await browser.close();
         process.exit(0);
       }

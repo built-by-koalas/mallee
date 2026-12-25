@@ -160,6 +160,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const pending=useRef<{draft:Extract<PaneTab,{kind:"begin"}>;checkout:string;thread:string}|undefined>(undefined);
   const row=rows.find(r=>r.address===requested);
   const key=row?.thread;
+  const unlisted=(route.at==="thread"||route.at==="changes")&&!key&&world.open?.thread===route.thread;
   const project=route.at==="new"||route.at==="list"?route.project:undefined;
   const checkout=route.at==="new"&&project?.startsWith("/")?project:rows.find(r=>project && (r.name===project||r.project===project))?.project ?? key?.cwd ??
     state?.checkout ?? rows.find(r=>r.thread?.cwd===local.get("frame-checkout"))?.thread?.cwd ??
@@ -272,9 +273,9 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     const id=owner(pane?.tabs[pane.current],rows)?.address;
     if(id && id!==world.open?.thread)does.open(id,false);
   };
+  useLayoutEffect(()=>{if(narrow)show(false)},[narrow,route]);
   useEffect(()=>{
     if(!up || !loaded)return;
-    if(narrow)show(false);
     if(route.at==="new"){
       const draft=offered.current;
       offered.current=undefined;
@@ -297,6 +298,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       if(doc&&doc.address===requested)choose(doc.tab);
       else focusRight(false);
     } else if(route.at==="list")change(checkout,undefined,restore);
+    if(unlisted){focusRight(false);return}
     if(route.at==="changes"||route.at==="usage"||route.at==="apps"||route.at==="inbox"||route.at==="machines"){
       change(checkout,{action:"open",tab:{kind:"page",page:route.at}},restore);
       choosePage(false); focusRight(true);
@@ -676,7 +678,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         void reviewFile(files,(fileIndex+files.length+(e.key==="ArrowDown"?1:-1))%files.length);
       }}
       style={drawing.across!==undefined&&!zoom&&!focus?{flex:"0 0 "+drawing.across+"px"}:{}} data-split={panes?.left.split}>
-      {sections(false)}
+      {unlisted && (world.open?.refused || (loaded && world.open?.state)) ? content("unlisted")
+        : unlisted && !panes ? <Opening text="Opening the thread…"/> : sections(false)}
     </main>
     {picking&&<FocusMenu choices={choices} choose={mode=>void chooseFocus(mode)} cancel={()=>pick(false)}/>}
     {focus==="review"&&(wide>720||showFiles)&&<div class="focus-files" role="group" aria-label="Changed files">
