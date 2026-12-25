@@ -118,6 +118,17 @@ if (process.env.FRAME_URL) {
         await p.getByText("Done: Go on from where you stopped.",{exact:true}).first().waitFor();
         await resume.waitFor({state:"hidden"});
         assert.equal(await draft.inputValue(),"Keep my next question");
+        const {writeFileSync}=await import("node:fs");
+        writeFileSync(process.env.FIXTURE_LIMIT,"yes");
+        await draft.press("Enter");
+        const another=button("Go on with another agent");
+        await another.waitFor({timeout:12000});
+        await draft.fill("Keep this after switching");
+        await shot("limit");
+        await another.click();
+        await p.getByRole("dialog",{name:"Switch",exact:true}).waitFor();
+        await p.keyboard.press("Escape");
+        assert.equal(await draft.inputValue(),"Keep this after switching");
         assert.deepEqual(errors,[]);
         console.log("Empty workspace to first reply",width);
         await browser.close();

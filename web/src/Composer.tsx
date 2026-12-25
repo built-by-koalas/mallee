@@ -265,7 +265,10 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
         {box.takes.some((t) => t.off) && <span class="hidden">{OFF}</span>}
         {box.told !== undefined && <p class="note told">{box.told} <button class="tic" aria-label="Close this" title="Close this" onClick={() => desk.seen(thread)}><Icon of="close" /></button></p>}
       </div>
-      <div role="status">{state?.limit !== undefined && !works && <p class={state.limit.over ? "note" : "note bad"}>{state.limit.says.charAt(0).toUpperCase() + state.limit.says.slice(1)}</p>}</div>
+      <div role="status">{state?.limit !== undefined && !works && <p class={state.limit.over ? "note" : "note bad"}>{state.limit.says.charAt(0).toUpperCase() + state.limit.says.slice(1)}
+        {desk.newLayout && !state.limit.over && switcher && !two && !state.asks &&
+          <button type="button" class="b" disabled={!up} aria-haspopup="dialog" onClick={()=>setSwitches(true)}>Go on with another agent</button>}
+      </p>}</div>
       {box.queue.length > 0 && (
         <ul class="queue" aria-label="Waiting to be sent">
           {box.queue.map((w) => (
