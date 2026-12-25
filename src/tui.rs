@@ -404,8 +404,27 @@ pub fn save(text: &str, before: &Layout, after: &Layout) -> Result<(), String> {
 fn save_locked(text: &str, saved: String) -> Result<(), String> {
     let previous = config_file("tui.toml").exists().then(|| text.to_owned());
     let undo = Undo { previous, saved };
+    // Replacing the layout can still fail after its undo record was written.
+    let record = config_file("tui.undo.json");
+    if record.is_symlink() { return Err("Edit the linked tui.undo.json directly".into()); }
+    let backup = if record.try_exists().map_err(|e| e.to_string())? {
+        if !record.is_file() { return Err("Expected a regular layout backup".into()); }
+        let dir = tempfile::tempdir_in(record.parent().unwrap()).map_err(|e| e.to_string())?;
+        fs::copy(&record, dir.path().join("undo")).map_err(|e| e.to_string())?;
+        Some(dir)
+    } else { None };
     replace("tui.undo.json", &serde_json::to_vec(&undo).map_err(|e| e.to_string())?)?;
-    replace("tui.toml", undo.saved.as_bytes())
+    if let Err(error) = replace("tui.toml", undo.saved.as_bytes()) {
+        if let Some(dir) = backup {
+            if let Err(e) = fs::rename(dir.path().join("undo"), &record) {
+                return Err(format!("{error}. Could not restore undo: {e}. Backup in {}", dir.keep().display()));
+            }
+        } else {
+            fs::remove_file(record).map_err(|e| format!("{error}. Could not remove unused undo: {e}"))?;
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn previous(text: &str) -> Result<Option<String>, String> {

@@ -673,11 +673,11 @@ impl Backend {
             Command::Find {words,place,limit} => self.find(words,place,limit)?,
             Command::Settings { words } => self.settings(words)?,
             Command::Set { id, value } => {
-                crate::tui::settings::set(id,value)?;
+                crate::tui::settings::set(id,value).map_err(failure::setting_error)?;
                 self.settings(None)?
             }
             Command::UndoSetting => {
-                crate::tui::settings::restore()?;
+                crate::tui::settings::restore().map_err(failure::setting_error)?;
                 self.settings(None)?
             }
             Command::GraphControl { run, revision, action } =>
