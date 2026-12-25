@@ -29,7 +29,8 @@ export type Panes = { revision:number; left:PaneSide; right:PaneSide; right_open
 export type PaneReply = { panes:Panes; stale:boolean };
 export type PaneRoom = {unit:"cells"|"pixels";width:number;height:number};
 export type ActionWhere = {checkout:string; thread?:ThreadKey;tab?:PaneTab;sides:1|2;room?:PaneRoom};
-export type FrameAction = {id:string;name:string;group:string;menu:"space"|"q"|"none";key:string;leader:string;aliases:string[];blocked:string|null;screen:boolean;target:string|null};
+export type FocusChoice = {mode:"everything"|"prompt"|"code"|"review";name:string;note:string};
+export type FrameAction = {choices?:FocusChoice[];id:string;name:string;group:string;menu:"space"|"q"|"none";key:string;leader:string;aliases:string[];blocked:string|null;screen:boolean;target:string|null};
 export type SideGroup = "project" | "state";
 export type StorySay = {
   step?:{app:string;record:string;target:{thread:string;run:string;step:string;attempt:number;revision:number}};
@@ -506,7 +507,7 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
-  offers: {params:{checkout:string;thread?:ThreadKey;side:"left"|"right";words:string};result:Offer[]};
+  offers: {params:{checkout:string;thread?:ThreadKey;side:"left"|"right"|"review";words:string};result:Offer[]};
   open_offer: {params:{checkout:string;opens:Opens};result:PaneTab};
   editor: {params:{checkout?:string;tab:string};result:EditorPlace|null};
   story: {params:{of:StoryOf;before?:string;limit:number};result:{items:StoryItem[];more:boolean;usage:{name:string;used_percent:number}|null}};
@@ -813,6 +814,7 @@ export function read<T>(json: string): T {
 
 export type FactoryKey = {run: string; step: string; attempt: number; inputs: string};
 export type FactoryRun = {
+  origin_thread?:ThreadKey;
   id: string; project: string; title: string; goal: string;
   steps: {title: string; owner: string; passed: boolean; skipped: boolean; current: boolean; back: string | null}[];
   ask: {

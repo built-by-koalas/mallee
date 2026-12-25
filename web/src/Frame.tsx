@@ -7,11 +7,12 @@ import { move } from "./motion.ts";
 import { Icon } from "./Marks.tsx";
 import type { Route } from "./route.ts";
 import { TerminalPane } from "./Shell.tsx";
+import { FocusMenu, FocusQuestion, EditorContext } from "./Focus.tsx";
 import { Offers } from "./Offers.tsx";
 import { Projects } from "./Sidebar.tsx";
 import { local } from "./store.ts";
 import { owner, TabRow, title } from "./TabRow.tsx";
-import type { ActionWhere, FrameAction, Calls, Panes, PaneTab, SideGroup, SideRow, TerminalTab } from "./wire.ts";
+import type { ActionWhere, FrameAction, FactoryRun, FocusChoice, EditorPlace, Offer, Calls, Panes, PaneTab, SideGroup, SideRow, TerminalTab } from "./wire.ts";
 import type { World } from "./world.ts";
 import { sharedMode } from "./talk/Mode.tsx";
 import "./frame.css";
@@ -19,12 +20,12 @@ import "./conversation.css";
 
 type Action = Calls["pane_action"]["params"]["action"];
 type Props = {
-  world:World; route:Route; does:Does; up:boolean; narrow:boolean;
+  runs:FactoryRun[]; world:World; route:Route; does:Does; up:boolean; narrow:boolean;
   conversation:(thread:string,second:boolean,source:Extract<PaneTab,{kind:"thread"}>)=>ComponentChildren;begin:(draft:Extract<PaneTab,{kind:"begin"}>,began:(thread:string)=>void)=>ComponentChildren;
   content:(name:string)=>ComponentChildren;
 };
 
-export function Frame({world,route,does,up,narrow,conversation,begin,content}:Props) {
+export function Frame({runs,world,route,does,up,narrow,conversation,begin,content}:Props) {
   const [sidebar,show]=useState(()=>!narrow && local.get("frame-side")!=="hidden");
   const [catalog,setRows]=useState<SideRow[]>();
   const rows=catalog??[];
@@ -48,21 +49,30 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const offered=useRef<Extract<PaneTab,{kind:"begin"}>|undefined>(undefined);
   const [chooser,choosePage]=useState(false);
   const [reload,refresh]=useState(0);
-  const [focus,focusMode]=useState(false);
+  const [focus,focusMode]=useState<false|"prompt"|"code"|"review">(false);
+  const [picking,pick]=useState(false);
+  const [files,setFiles]=useState<Offer[]>([]);
+  const [fileIndex,selectFile]=useState(0);
+  const [showFiles,revealFiles]=useState(false);
+  const inCode=focus==="code"||focus==="review";
   const [actions,list]=useState<FrameAction[]>([]);
+  const choices=actions.find(a=>a.id==="pane.focus")?.choices??[];
   const group=rows[0]?.kind==="heading"?"state":"project";
   const panes=state?.panes;
   const left=panes?.left.panes[panes.left.front], other=panes?.right.panes[panes.right.front];
   const active=left?.tabs[left.current], current=other?.tabs[other.current];
   const selected=owner(active,rows);
+  const source=selected?.thread;
+  const waiting=inCode&&source?runs.find(run=>run.ask&&run.origin_thread?.id===source.id&&
+    run.origin_thread.agent===source.agent&&run.origin_thread.cwd===source.cwd):undefined;
   const requested=route.at==="thread" || route.at==="changes" ? route.thread : world.open?.thread;
   const address=selected?.address ?? requested;
   const visible=sidebar&&!focus&&!zoom;
   const room={unit:"pixels" as const,width:Math.max(0,wide-(visible&&!narrow?288:0)),height:high};
   const single=narrow || wide-(visible?288:0)<860;
-  const opened=!!panes?.right_open&&!focus;
-  const showRight=opened && (zoom?right:!single||right);
-  const showLeft=zoom?!right:!single||!showRight;
+  const opened=inCode||!!panes?.right_open&&!focus;
+  const showRight=inCode||opened && (zoom?right:!single||right);
+  const showLeft=focus?true:zoom?!right:!single||!showRight;
   const drawing=layout(panes,room.width,high,!single&&opened,opened);
   const primary=panes?.left.panes[0];
   const primaryId=owner(primary?.tabs[primary.current],rows)?.address;
@@ -127,7 +137,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const checkout=rows.find(r=>project && (r.name===project||r.project===project))?.project ?? key?.cwd ??
     state?.checkout ?? rows.find(r=>r.thread?.cwd===local.get("frame-checkout"))?.thread?.cwd ??
     rows.find(r=>r.project)?.project ?? "koala";
-  const [shells,report]=useState<(TerminalTab & {unsaved:boolean})[]>([]);
+  const [shells,report]=useState<(TerminalTab & {unsaved:boolean;place?:EditorPlace})[]>([]);
   const watching=opened&&panes?.right.panes.some(p=>p.tabs.some(t=>t.kind==="terminal"));
   useEffect(()=>{
     if(!up||!watching)return;
@@ -138,7 +148,8 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       if("result" in reply){
         const tabs=await Promise.all(reply.result.map(async t=>{
           const editor=t.running==="nvim"?await ask("editor",{checkout,tab:t.id}):undefined;
-          return {...t,unsaved:!!(editor&&"result" in editor&&editor.result?.unsaved)};
+          const place=editor&&"result" in editor?editor.result:null;
+          return {...t,unsaved:!!place?.unsaved,...(place&&{place})};
         }));
         if(gone)return;
         report(prev=>JSON.stringify(prev)===JSON.stringify(tabs)?prev:tabs);
@@ -148,6 +159,59 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     void read();
     return ()=>{gone=true;clearTimeout(timer)};
   },[checkout,watching,up]);
+  const place=inCode&&current?.kind==="terminal"?shells.find(t=>t.id===current.tab)?.place:undefined;
+  const opening=useRef(false);
+  useEffect(()=>{focusMode(false);setFiles([]);revealFiles(false)},[checkout]);
+  function toggleFocus(){
+    if(focus){focusMode(false);revealFiles(false);return}
+    if(!choices.length){fail("Focus is still loading.");return}
+    pick(true);
+  }
+  async function reviewFile(changes:Offer[],index:number){
+    const file=changes[index];
+    if(!file||opening.current)return;
+    if(focus==="review"&&place?.unsaved&&place.file!==file.name){
+      fail(place.file+" isn’t saved. :w saves it.");return;
+    }
+    revealFiles(false);
+    const existing=shells.find(t=>t.place?.file===file.name&&t.ours&&t.running==="nvim"&&reviewTabs.current.has(t.id));
+    if(existing)choose({kind:"terminal",tab:existing.id});
+    else {
+      opening.current=true;
+      const reply=await ask("open_offer",{checkout,opens:file.opens},crypto.randomUUID());
+      opening.current=false;
+      if("error" in reply){fail(reply.error);return}
+      if(reply.result.kind!=="terminal")return;
+      reviewTabs.current.add(reply.result.tab);
+      choose(reply.result);
+    }
+    await order.current;
+    selectFile(index);focusMode("review");
+  }
+  const reviewTabs=useRef(new Set<string>());
+  async function chooseFocus(mode:FocusChoice["mode"]){
+    pick(false);fail("");zoomIn(false);
+    if(mode==="everything"){focusMode(false);return}
+    if(mode==="prompt"){focusRight(false);focusMode(mode);return}
+    if(mode==="review"){
+      const reply=await ask("offers",{checkout,side:"review",words:""});
+      if("error" in reply){fail(reply.error);return}
+      if(!reply.result.length){fail("Nothing has changed yet.");return}
+      setFiles(reply.result);
+      await reviewFile(reply.result,0);return;
+    }
+    const terminal=current?.kind==="terminal"?current:panes?.right.panes.flatMap(p=>p.tabs).reverse().find(t=>t.kind==="terminal");
+    if(terminal&&terminal!==current)choose(terminal);
+    else if(terminal)focusRight(true);
+    else if(!await shell())return;
+    await order.current;
+    focusMode(mode);
+  }
+  useEffect(()=>{
+    if(!inCode)return;
+    if(current?.kind!=="terminal"){focusMode(false);return}
+    root.current?.querySelector<HTMLElement>("aside .frame-pane:not([hidden]) .xterm textarea")?.focus();
+  },[inCode,current?.kind]);
   const warned=useRef<{tab:string;until:number}|undefined>(undefined);
   async function endTerminal(tab:Extract<PaneTab,{kind:"terminal"}>){
     const last=warned.current;
@@ -341,12 +405,16 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     const reply=await ask("terminal_tab",{op:"create",checkout},id);
     if("error" in reply){fail(reply.error);return}
     if(!reply.result.some(t=>t.id===id)){fail("The terminal didn’t open. Check the terminal list.");return}
-    choose({kind:"terminal",tab:id});
+    choose({kind:"terminal",tab:id});return true;
   }
   function run(id:string,n?:number){
     fail("");
     const action=actions.find(a=>a.id===id);
     if(!action)return;
+    if(inCode&&(id==="pane.up"||id==="pane.down")){
+      root.current?.querySelector<HTMLElement>(".frame-pane:not([hidden]) "+(id==="pane.up"?".xterm textarea":".focus-reason,main .frame-pane:not([hidden]) .dock textarea"))?.focus();
+      return;
+    }
     if(id==="pane.close_document"&&tab?.kind==="terminal"){close(tab);return}
     if(id==="pane.zoom"||id==="workspace.zoom"){zoomIn(!zoom);return}
     if(id==="workspace.right_sidebar"){
@@ -392,7 +460,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
         requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>("nav [aria-current=true],nav .frame-tree button")?.focus());return;
       case "workspace.shell":case "pane.split_terminal":case "pane.new_shell":void shell();return;
       case "workspace.layout":visit("settings");return;
-      case "pane.focus":case "workspace.focus":focusMode(!focus);return;
+      case "pane.focus":case "workspace.focus":toggleFocus();return;
       case "pane.next_tab":case "pane.previous_tab":case "pane.number":case "pane.last_tab":{
         const count=pane?.tabs.length??0;
         const index=n!==undefined?n-1:id==="pane.last_tab"?count-1:((pane?.current??0)+count+(id==="pane.next_tab"?1:-1))%count;
@@ -486,29 +554,46 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       const focused=front&&toRight===onRight;
       const first=i===0||zoom, last=i===items.length-1||zoom;
       const back=single&&toRight&&<button class="frame-icon" aria-label="Back to the agent" onClick={()=>{zoomIn(false);focusRight(false)}}><Icon of="back"/></button>;
-      return <section key={i} data-pane={target} data-current={focused} hidden={zoom&&!front}
+      return <section key={i} data-pane={target} data-current={focused} hidden={(zoom||!!focus)&&!front}
         class="main frame-pane" aria-label={title(t,rows)}
         onFocusIn={()=>activate(toRight,target)} onPointerDown={()=>activate(toRight,target)}>
-        <TabRow shells={shells} label={toRight?"Tools":"Conversations"} first={first&&!zoom&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
+        <TabRow shells={shells} label={toRight?"Tools":"Conversations"} first={first&&!zoom&&!focus&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
           pane={p} rows={rows} choose={choose} close={close} split={split}
           add={()=>addTab(toRight)}
           last={<>{focused&&normalLabel}
-            {zoom?focused&&<button class="frame-unzoom" onClick={()=>zoomIn(false)}>Zoomed</button>:last&&<>
-              {!toRight&&<button class="frame-icon" aria-label="Focus" aria-pressed={focus} onClick={()=>focusMode(!focus)}><Icon of="expand"/></button>}
+            {focus?<>{focus==="review"&&toRight&&wide<=720&&<button class="frame-unzoom" aria-expanded={showFiles} onClick={()=>revealFiles(!showFiles)}>{files.length} {files.length===1?"file":"files"}</button>}
+            <button class="frame-unzoom" onClick={toggleFocus}>{choices.find(c=>c.mode===focus)?.name}</button></>:zoom?focused&&<button class="frame-unzoom" onClick={()=>zoomIn(false)}>Zoomed</button>:last&&<>
+              {!toRight&&<button class="frame-icon" aria-label="Focus" aria-haspopup="dialog" onClick={toggleFocus}><Icon of="expand"/></button>}
               {(toRight||!showRight)&&end}
             </>}
           </>}/>
-        {toRight?tools(t,front):chat(t)}
+        {!toRight&&front&&inCode&&(waiting?.ask?
+          <FocusQuestion key={JSON.stringify(waiting.ask.key)} question={waiting.ask} project={waiting.project} ask={ask} up={up}/>:
+          <div class="focus-strip">
+          <strong>{selected?.name}</strong><span>{selected?.state}</span>
+          {place&&<span>About {place.file}, line {place.line}</span>}
+        </div>)}
+        {toRight?tools(t,front):<EditorContext.Provider value={front&&place?{kind:"line",file:place.file,line:place.line}:undefined}>{chat(t)}</EditorContext.Provider>}
       </section>
     });
   }
-  return <div ref={root} data-new-layout="" data-single={single} data-focus={right?"right":"left"}>
+  return <div ref={root} data-new-layout="" data-only={focus||undefined} data-single={single} data-focus={right?"right":"left"}>
     {visible && <Projects rows={rows} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
       select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
     <main hidden={!showLeft||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
-      style={drawing.across!==undefined&&!zoom?{flex:"0 0 "+drawing.across+"px"}:{}} data-split={panes?.left.split}>
+      onKeyDownCapture={e=>{
+        if(focus!=="review"||!(e.target instanceof HTMLTextAreaElement)||!e.target.closest(".dock")||e.target.value||!files.length)return;
+        if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;
+        e.preventDefault();e.stopPropagation();
+        void reviewFile(files,(fileIndex+files.length+(e.key==="ArrowDown"?1:-1))%files.length);
+      }}
+      style={drawing.across!==undefined&&!zoom&&!focus?{flex:"0 0 "+drawing.across+"px"}:{}} data-split={panes?.left.split}>
       {sections(false)}
     </main>
+    {picking&&<FocusMenu choices={choices} choose={mode=>void chooseFocus(mode)} cancel={()=>pick(false)}/>}
+    {focus==="review"&&(wide>720||showFiles)&&<div class="focus-files" role="group" aria-label="Changed files">
+      {files.map((file,i)=><button key={file.name} title={file.name} aria-current={i===fileIndex} onClick={()=>void reviewFile(files,i)}>{file.name}</button>)}
+    </div>}
     {opened&&<aside hidden={!showRight||narrow&&visible} class="main" aria-label={title(current,rows)} data-split={panes?.right.split}>
       {sections(true)}
     </aside>}

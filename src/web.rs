@@ -409,8 +409,12 @@ fn factory_call(method: &str, p: &Value) -> Value {
                 let steps: Vec<_> = run.setup.workflow.steps.iter().zip(&run.steps).map(|(s,r)|
                     json!({"title":s.title, "owner":s.owner, "passed":r.passed, "skipped":r.skipped.is_some(),
                         "current":run.at.as_ref()==Some(&s.id), "back":s.on_fail})).collect();
-                rows.push(json!({"id":run.id, "project":root, "title":run.setup.workflow.title,
-                    "goal":run.setup.input.goal, "steps":steps, "ask":ask}));
+                let mut row = json!({"id":run.id, "project":root, "title":run.setup.workflow.title,
+                    "goal":run.setup.input.goal, "steps":steps, "ask":ask});
+                if crate::api::side::enabled() && let Some(origin) = run.origin_thread {
+                    row["origin_thread"] = json!(origin);
+                }
+                rows.push(row);
             } else if let Some(q) = ask && p["project"] == root && p["question"] == json!(q.key) {
                 let Ok(pick) = serde_json::from_value(p["pick"].clone()) else { return refused("Choose a listed option.", "changed") };
                 let Some(reason) = p["reason"].as_str().filter(|r| r.len() <= 8192) else { return refused("Check the reason.", "changed") };

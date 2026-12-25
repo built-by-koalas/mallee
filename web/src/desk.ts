@@ -1,11 +1,12 @@
 // What the person writes, on its way: the message box of each thread, what was sent, and what waits for its agent.
 // The rule under all of it: words are never lost, and never sent twice. The terminal can write to the same agent.
 import type { Link } from "./link.ts";
-import type { Added, Choice, OpenState, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
+import type { Added, StoryAbout, Choice, OpenState, Calls, Code, Sent as Said, Target, ThreadId, Turn, Waiting } from "./wire.ts";
 import { storyKey, type Open } from "./world.ts";
 
 /** Words that left the box, until a turn of the conversation has them. */
 export interface Sent {
+  about?: StoryAbout;
   key: string;
   text: string;
   /** `waits`: not on its way yet. `failed`: surely nothing was sent. `maybe`: nobody knows, or it is half typed. None of
@@ -965,7 +966,7 @@ export class Desk {
   }
 
   /** Sends what is in the box. False where nothing can go now. */
-  send(open: Open): boolean {
+  send(open: Open, about?: StoryAbout): boolean {
     const { text, chosen, queue, forks, adding } = this.kept(open.thread);
     if (!mayWrite(open) || (text.trim() === "" && !this.kept(open.thread).files?.length) || forks || adding || this.kept(open.thread).waits) return false;
     if (chosen && open.state) {
@@ -975,7 +976,7 @@ export class Desk {
       if (chosen.to.agent !== open.state.agent && (open.state.busy || queue.length > 0)) return false;
     }
     this.set(open.thread, { text: "", error: undefined, told: undefined, stays: [], chosen: undefined });
-    void this.say(open, text, undefined, undefined, chosen, this.takes(open.thread));
+    void this.say(open, text, undefined, undefined, chosen, this.takes(open.thread), about);
     return true;
   }
 
@@ -1166,10 +1167,10 @@ export class Desk {
   }
 
   /** `old`: the one these words were sent as before, which goes in the same write as they are sent. */
-  private async say(open: Open, text: string, old?: Sent, from = old?.from, chosen?: Chosen, files: readonly Added[] = old?.files ?? []): Promise<void> {
+  private async say(open: Open, text: string, old?: Sent, from = old?.from, chosen?: Chosen, files: readonly Added[] = old?.files ?? [], about = old?.about): Promise<void> {
     const { thread } = open;
     this.takes(thread, files); // (sent again, they can stand in the box meanwhile)
-    const sent: Sent = { key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }), ...(old?.with && { with: old.with }), ...(chosen && { with: chosen.to }), ...(files.length > 0 && { files: [...files] }) };
+    const sent: Sent = { ...(about&&{about}), key: crypto.randomUUID(), text, at: old?.at === "maybe" ? "sending" : "waits", through: lastOf(open), ...(old && { instead: old.key }), ...(old?.at === "maybe" && { unsure: true as const }), left: (old?.at === "failed" ? old.left : undefined) ?? Date.now(), ...(from !== undefined && { from }), ...(old?.with && { with: old.with }), ...(chosen && { with: chosen.to }), ...(files.length > 0 && { files: [...files] }) };
     this.note(thread, sent.key, text, sent.unsure, from);
     this.set(thread, { sent: [...this.kept(thread).sent, sent], ...this.goes(thread, sent.key) });
     await this.inLine(thread, () => this.says(open, sent, old, chosen));
@@ -1200,7 +1201,7 @@ export class Desk {
     const source=storyKey(open);
     const params = { thread: this.at(thread), text, ...(sent.files && { files: sent.files.map((f) => f.id) }), draft: draft.text, over, seen: sent.through, ...(done.length > 0 && { done }), ...(target && { target }), ...((!target || chosen) && state && sent.with && { with: sent.with, ...(chosen?.never_asks && { never_asks: true as const }), ...(chosen?.ends_programs && { ends_programs: true as const }), from: { agent: state.agent, model: state.model, effort: state.effort } }), ...(state?.busy && { steer: true as const }), ...(old?.at === "failed" && old.left !== undefined && { again: Date.now() - old.left }), ...(sent.from !== undefined && { goes_on: sent.from }), n: ++this.n };
     const {files,with:choice,steer,...base}=params;
-    const told = await this.ask("say", source ? {...base,thread:source,key:sent.key,how:steer?"steer":"now",
+    const told = await this.ask("say", source ? {...base,...(sent.about&&{about:sent.about}),thread:source,key:sent.key,how:steer?"steer":"now",
       ...(files&&{pictures:files}),...(choice&&{model:choice})} : params,sent.key);
     if("result" in told && told.result.before){
       const card=told.result.before;

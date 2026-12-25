@@ -126,7 +126,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       <Live.Provider value={up}>
       <Day frame={!!world.newLayout} ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       {world.newLayout ? <>
-        <Frame {...{world, route, does, up, narrow}} conversation={(id,second,source) => second
+        <Frame {...{world, route, does, up, narrow, runs}} conversation={(id,second,source) => second
           ? <SecondConversation source={source} key={id} parent={does} thread={id} now={now}/>
           : <Page {...{world,now,does,up,source}} thread={id} />}
           begin={(draft,began) => <New key={draft.id} project={draft.project??undefined} {...(draft.provider&&{provider:draft.provider})} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={params=>does.start(params,began)} />}

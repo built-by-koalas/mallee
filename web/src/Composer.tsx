@@ -1,3 +1,4 @@
+import { EditorContext } from "./Focus.tsx";
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Added, Attach, pasted, useDrop } from "./Added.tsx";
@@ -176,7 +177,8 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
   // (another agent takes over at rest alone, and what waits is for the one before)
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
   const may = up && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
-  const send = (): void => void (may && desk.send(open));
+  const about=useContext(EditorContext);
+  const send = (): void => void (may && desk.send(open,about));
   const wait = (): void => void (up && works && !two && !box.forks && other === undefined && state.target && desk.wait(open));
   const hint =
     two ? "Choose first which agent stays" :

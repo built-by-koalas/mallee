@@ -1194,6 +1194,9 @@ fn frame_sidebar_matches_both_clients_and_tracks_workflow_decisions() {
     assert_eq!(other.call(read)["panes"], second);
     let before = other.call(json!({"op":"sync"}));
     let ask=c.call(act(json!({"op":"submit","id":"topic","run":run["id"],"revision":run["revision"],"output":"Source: example"})))["records"][0]["runs"][0]["run"]["ask"].clone();
+    let runs = other.call(json!({"op":"desk","action":{"op":"request","method":"factory_runs","params":{}}}));
+    assert_eq!(runs["result"][0]["origin_thread"],origin,"{runs}");
+    assert_eq!(runs["result"][0]["ask"]["key"],ask["key"]);
     let waiting = other.call(side("state"));
     assert_eq!(waiting[0]["name"], "Waiting on you", "{waiting}");
     assert_eq!(waiting[1]["thread"], origin);
@@ -1304,6 +1307,9 @@ fn layout_actions_rebind_and_close_only_the_named_tab() {
     std::fs::write(config.join("keys.toml"), "[workspace]\ninbox='J'\n").unwrap();
     let rows = c.call(actions);
     assert_eq!(rows[0]["key"], "J");
+    let focus = rows.as_array().unwrap().iter().find(|a| a["id"] == "pane.focus").unwrap();
+    assert_eq!(focus["choices"][3]["mode"], "review");
+    assert_eq!(focus["choices"][1]["name"], "Prompt");
     let changed = c.call(json!({"op":"sync","cursor":before["cursor"]}));
     assert_ne!(before["workspace"]["action_revision"],changed["workspace"]["action_revision"]);
     let show=Command::new(env!("CARGO_BIN_EXE_mallee")).args(["keys","show"])
@@ -1505,6 +1511,13 @@ fn new_tab_offers_and_commands_stay_in_the_selected_folder() {
     assert!(c.request(list("right", "")).get("error").is_some());
     std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
     let right = c.call(list("right", ""));
+    let review = root.join("review file.js");
+    std::fs::write(&review, "let added = true;").unwrap();
+    let files = c.call(list("review", ""));
+    let file = files.as_array().unwrap().iter().find(|v| v["name"] == "review file.js").unwrap();
+    assert_eq!(file["opens"]["argv"][0], "nvim");
+    assert_eq!(file["opens"]["argv"][4], "review file.js");
+    std::fs::remove_file(review).unwrap();
     let names = |rows: &Value| {
         rows.as_array()
             .unwrap()

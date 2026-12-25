@@ -24,8 +24,26 @@ pub enum Menu {
     Q,
     None,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Focus {
+    Everything,
+    Prompt,
+    Code,
+    Review,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FocusChoice {
+    pub mode: Focus,
+    pub name: String,
+    pub note: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Action {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<FocusChoice>,
     pub id: String,
     pub name: String,
     pub group: String,
@@ -183,7 +201,25 @@ fn catalog(at: &Where, keys: &Keys, git: bool) -> Result<Vec<Action>> {
                     id.as_str(),
                     "workspace.conversations" | "workspace.projects" | "workspace.right_sidebar" | "pane.close_document"
                 );
+            let choices = if action == "focus" {
+                [
+                    (Focus::Everything, "Everything", "Agents and whatever is open beside them"),
+                    (Focus::Prompt, "Prompt", "Only the conversation"),
+                    (Focus::Code, "Code", "Only the terminal, with a line to the agent"),
+                    (Focus::Review, "Review", "nvim on what changed, file by file"),
+                ]
+                .into_iter()
+                .map(|(mode, name, note)| FocusChoice {
+                    mode,
+                    name: name.into(),
+                    note: note.into(),
+                })
+                .collect()
+            } else {
+                Vec::new()
+            };
             out.push(Action {
+                choices,
                 id,
                 name: name.into(),
                 group: group.into(),

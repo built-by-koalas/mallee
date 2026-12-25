@@ -61,6 +61,20 @@ if (process.env.FRAME_URL) {
       }
       await observer.close();
     }
+    const focusKey=async()=>{
+      await p.keyboard.press("Control+q");await p.keyboard.press("Shift+F");
+    };
+    const modes=p.getByRole("dialog",{name:"Focus on"});
+    await focusKey();
+    await modes.waitFor();
+    await p.keyboard.press("ArrowDown");await p.keyboard.press("Enter");
+    await button("Prompt").waitFor();
+    assert(!await side.isVisible());
+    await focusKey();
+    await side.waitFor();
+    assert.equal(await box.inputValue(),"half a message");
+    await box.focus();
+    await box.evaluate(el=>el.setSelectionRange(4,4));
     for(const [key,count] of [["Control+q",20],["Control+z",29]]){
       await p.keyboard.press(key);
       await menu.locator("button").first().waitFor();
@@ -170,7 +184,7 @@ if (process.env.FRAME_URL) {
     await button("Group by state").click();
     await button("Group by project").click();
     for(const name of ["Inbox","Apps","Machines"]) {
-      await button(name).click();
+      await (name==="Inbox"?side.getByRole("button",{name:/^Inbox\b/}):button(name)).click();
       await tools.getByRole("tab",{name,selected:true}).waitFor();
     }
     await button("Close the right side").click();
@@ -216,6 +230,31 @@ if (process.env.FRAME_URL) {
       await p.waitForFunction(()=>document.querySelector("aside .xterm-rows")?.textContent.includes("fromoffer"));
       const term=tools.locator(".xterm textarea");
       await term.waitFor({state:"attached"});
+      await button("Focus").click();
+      await modes.getByRole("button",{name:/^Code/}).click();
+      await p.locator(".focus-strip").waitFor();
+      if(process.env.FRAME_DECISION){
+        // Only with an isolated Brief fixture waiting on this conversation.
+        const send=button("Send answer");
+        await send.waitFor();
+        assert.equal(await button("Approve").getAttribute("aria-pressed"),"true");
+        await button("Send back").click();
+        await send.click();
+        await p.getByText("Say what should change first.").waitFor();
+        const reason=p.getByRole("textbox",{name:"Reason"});
+        assert(await reason.evaluate(el=>el===document.activeElement));
+        await reason.fill("Please verify the source.");
+        await send.click();
+        await button("Answered").waitFor();
+        await box.waitFor({timeout:20000});
+      }
+      await term.focus();
+      await p.keyboard.press("Control+q");await p.keyboard.press("j");
+      await p.locator("main .dock textarea:focus").waitFor();
+      await p.keyboard.press("Control+q");await p.keyboard.press("k");
+      assert(await term.evaluate(el=>document.activeElement===el));
+      await focusKey();
+      await p.locator(".focus-strip").waitFor({state:"detached"});
       await term.focus();
       const output=tools.locator(".xterm-rows");
       const printed=text=>p.waitForFunction(t=>document.querySelector("aside .xterm-rows")?.textContent.includes(t),text);
@@ -264,6 +303,26 @@ if (process.env.FRAME_URL) {
         await p.keyboard.type("exit");
         await p.keyboard.press("Enter");
       }
+    }
+    if(process.env.FRAME_REVIEW){
+      // Only with two changed fixture files, a.js and b.js, and isolated nvim.
+      await button("Focus").click();
+      await modes.getByRole("button",{name:/^Review/}).click();
+      await p.getByText("About a.js, line 1").waitFor();
+      const editor=tools.locator(".shell-screen[data-ready=true] textarea");
+      await editor.focus();
+      await p.keyboard.type("]c");
+      await p.getByText("About a.js, line 3").waitFor();
+      await box.fill("");
+      await box.press("ArrowDown");
+      await p.getByText("About b.js, line 1").waitFor();
+      await p.setViewportSize({width:390,height:844});
+      await button("2 files").click();
+      await button("a.js").click();
+      await p.getByText("About a.js, line 3").waitFor();
+      await p.setViewportSize({width:1440,height:900});
+      await button("Review").click();
+      await button("Focus").waitFor();
     }
     if(process.env.FRAME_BEGIN){
       // Only with a scripted Claude that answers "Everything is in order".

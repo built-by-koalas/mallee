@@ -13,6 +13,7 @@ use std::{env, fs, path::Path};
 pub enum PaneSide {
     Left,
     Right,
+    Review,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -133,6 +134,21 @@ impl Backend {
                 opens,
             });
         };
+        if side == PaneSide::Review {
+            // Read HEAD into a scratch buffer. Keep the editable file current and use native ]c / [c.
+            const DIFF: &str = r#"let s = systemlist(['git','show','HEAD:./'.expand('%:.')]) | if v:shell_error | let s = [] | endif | diffthis | leftabove vnew | setlocal buftype=nofile bufhidden=wipe noswapfile | call setline(1,s) | setlocal nomodifiable | diffthis | wincmd p | diffupdate | autocmd VimResized <buffer> wincmd ="#;
+            let mut files: Vec<_> = alone::checkout_changed(&dir).into_iter().collect();
+            files.sort();
+            for file in files {
+                let path = dir.join(&file);
+                if !path.is_file() || !path.canonicalize().is_ok_and(|p| p.starts_with(&dir)) {
+                    continue;
+                }
+                let argv = vec!["nvim".into(), "-c".into(), DIFF.into(), "--".into(), file.clone()];
+                add("Changes", "±", &file, "Review in nvim", Opens::Run { argv });
+            }
+            return Ok(list);
+        }
         let left = side == PaneSide::Left;
         if left {
             for &name in crate::agents::AGENTS {

@@ -97,3 +97,34 @@
 .term-message {background:var(--side)}
 :is(.term-footer,.term-message) button {flex:none;margin-left:auto;color:inherit;cursor:pointer}
 :is(.term-footer,.term-message) button:hover {color:var(--t1)}
+
+[data-new-layout]:is([data-only=code],[data-only=review]) {
+  display:grid;grid-template-rows:minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);
+  & > main {grid-row:2;grid-column:1/-1;min-width:0;max-height:45dvh;border-top:1px solid var(--line)}
+  & > aside {grid-row:1;grid-column:-2/-1;border:0}
+  & main .frame-pane > .tab-bar, & .story-page > .story, & .term-footer {display:none}
+  & main .story-page:has(.story) {flex:auto}
+  & main .story-page .dock {padding-block:6px 12px}
+}
+.focus-strip {display:flex;gap:10px;align-items:center;min-height:40px;padding:0 20px;font-size:var(--small);color:var(--t3)}
+.focus-strip strong,.focus-strip span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.focus-strip strong {color:var(--t1);font-weight:500}
+.focus-strip span:last-child {margin-left:auto;flex-shrink:0;max-width:62%}
+.focus-files {overflow:auto;padding:8px;background:var(--side);border-right:1px solid var(--line)}
+.focus-files button {display:block;width:100%;height:32px;padding-inline:8px;overflow:hidden;text-overflow:ellipsis;text-align:left;white-space:nowrap;border-radius:var(--row-radius)}
+.focus-files button:is(:hover,[aria-current=true]) {background:var(--hov);color:var(--t1)}
+@media (width > 720px) {
+  [data-new-layout][data-only=review]:has(.focus-files) {grid-template-columns:248px minmax(0,1fr)}
+}
+@media (width <= 720px) {
+  .focus-files {position:absolute;inset:44px auto 0 0;width:min(248px,90vw);z-index:4;box-shadow:var(--float)}
+}
+.focus-strip.decision {flex-wrap:wrap;gap:6px;padding:4px 12px}
+.focus-strip.decision strong {white-space:normal;overflow:auto;max-height:5lh}
+.focus-strip.decision [role=group] {display:flex;flex-wrap:wrap;margin-left:auto;background:var(--side);border-radius:var(--r1)}
+.focus-strip.decision button {min-height:28px;padding:0 8px;cursor:pointer}
+.focus-strip.decision [aria-pressed=true] {color:var(--t1);background:var(--sel);border-radius:var(--r1)}
+.focus-reason,.focus-reason + [role=alert] {width:min(100%,744px);margin-inline:auto;padding:8px 20px}
+.focus-reason {resize:vertical;min-height:48px;background:var(--bg);color:var(--t1)}
+.focus-reason + [role=alert] {color:var(--fail)}
+[data-new-layout] main .frame-pane:has(.focus-reason) .story-page {display:none}
