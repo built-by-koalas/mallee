@@ -2392,7 +2392,7 @@ mod tests {
         let acts = those(Does::Acts);
         assert_eq!(acts, ["terminal_tab", "terminal", "say", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "app_edit", "app_act", "factory_answer", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
         assert_eq!(those(Does::Reads), ["panes", "side", "terminals", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
-        assert_eq!(those(Does::Keeps), ["save_panes", "pane_action", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
+        assert_eq!(those(Does::Keeps), ["pane_action", "save_panes", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));
         let server = Server { off: &["plan_start"], ..server };
