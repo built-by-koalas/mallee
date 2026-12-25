@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","states","first","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","states","first","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -89,6 +89,17 @@ if (process.env.FRAME_URL) {
       });
       await p.setViewportSize({width,height:phone?844:width===1180?760:900});
       await p.goto(url.href);
+      if(process.env.BUILD_MODE==="no-agents"){
+        await p.getByText("No agents here yet",{exact:true}).waitFor();
+        await shot("no-agent");
+        await button("How to install one").press("Enter");
+        await p.getByText("Get an agent",{exact:true}).waitFor();
+        await shot("install");
+        assert.deepEqual(errors,[]);
+        console.log("Installation help",width);
+        await browser.close();
+        process.exit(0);
+      }
       if(process.env.BUILD_MODE==="first"){
         await p.getByText("No projects yet",{exact:true}).waitFor();
         await shot("first");

@@ -33,11 +33,21 @@ def long_run():
     return REPAIR.split("steps=")[0]+"steps=["+",\n".join(steps)+"]"
 
 
-def empty_home():
+def empty_home(no_agents=False):
     config=ui.HOME/"config/mallee"
     config.mkdir(parents=True)
     (config/"tui.toml").write_text("new-layout = true\n")
     (ui.HOME/"bin").mkdir()
+    folder=ui.HOME/"Library demo"
+    folder.mkdir()
+    if no_agents:
+        import shutil
+        for program in ("tmux","node"):
+            (ui.HOME/"bin"/program).symlink_to(shutil.which(program))
+        (config/"projects").write_text(str(folder)+"\n")
+        initial=ui.env()
+        ui.env=lambda: {**initial,"PATH":str(ui.HOME/"bin")+":/usr/bin:/bin"}
+        return ui.HOME
     # Publish the pretend process's session id as the real Claude CLI does.
     fake=CLAUDE.replace("def told(words):", """sessions=home/".claude/sessions"
 sessions.mkdir(parents=True,exist_ok=True)
@@ -48,13 +58,12 @@ def told(words):""")
         exe=ui.HOME/"bin"/name
         exe.write_text(fake if name=="claude" else "#!/bin/sh\nexit 1\n")
         exe.chmod(0o700)
-    (ui.HOME/"Library demo").mkdir()
     return ui.HOME
 
 
 def prepare():
-    if os.getenv("BUILD_MODE")=="first":
-        return empty_home()
+    if os.getenv("BUILD_MODE") in ("first","no-agents"):
+        return empty_home(os.getenv("BUILD_MODE")=="no-agents")
     ui.make_home()
     if os.getenv("BUILD_MODE")=="states":
         ssh=ui.HOME/"bin/ssh"
@@ -107,10 +116,10 @@ def play():
         def reply(steps):
             return json.dumps(dict(is_error=False,result=json.dumps(steps)))
         (ui.HOME/"bin/claude").write_text("#!/bin/sh\nif grep -q 'Draft a sample'; then\ncat <<'END'\n"+reply(blank)+"\nEND\nelse\ncat <<'END'\n"+reply(edits)+"\nEND\nfi\n")
-    cwd = ui.HOME if os.getenv("BUILD_MODE")=="first" else ui.SHOP
+    cwd = ui.HOME if os.getenv("BUILD_MODE") in ("first","no-agents") else ui.SHOP
     screen = None
     try:
-        if os.getenv("BUILD_MODE")!="first":screen=ui.new_frame()
+        if os.getenv("BUILD_MODE") not in ("first","no-agents"):screen=ui.new_frame()
         url=re.search(r'https?://\S+',ui.mallee("web","--no-open",cwd=cwd)).group()
         env={**ui.env(),"BUILD_MODE":os.getenv("BUILD_MODE",""),"FRAME_BUILDER":os.getenv("FRAME_BUILDER",""),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
              "PW":os.environ.get("PW","playwright-core"),"OUT":str(ui.OUT),"BIN":ui.BIN,"PROJECT":str(root)}
