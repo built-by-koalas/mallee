@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","large-search","states","first","ended","missing-folder","signed-out","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","large-search","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -265,6 +265,42 @@ if (process.env.FRAME_URL) {
       const marker=process.env.PROJECT+"/popup-result";
       const pop=p.locator(".popup-card");
       const probe=pop.getByRole("button",{name:/probe/});
+      if(process.env.BUILD_MODE==="all-settings"){
+        await box.waitFor();
+        await chord(",");
+        const settings=p.getByRole("dialog",{name:"Settings"});
+        const field=settings.getByRole("textbox");
+        const {writeFileSync}=await import("node:fs");
+        const path=name=>process.env.PROJECT+"/"+name;
+        const rows=JSON.parse(readFileSync(path("rows.json"),"utf8"));
+        for(const [i,row] of rows.entries()){
+          await field.fill(row.id==="width"?row.name:row.id);
+          const pos=row.choices.findIndex(([v])=>v===row.value);
+          const seen=async n=>{
+            const [value,label]=row.choices[n];
+            await p.waitForFunction(({kind,name,value,label})=>{
+              const el=document.querySelector(".frame-settings .setting[data-selected=true]");
+              if(!el?.querySelector(".setting-name")?.textContent.startsWith(name))return false;
+              if(kind==="switch")return el.querySelector("[role=switch]")?.getAttribute("aria-checked")===value;
+              if(kind==="few")return el.querySelector("[aria-pressed=true]")?.textContent===label;
+              return el.querySelector(".setting-row span:last-child")?.textContent===label+" ▾";
+            },{...row,value,label},{timeout:3000});
+          };
+          await seen(pos);
+          while(!existsSync(path("ready-"+i)))await p.waitForTimeout(20);
+          writeFileSync(path("browser-"+i),String(Date.now()));
+          await field.press("ArrowRight");
+          await seen((pos+1)%row.choices.length);
+          await seen(pos);
+          const elapsed=Date.now()-Number(readFileSync(path("terminal-"+i),"utf8"));
+          console.log(row.id,"terminal to Chrome",elapsed);
+          assert(elapsed<1000);
+          writeFileSync(path("done-"+i),"");
+        }
+        assert.deepEqual(errors,[]);
+        await browser.close();
+        process.exit(0);
+      }
       if(process.env.BUILD_MODE==="paired-settings"){
         await box.waitFor();
         await chord(",");
