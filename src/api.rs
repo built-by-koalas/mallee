@@ -554,18 +554,38 @@ impl Backend {
                 if !crate::agents::AGENTS.contains(&provider.as_str()) {
                     return Err("Unsupported standalone provider".into());
                 }
-                let mut argv = if let Some(id) = resume {
+                let mut home = None;
+                let resume = if let Some(id) = resume {
                     let cwd = self.root.to_str().ok_or("Invalid directory")?;
-                    let c = readers::list(&provider, &[cwd.into()])
+                    let mut matches = readers::list(&provider, &[cwd.into()])
                         .into_iter()
-                        .find(|c| c.agent == provider && c.id == id && c.cwd == cwd)
-                        .ok_or("Unknown local conversation")?;
+                        .filter(|c| c.agent == provider && c.id == id && c.cwd == cwd);
+                    let c = matches.next().ok_or("Unknown local conversation")?;
+                    if matches.next().is_some() {
+                        return Err("Conversation exists in multiple accounts".into());
+                    }
+                    if !c.account.is_empty() {
+                        let variable = match c.agent {
+                            "claude" => "CLAUDE_CONFIG_DIR",
+                            "codex" => "CODEX_HOME",
+                            "pi" => "PI_CODING_AGENT_DIR",
+                            _ => return Err("Unexpected provider account".into()),
+                        };
+                        let (_, dir) = readers::homes(c.agent)
+                            .into_iter()
+                            .find(|(account, dir)| account == &c.account && c.file.starts_with(dir))
+                            .ok_or("Conversation account changed")?;
+                        home = Some(format!(
+                            "{variable}={}",
+                            dir.to_str().ok_or("Invalid account directory")?
+                        ));
+                    }
                     crate::mux::can_resume(&c, &crate::mux::panes(cwd))?;
                     readers::resume(&c)
                 } else {
-                    vec![provider.clone()]
+                    Vec::new()
                 };
-                if let Some(model) = model {
+                if let Some(model) = &model {
                     if model.is_empty()
                         || model.starts_with('-')
                         || model.len() > 128
@@ -573,15 +593,19 @@ impl Backend {
                     {
                         return Err("Invalid model".into());
                     }
-                    crate::models::allow_with(&crate::models::load()?, &provider, &model)?;
-                    if provider == "opencode" {
-                        argv = crate::agents::opencode_as(argv, &model, "");
-                    } else {
-                        argv.extend(["--model".to_owned(), model]);
-                    }
+                    crate::models::allow_with(&crate::models::load()?, &provider, model)?;
                 }
+                let mut argv = mallee_driver::agents::argv(
+                    &provider,
+                    model.as_deref().unwrap_or_default(),
+                    "",
+                    &resume,
+                );
                 if provider == "opencode" {
                     crate::agents::opencode_ask_allowed(&self.root, &[])?;
+                }
+                if let Some(home) = home {
+                    argv.splice(..0, ["env".into(), home]);
                 }
                 Reply::Terminal(terminal::launch_as(&self.root, &argv, Some(&provider))?)
             }

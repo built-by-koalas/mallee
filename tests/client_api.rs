@@ -225,7 +225,7 @@ fn standalone_transcript_and_provider_resume() {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    let log = root.join(".claude/projects").join(slug);
+    let log = root.join("mallee/accounts/claude/work/projects").join(slug);
     std::fs::create_dir_all(&log).unwrap();
     let id = "917280ba-a850-45d3-950b-5943e1436548";
     let turn = json!({"sessionId":id,"type":"user","timestamp":"2026-12-10T10:00:00Z","cwd":root,"message":{"role":"user","content":"outside the app"}});
@@ -233,7 +233,7 @@ fn standalone_transcript_and_provider_resume() {
     let script = root.join("claude");
     std::fs::write(
         &script,
-        "#!/bin/sh\necho \"fixture $*\"\nexec /bin/sleep 15\n",
+        "#!/bin/sh\necho \"fixture $*\"; echo \"$CLAUDE_CONFIG_DIR\"\nexec /bin/sleep 15\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -270,6 +270,22 @@ fn standalone_transcript_and_provider_resume() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     c.term(json!({"op":"terminate","tab":tab}));
+    assert!(
+        screen.as_str().unwrap().contains("/accounts/claude/work"),
+        "{screen}"
+    );
+    let other = root.join(".claude/projects").join(log.file_name().unwrap());
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::copy(
+        log.join(format!("{id}.jsonl")),
+        other.join(format!("{id}.jsonl")),
+    )
+    .unwrap();
+    let duplicate = c.request(json!({"op":"agent","provider":"claude","resume":id}));
+    assert_eq!(
+        duplicate["error"]["message"],
+        "Conversation exists in multiple accounts"
+    );
     assert!(
         screen
             .as_str()
@@ -355,6 +371,37 @@ fn document_history_links_and_stale_edits() {
         } else {
             b.call(json!({"op":"design","action":{"op":"comment","slug":"first","frame":"home","path":[],"tags":[],"base":2,"text":"Explain"}}))
         };
+        let mut action = |action: Value| a.call(json!({"op":op,"action":action}));
+        assert_eq!(action(json!({"op":"list"}))[0]["slug"], "first");
+        assert_eq!(
+            action(json!({"op":"comments","slug":"first"}))[0]["id"],
+            id["id"]
+        );
+        assert_eq!(
+            action(json!({"op":"search","words":["sentence"]}))[0]["slug"],
+            "first"
+        );
+        assert_eq!(
+            action(json!({"op":"version","slug":"first","version":1}))[field],
+            content
+        );
+        if op == "note" {
+            assert!(action(json!({"op":"unseen"})).is_array());
+            assert_eq!(
+                action(json!({"op":"revert","slug":"first","version":1,"base":2}))["body"],
+                content
+            );
+        } else {
+            action(json!({"op":"editing","slug":"first"}));
+            let reply = action(json!({"op":"reply","slug":"first","id":id["id"],"text":"Updated"}));
+            action(json!({"op":"resolve","id":reply["id"]}));
+            action(
+                json!({"op":"text","slug":"first","frame":"home","path":[],"tags":[],"base":3,"seen":"A sentence","text":"New text"}),
+            );
+            action(
+                json!({"op":"frame","slug":"first","base":4,"name":"extra","width":200,"height":200,"x":1500,"y":0}),
+            );
+        }
         let read = json!({"op":op,"action":{"op":"read","slug":"first"}});
         assert_eq!(a.call(read.clone())["comments"][0]["text"], "Explain");
         a.call(json!({"op":op,"action":{"op":"resolve","id":id["id"]}}));
@@ -384,6 +431,28 @@ fn workspace_client_drives_checkout_board_memory_and_job() {
         "opening"
     );
     let n = c.call(ws(json!({"op":"add_task","what":"check"})));
+    assert_eq!(c.call(ws(json!({"op":"tasks"})))[0]["n"], n);
+    assert!(c.call(ws(json!({"op":"inbox"}))).is_array());
+    assert!(c.call(ws(json!({"op":"edits"}))).is_array());
+    let target = json!({"pane":"%999","pid":1,"provider":"claude","thread":"gone","cwd":root});
+    for op in [
+        "screen",
+        "to_protocol",
+        "to_terminal",
+        "interrupt",
+        "end",
+        "answer",
+        "take_task",
+    ] {
+        let mut a = json!({"op":op,"target":target});
+        if op == "answer" {
+            a["shown"] = json!("gone");
+        }
+        if op == "take_task" {
+            a["n"] = n.clone();
+        }
+        assert_eq!(c.request(ws(a))["error"]["code"], "rejected", "{op}");
+    }
     let done = ws(json!({"op":"done","n":n,"result":"passed"}));
     assert_eq!(c.call(done.clone())["done"], true);
     assert!(c.request(done).get("error").is_some());
@@ -422,6 +491,7 @@ fn workspace_client_drives_checkout_board_memory_and_job() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(c.call(job("logs")).to_string().contains("job-output"));
+    assert!(c.call(job("history")).is_array());
     c.call(job("clear"));
     assert_eq!(c.call(ws(json!({"op":"jobs"}))), json!([]));
 }
@@ -471,6 +541,10 @@ fn review_finding_survives_a_second_client() {
             .success()
     );
     let mut c = Client::new(&root);
+    use std::os::unix::fs::PermissionsExt;
+    let gh = root.join("gh");
+    std::fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(gh, std::fs::Permissions::from_mode(0o700)).unwrap();
     let opened = c.call(json!({"op":"review","action":{"op":"open","target":"worktree"}}));
     let review = |a: Value| json!({"op":"review","slug":opened["slug"],"action":a});
     c.call(review(
@@ -480,7 +554,43 @@ fn review_finding_survives_a_second_client() {
     let state = other.call(review(json!({"op":"state"})));
     let id = &state["threads"][0]["id"];
     assert!(id.is_string(), "{state}");
+    for action in [
+        json!({"op":"file","path":"story.txt"}),
+        json!({"op":"propose_path"}),
+        json!({"op":"set_path","stops":[{"file":"story.txt","line":1,"why":"Start here"}]}),
+        json!({"op":"read","path":"story.txt"}),
+        json!({"op":"set_summary","words":"Greeting"}),
+        json!({"op":"learn","text":"Keep the greeting short"}),
+        json!({"op":"rules"}),
+        json!({"op":"pass"}),
+        json!({"op":"verdict","verdict":"comment"}),
+        json!({"op":"resolve","id":id}),
+        json!({"op":"reopen","id":id}),
+    ] {
+        other.call(review(action));
+    }
     other.call(review(json!({"op":"reply","id":id,"words":"Yes"})));
+    for action in [
+        json!({"op":"prs"}),
+        json!({"op":"base"}),
+        json!({"op":"description"}),
+        json!({"op":"pull"}),
+        json!({"op":"submit"}),
+        json!({"op":"fix","ids":["missing"]}),
+        json!({"op":"gate","name":"missing","state":"bad","why":"fixture"}),
+        json!({"op":"check","id":"missing"}),
+        json!({"op":"evidence","id":"missing"}),
+        json!({"op":"retype","id":"missing","kind":"question"}),
+        json!({"op":"wontfix","id":"missing","why":"fixture"}),
+        json!({"op":"apply","id":"missing"}),
+        json!({"op":"address","id":"missing","what":"fixture"}),
+        json!({"op":"send_back","id":"missing","why":"fixture"}),
+    ] {
+        let reply = c.request(review(action.clone()));
+        if !matches!(action["op"].as_str(), Some("prs" | "base" | "description")) {
+            assert_eq!(reply["error"]["code"], "rejected", "{action}: {reply}");
+        }
+    }
     let state = c.call(review(json!({"op":"state"})));
     assert_eq!(state["threads"][0]["posts"].as_array().unwrap().len(), 2);
     assert!(
@@ -498,8 +608,24 @@ fn team_routing_validates_before_loading_a_device() {
         c.call(json!({"op":"team","action":{"op":"remotes"}})),
         json!([])
     );
+    assert_eq!(
+        c.request(json!({"op":"team","action":{"op":"threads"}}))["error"]["code"],
+        "rejected"
+    );
     for (log, a) in [
         ("invalid", json!({"op":"show"})),
+        (
+            "invalid",
+            json!({"op":"post","body":"fixture","code":"unapproved"}),
+        ),
+        ("invalid", json!({"op":"review","body":"fixture"})),
+        ("invalid", json!({"op":"drafts"})),
+        ("invalid", json!({"op":"drop","id":"fixture"})),
+        ("invalid", json!({"op":"handoff","seq":1,"agent":"claude"})),
+        ("invalid", json!({"op":"sync"})),
+        ("invalid", json!({"op":"presence"})),
+        ("invalid", json!({"op":"membership"})),
+        ("org/thread", json!({"op":"confirm","epoch":1,"head":""})),
         ("org/thread", json!({"op":"admit","codes":["--remote"]})),
     ] {
         let v = c.request(json!({"op":"team","log":log,"action":a}));
@@ -537,7 +663,7 @@ fn layout_round_trip_uses_native_validation_and_undo() {
 #[test]
 fn stack_and_worktree_names_use_the_same_repository() {
     let (_tmp, root) = project();
-    let mut c = Client::new(&root);
+    let mut c = Client::at(&root, root.parent().unwrap());
     let ws = |a: Value| json!({"op":"workspace","action":a});
     let context = c.call(ws(json!({"op":"new_context","branch":"next"})));
     assert_eq!(context["branch"], "next");
@@ -566,7 +692,33 @@ fn stack_and_worktree_names_use_the_same_repository() {
             .get("error")
             .is_some()
     );
+    c.call(ws(json!({"op":"pr_lines"})));
+    c.call(ws(json!({"op":"restack"})));
     c.call(ws(json!({"op":"checkout","branch":"main"})));
+    c.call(ws(json!({"op":"unstack","branch":"next"})));
+    c.call(ws(json!({"op":"prefix","prefix":"topic"})));
+}
+
+#[test]
+fn machine_routes_use_the_selected_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, root) = project();
+    let ssh = root.join("ssh");
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\ncase \"$*\" in *worktrees*) echo '[{}]';; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut c = Client::new(&root);
+    let mut ws = |a: Value| c.call(json!({"op":"workspace","action":a}));
+    ws(json!({"op":"machine_add","name":"fixture","ssh":"fixture.invalid"}));
+    assert_eq!(ws(json!({"op":"machines"}))[0]["name"], "fixture");
+    ws(json!({"op":"map","name":"fixture","path":"/shop"}));
+    assert_eq!(ws(json!({"op":"location","name":"fixture"})), "/shop");
+    ws(json!({"op":"map","name":"fixture","path":null}));
+    ws(json!({"op":"machine_remove","name":"fixture"}));
+    assert_eq!(ws(json!({"op":"machines"})), json!([]));
 }
 
 #[test]
@@ -634,7 +786,17 @@ fn personal_tools_use_private_state_and_a_real_terminal() {
 }
 
 #[test]
-fn every_web_method_decodes_as_a_desk_request() {
+fn every_web_method_reaches_the_desk_dispatcher() {
+    let (_dir, root) = project();
+    // Never let discovery or a quota refresh reach a signed-in CLI.
+    for name in ["claude", "pi", "codex", "grok", "opencode", "agy", "gh"] {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut client = Client::new(&root);
+    client.call(json!({"op":"desk","action":{"op":"connect"}}));
     let mut count = 0;
     for (source, interface) in [
         (include_str!("../web/src/wire.ts"), "Calls"),
@@ -652,9 +814,46 @@ fn every_web_method_decodes_as_a_desk_request() {
             if method.is_empty() || !method.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
                 continue;
             }
-            let req = json!({"op":"desk","action":{"op":"request","method":method}});
-            serde_json::from_value::<mallee::api::Command>(req)
-                .unwrap_or_else(|e| panic!("{method}: {e}"));
+            let params = match method {
+                "visible" => json!({"visible":true}),
+                "usage" => json!({"days":7,"by":[]}),
+                "search" => json!({"words":"fixture"}),
+                "kept" => json!({"thread":"new"}),
+                "draft" => json!({"thread":"new","text":"fixture","n":1}),
+                _ => json!({}),
+            };
+            let answer = client.call(json!({"op":"desk","action":{"op":"request","method":method,
+                "params":params,"key":format!("fixture-{count}")}}));
+            assert!(
+                answer.get("result").is_some() || answer["error"].is_string(),
+                "{method}: {answer}"
+            );
+            assert_ne!(
+                answer["error"], "Mallee in the browser can't do that yet.",
+                "{method}: {answer}"
+            );
+            if matches!(
+                method,
+                "home"
+                    | "places"
+                    | "folders"
+                    | "visible"
+                    | "kept"
+                    | "draft"
+                    | "apps"
+                    | "app_draft"
+                    | "factory_runs"
+                    | "usage_decisions"
+                    | "back_look"
+                    | "stop_look"
+                    | "search"
+                    | "stop"
+            ) {
+                assert!(answer.get("result").is_some(), "{method}: {answer}");
+            }
+            if method == "stop" {
+                client.call(json!({"op":"desk","action":{"op":"connect"}}));
+            }
             count += 1;
         }
     }
@@ -690,6 +889,9 @@ fn all_driver_providers_get_a_named_standalone_tab() {
         c.term(json!({"op":"terminate","tab":tab["id"]}));
         assert_eq!(tab["provider"], provider);
         assert!(screen.contains("test-model"), "{provider}: {screen}");
+        if provider == "codex" {
+            assert!(screen.contains("--no-daemon -m test-model"), "{screen}");
+        }
     }
     assert!(
         c.request(json!({"op":"agent","provider":"unlisted"}))
