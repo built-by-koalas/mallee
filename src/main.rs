@@ -441,6 +441,7 @@ pub enum Go {
     /// a note: what is shown, its .md file
     Note(String, PathBuf),
     Document(String, tabs::Tab),
+    Shared(String, Option<mallee::web::terminal::Shared>),
 }
 
 /// A checkout keeps its identity when the diagnostics above it reflow or refresh.
@@ -2691,6 +2692,7 @@ impl App {
         if self.left_at.is_none() { self.sidebar.switching.clear(); }
         // (typing there finds these too)
         self.tabs.read_designs(&self.session.common);
+        self.read_shared();
         self.left_at = None;
         self.draft_choices.clear();
         self.links = None;
@@ -6634,6 +6636,7 @@ impl App {
             Go::Fact(_, from) => self.take_up(&from, false),
             Go::File(path) => self.show_tab(tabs::Tab::File(path)),
             Go::Note(_, file) => self.open_note(file),
+            Go::Shared(_, tab) => self.open_shared(tab),
             Go::Document(_, tab) => {
                 let shell = matches!(tab, tabs::Tab::Terminal(_));
                 self.show_tab(tab);

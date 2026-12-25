@@ -58,6 +58,8 @@ Use **+** for another terminal. Each numbered tab has its own shell and shows th
 
 A private tmux server keeps the tabs for this folder running when you switch threads, close the browser or stop Mallee web. Reopen **Terminal** in the same folder to reconnect. Choose **×** and **End shell** to end the selected tab, or type `exit`. A machine restart ends these sessions.
 
+In the terminal app, open the same local folder and press **Ctrl+Q** then **Enter**. Select **shared 1**, **shared 2** or another tab and press **Enter**. Press **s** in that list to create a shared terminal. The command palette also offers **New shared terminal**. Both clients see the same screen and send input to the same shell. Press **F12** to return from inline typing or **Ctrl+\** from a full-screen terminal. Closing a shared tab in the TUI detaches it. **Ctrl+Q** then **Shift+C** still creates a private shell.
+
 Anyone with access to your authenticated browser session can run commands with your user permissions, including through an SSH tunnel. Keep the address and session private.
 
 ## Messages that wait

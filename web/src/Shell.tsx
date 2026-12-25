@@ -18,6 +18,7 @@ export function Shell({thread, cwd, ask}: Props) {
   const [attempt, reconnect] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
   const host = useRef<HTMLDivElement>(null);
+  const drained = useRef(Promise.resolve());
   const active = useRef<ReturnType<typeof import("./pty.ts").attach> | undefined>(undefined);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -59,10 +60,12 @@ export function Shell({thread, cwd, ask}: Props) {
     if (!tab || !visible) return;
     host.current?.parentElement?.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest", inline:"nearest"});
     const id = crypto.randomUUID();
+    let detach: (() => Promise<void>) | undefined;
     let gone = false, seq = 0;
     const target = {thread, id};
     const start = async () => {
       const {attach} = await import("./pty.ts");
+      await drained.current;
       if (gone || !host.current) return;
       const {term} = active.current = attach(host.current);
       terminals.set(id, data => {
@@ -80,13 +83,17 @@ export function Shell({thread, cwd, ask}: Props) {
       };
       void queue.then(check);
       const send = (params: Calls["terminal_io"]["params"]) => {
-        queue = queue.then(last => gone || "error" in last ? last : ask("terminal_io", params));
+        if (gone) return;
+        queue = queue.then(last => "error" in last ? last : ask("terminal_io", params));
         void queue.then(check);
       };
       term.onData(data => send({...target, op:"write", seq:seq++, data}));
       term.onResize(size => send({...target, op:"resize", seq:seq++, ...size}));
-      await queue;
-      if (gone) void ask("terminal_io", {...target, op:"close"});
+      // Deliver already typed keys before detaching or starting another client.
+      detach = async () => {
+        await queue;
+        await ask("terminal_io", {...target, op:"close"});
+      };
     };
     void start().catch(() => { if (!gone) note("Couldn’t open the terminal."); });
     return () => {
@@ -94,7 +101,7 @@ export function Shell({thread, cwd, ask}: Props) {
       terminals.delete(id);
       active.current?.dispose();
       active.current = undefined;
-      void ask("terminal_io", {...target, op:"close"});
+      if (detach) drained.current = detach();
     };
   }, [thread, tab, visible, attempt, ask]);
   const toggle = () => {

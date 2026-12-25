@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, atomic::{AtomicBool,
 use std::time::{Duration, Instant};
 
 pub(crate) mod added;
-mod terminal;
+pub mod terminal;
 pub(crate) use added::BIG as FILE_LIMIT;
 mod folders;
 mod words;

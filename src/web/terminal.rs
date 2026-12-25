@@ -5,8 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Write;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{
     Weak,
@@ -87,6 +86,121 @@ fn target(tab: &str) -> Result<String, String> {
     Ok(format!("=tab-{tab}"))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Shared {
+    pub id: String,
+    pub n: u32,
+    pub title: String,
+}
+
+fn create(cwd: &Path, key: &str) -> Result<(), String> {
+    let name = format!("tab-{key}");
+    let folder = cwd.to_str().ok_or("Invalid folder.")?;
+    let args = [
+        "new-session",
+        "-d",
+        "-s",
+        &name,
+        "-c",
+        folder,
+        ";",
+        "set-option",
+        "-g",
+        "status",
+        "off",
+        ";",
+        "set-option",
+        "-g",
+        "prefix",
+        "None",
+        ";",
+        "set-option",
+        "-gw",
+        "window-size",
+        "smallest",
+        ";",
+        "set-option",
+        "-gqw",
+        "fill-character",
+        " ",
+        ";",
+        "set-option",
+        "-g",
+        "mouse",
+        "on",
+        ";",
+        "set-option",
+        "-s",
+        "escape-time",
+        "10",
+    ];
+    tmux(&socket(cwd)?, &args).map(|_| ())
+}
+
+pub fn new_tab(cwd: &Path) -> Result<Shared, String> {
+    let id = super::http::key()?;
+    create(cwd, &id)?;
+    list(cwd)?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| "The shell exited.".into())
+}
+
+pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
+    let socket = socket(cwd)?;
+    if !socket.exists() {
+        return Ok(vec![]);
+    }
+    let rows = tmux(
+        &socket,
+        &[
+            "list-sessions",
+            "-F",
+            "#{session_id} #{session_name} #{pane_current_command}",
+        ],
+    )?;
+    let mut tabs = Vec::new();
+    for row in rows.lines() {
+        let Some((index, rest)) = row.split_once(' ') else {
+            continue;
+        };
+        let Some((id, title)) = rest.split_once(' ') else {
+            continue;
+        };
+        let Some(tab) = id.strip_prefix("tab-").filter(|t| super::is_key(t)) else {
+            continue;
+        };
+        let Some(n) = index.strip_prefix('$').and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        tabs.push(Shared {
+            id: tab.into(),
+            n: n + 1,
+            title: title.into(),
+        });
+    }
+    tabs.sort_by_key(|t| t.n);
+    Ok(tabs)
+}
+
+pub fn attach(cwd: &Path, tab: &str) -> Result<Vec<String>, String> {
+    let socket = socket(cwd)?;
+    let to = target(tab)?;
+    tmux(&socket, &["has-session", "-t", &to]).map_err(|_| "Shared terminal ended".to_string())?;
+    Ok([
+        "-u",
+        "-f",
+        "/dev/null",
+        "-S",
+        socket.to_str().ok_or("Invalid socket path.")?,
+        "attach-session",
+        "-t",
+        &to,
+    ]
+    .map(String::from)
+    .into())
+}
+
 impl Panel {
     pub(super) fn state(&mut self, state: &Value, host: Option<&String>, output: Output) {
         self.output = output;
@@ -119,81 +233,18 @@ impl Panel {
             .ok_or_else(|| "Open a local thread first.".into())
     }
 
-    pub(super) fn tabs(&self, p: &Value, key: &str) -> Result<Value, String> {
+    pub(super) fn tabs(&self, p: &Value, key: &str) -> Result<Vec<Shared>, String> {
         let cwd = self.folder(p)?;
-        let socket = socket(cwd)?;
         match p["op"].as_str() {
-            Some("list") if key.is_empty() => {
-                if !socket.exists() {
-                    return Ok(json!([]));
-                }
-            }
-            Some("create") if !key.is_empty() => {
-                let name = format!("tab-{key}");
-                tmux(
-                    &socket,
-                    &[
-                        "new-session",
-                        "-d",
-                        "-s",
-                        &name,
-                        "-c",
-                        cwd.to_str().ok_or("Invalid folder.")?,
-                        ";",
-                        "set-option",
-                        "-g",
-                        "status",
-                        "off",
-                        ";",
-                        "set-option",
-                        "-g",
-                        "prefix",
-                        "None",
-                        ";",
-                        "set-option",
-                        "-g",
-                        "mouse",
-                        "on",
-                        ";",
-                        "set-option",
-                        "-s",
-                        "escape-time",
-                        "10",
-                    ],
-                )?;
-            }
+            Some("list") if key.is_empty() => {}
+            Some("create") if !key.is_empty() => create(cwd, key)?,
             Some("end") if !key.is_empty() => {
                 let to = target(p["tab"].as_str().unwrap_or(""))?;
-                tmux(&socket, &["kill-session", "-t", &to])?;
+                tmux(&socket(cwd)?, &["kill-session", "-t", &to])?;
             }
             _ => return Err("Invalid terminal action.".into()),
         }
-        let rows = tmux(
-            &socket,
-            &[
-                "list-sessions",
-                "-F",
-                "#{session_id} #{session_name} #{pane_current_command}",
-            ],
-        )?;
-        let mut tabs = Vec::new();
-        for row in rows.lines() {
-            let Some((index, rest)) = row.split_once(' ') else {
-                continue;
-            };
-            let Some((id, title)) = rest.split_once(' ') else {
-                continue;
-            };
-            let Some(tab) = id.strip_prefix("tab-").filter(|t| super::is_key(t)) else {
-                continue;
-            };
-            let Some(n) = index.strip_prefix('$').and_then(|s| s.parse::<u32>().ok()) else {
-                continue;
-            };
-            tabs.push(json!({"id":tab,"n":n+1,"title":title}));
-        }
-        tabs.sort_by_key(|t| t["n"].as_u64());
-        Ok(Value::Array(tabs))
+        list(cwd)
     }
 
     pub(super) fn act(&mut self, p: &Value, key: &str) -> Result<(), String> {
@@ -207,13 +258,8 @@ impl Panel {
             let pair = native_pty_system()
                 .openpty(size(cols, rows))
                 .map_err(|e| e.to_string())?;
-            let socket = socket(cwd)?;
-            let to = target(&tab)?;
-            tmux(&socket, &["has-session", "-t", &to])?;
             let mut command = CommandBuilder::new("tmux");
-            command.args(["-f", "/dev/null", "-S"]);
-            command.arg(socket);
-            command.args(["attach-session", "-t", &to]);
+            command.args(attach(cwd, &tab)?);
             command.cwd(cwd);
             command.env("TERM", "xterm-256color");
             command.env("PWD", cwd);

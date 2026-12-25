@@ -4054,7 +4054,7 @@ fn palette_lines(app: &App, w: u16, rows: &[Go], pick: Option<usize>, refused: b
                 lines.push(Line::from(l));
             }
             Go::Machine(label, _, _) | Go::Draft(label, _) | Go::Link(label, _) | Go::Worktree(label, _) | Go::Button(label, _)
-                | Go::Found(label, _, _) | Go::Fact(label, _) | Go::Note(label, _) | Go::Document(label, _) => {
+                | Go::Found(label, _, _) | Go::Fact(label, _) | Go::Note(label, _) | Go::Shared(label, _) | Go::Document(label, _) => {
                 let label = cut(label, (w as usize).saturating_sub(3));
                 let mut l = vec![lead];
                 l.extend(lit_words(&label, &q, text_style));
