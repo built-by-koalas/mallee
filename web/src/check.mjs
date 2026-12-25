@@ -31,6 +31,93 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
+  if(process.env.FRAME_DOCS){
+    try {
+      const {execFileSync}=await import("node:child_process");
+      const out=process.env.OUT;
+      let network=false;
+      p.on("request",r=>{if(r.url().startsWith("https://example.invalid/"))network=true});
+      p.setDefaultTimeout(13000);
+      const width=Number(process.env.FRAME_DOCS);
+      const phone=width===390;
+      await p.setViewportSize({width,height:phone?844:width===1180?760:900});
+      await p.goto(url.href);
+      if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
+      const version=n=>p.waitForFunction(v=>document.querySelector("aside .doc-tab select")?.value===v,n);
+      await side.getByRole("button",{name:/Empty search returns everything/}).first().click();
+      const box=p.locator("main .dock textarea").first();
+      await box.fill("draw the empty search results");
+      await box.press("Enter");
+      const card=p.locator(".docs-card").last();
+      await card.waitFor();
+      await card.click();
+      const tab=p.locator("aside .doc-tab");
+      await tab.waitFor();
+      const pick=tab.getByRole("button",{name:"Title, Phone",exact:true});
+      await pick.click();
+      await p.getByText("About Title, Phone",{exact:true}).waitFor();
+      assert(await tab.locator("iframe").evaluateAll(frames=>frames.length===2&&frames.every(f=>
+        f.getAttribute("sandbox")==="allow-same-origin"&&!f.contentDocument.body.dataset.ran)));
+      for(const colorScheme of ["dark","light"]){
+        await p.emulateMedia({colorScheme});
+        await p.waitForTimeout(400);
+        if(phone)await box.focus();
+        await tab.waitFor();
+        await p.screenshot({path:out+"/design-"+colorScheme+"-"+width+".png"});
+      }
+      await box.fill("make it shorter");
+      await box.press("Enter");
+      await version("2");
+      await tab.getByRole("button",{name:"Title, Phone",exact:true}).waitFor();
+      await pick.click();
+      await button("Edit text").click();
+      const edit=tab.locator("textarea.edit");
+      await edit.fill("Discarded");
+      await edit.press("Escape");
+      await button("Edit text").click();
+      assert.equal(await edit.inputValue(),"No matches");
+      await edit.fill("Snapshot three");
+      await edit.press("Enter");
+      await version("3");
+      await tab.locator("select").selectOption("1");
+      await tab.getByText("Version 3 is newer").waitFor();
+      await tab.locator("select").selectOption("2");
+      await tab.getByText("Version 3 is newer").waitFor();
+      await tab.getByRole("button",{name:"Build it"}).click();
+      if(phone)await button("Back to the agent").click();
+      await p.getByText("Built version 2",{exact:true}).first().waitFor();
+      if(phone)await button("Show sidebar").first().click();
+      await side.getByRole("button",{name:/Notes/}).last().click();
+      await p.locator(".docs-index h2").filter({hasText:/Elsewhere/}).waitFor();
+      await p.locator(".docs-index button").first().click();
+      await p.frameLocator(".doc-note").locator(".ql-editor").waitFor();
+      const editor=p.frameLocator(".doc-note").locator(".ql-editor");
+      await editor.press("End");
+      await editor.pressSequentially(" updated");
+      await version("2");
+      await p.screenshot({path:out+"/note-"+width+".png"});
+      const write=body=>execFileSync(process.env.BIN,["notes","write","search"],{cwd:process.env.PROJECT,input:body});
+      await editor.pressSequentially(" mine");
+      write("Another edit");
+      await button("See both").click();
+      const compare=p.locator(".doc-compare");
+      assert.match(await compare.innerText(),/mine/);
+      assert.match(await compare.innerText(),/Another edit/);
+      await button("Keep mine").click();
+      await version("4");
+      await editor.pressSequentially(" again");
+      write("Last edit");
+      await button("Take theirs").click();
+      await editor.getByText("Last edit").waitFor();
+      await tab.locator("select").selectOption("1");
+      await editor.getByText("Original text.").waitFor();
+      await button("Use this one").click();
+      await version("6");
+      assert.equal(network,false);
+      assert.deepEqual(errors.filter(e=>!e.startsWith("Blocked script execution in ")||!e.includes("/api/frame/")),[]);
+    } finally {await browser.close()}
+    process.exit(0);
+  }
   // tests/changes_web.py supplies a private two-file checkout and a scripted agent.
   if(process.env.FRAME_CHANGES){
     try {

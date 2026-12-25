@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { DocumentCard } from "./docs/Documents.tsx";
 import { Go } from "./Go.tsx";
 import { Added } from "./Added.tsx";
 import { Icon, Logo } from "./Marks.tsx";
@@ -67,7 +68,7 @@ function Detail({part}:{part:StoryPart}) {
 }
 
 const time = new Intl.DateTimeFormat(undefined,{hour:"numeric",minute:"2-digit",hourCycle:"h23"});
-function Message({body:b,at,thread}:{thread:string;body:StoryBody;at:number}) {
+function Message({body:b,at,thread,latest}:{latest:boolean;thread:string;body:StoryBody;at:number}) {
   switch(b.kind) {
     case "you":return <div class="person">
       <span class="avatar" aria-hidden="true"><Icon of="person"/></span>
@@ -84,7 +85,7 @@ function Message({body:b,at,thread}:{thread:string;body:StoryBody;at:number}) {
     case "ask":return <div class="story-ask"><strong>{b.text}</strong><p>{b.answer}</p></div>;
     case "note":return <p class="story-note">{b.text}</p>;
     case "app":return <div><strong>{b.name}</strong><Markdown text={b.text}/></div>;
-    case "doc":case "design":return <p>{b.name} · v{b.version}</p>;
+    case "doc":case "design":return <DocumentCard {...b} latest={latest}/>;
     case "run":return <p>Run · {b.run}</p>;
   }
 }
@@ -129,6 +130,8 @@ export function Story({open,page,earlier,children}:{open:Open;page:Page;earlier:
     else if(previous.current&&JSON.stringify(previous.current)!==JSON.stringify(last))show(true);
     previous.current=last;
   },[page]);
+  const newest=new Map<string,number>();
+  for(const {body:b} of page.items)if(b.kind==="doc"||b.kind==="design")newest.set(b.kind+b.name,Math.max(b.version,newest.get(b.kind+b.name)??0));
   let lastTime=0;
   return <div ref={root} class="log story">
     <div class="scroll" tabIndex={0} aria-label="Thread" role="log" aria-live="polite" aria-relevant="additions">
@@ -139,7 +142,7 @@ export function Story({open,page,earlier,children}:{open:Open;page:Page;earlier:
           if(b.kind==="ask"&&!b.answer&&open.state?.asks&&i===page.items.length-1)return null;
           const stamp=(!lastTime||item.at-lastTime>=300)?item.at:0;
           if(b.kind==="agent")lastTime=item.at;
-          return <Message thread={id} key={item.id} body={b} at={stamp}/>;
+          return <Message latest={(b.kind==="doc"||b.kind==="design")&&newest.get(b.kind+b.name)===b.version} thread={id} key={item.id} body={b} at={stamp}/>;
         })}
         <div class="rest">{children}</div>
       </div>

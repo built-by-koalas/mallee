@@ -751,6 +751,19 @@ impl Server {
         let api = r.path.starts_with("/api/");
         if !api {
             if r.method != "GET" { return say(405, json!({"error": "Only GET."})); }
+            if (r.path.starts_with("/doc-editor") || r.path.starts_with("/lib/")) && crate::api::side::enabled() {
+                // The sandboxed editor has an opaque origin. These public assets contain no user data.
+                const STATIC: &str = "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n";
+                if let Some((_, kind, text)) = crate::notes_page::LIBS.iter().find(|(path, ..)| *path == r.path) {
+                    return http::send(&stream, 200, kind, STATIC, text.as_bytes());
+                }
+                if r.path == "/doc-editor.js" {
+                    return http::send(&stream, 200, "text/javascript", STATIC, include_bytes!("web/editor.js"));
+                }
+                if r.path == "/doc-editor" && r.header("sec-fetch-dest") == "iframe" {
+                    return http::send(&stream, 200, "text/html; charset=utf-8", documents::EDITOR, include_bytes!("web/editor.html"));
+                }
+            }
             if let Some(file) = FILES.iter().find(|(path, ..)| *path == r.path) {
                 return http::send(&stream, 200, file.1, &format!("{HEADERS}Cache-Control: no-store\r\n"), file.2);
             }

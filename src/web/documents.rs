@@ -5,6 +5,7 @@ use crate::api::{
     documents::{Design, Note},
 };
 
+pub(super) const EDITOR: &str = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n";
 pub(super) const POLICY: &str = "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-ancestors 'self'; sandbox allow-same-origin\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\n";
 
 // An iframe can't send X-Mallee-Key. Give each authenticated preview one short-lived

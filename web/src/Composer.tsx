@@ -1,3 +1,4 @@
+import { Documents } from "./docs/Documents.tsx";
 import { EditorContext } from "./Focus.tsx";
 import type { ComponentChildren, ComponentProps } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -180,7 +181,21 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
   // (another agent takes over at rest alone, and what waits is for the one before)
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
   const may = up && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
-  const about=useContext(EditorContext);
+  const docs=useContext(Documents);
+  const selection=docs?.selected;
+  const about=useContext(EditorContext)??selection?.about;
+  useLayoutEffect(()=>{
+    if(!docs?.thread||thread!==docs.thread.agent+":"+docs.thread.id||storyKey(open)?.cwd!==docs.checkout)return;
+    const build=(name:string,version:number)=>{
+      if(!may||state?.busy||state?.asks)return "Wait until the agent is ready.";
+      const draft=desk.box(thread);
+      if(draft.text||draft.files?.length||draft.chosen||remarks.length)return "Send or set aside your message first.";
+      desk.type(thread,"Build it");
+      return desk.send(open,{kind:"design",name,version,mark:""})?"":"Check the message box before sending.";
+    };
+    docs.builder.current=build;
+    return ()=>{if(docs.builder.current===build)docs.builder.current=undefined};
+  });
   const send = (): void => void (may && desk.send(open,about,remarks));
   const wait = (): void => void (up && works && !two && !box.forks && other === undefined && state.target && desk.wait(open,remarks));
   const hint =
@@ -216,6 +231,11 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
         if (relatedTarget instanceof Node && !dock.current?.contains(relatedTarget)) had.current = undefined;
       }}
     >
+      {selection&&<div class="with-remarks doc-about">
+        <span>About {selection.label}</span>
+        {selection.edit&&<button onClick={selection.edit}>Edit text</button>}
+        <button onClick={()=>docs?.select()}>Remove</button>
+      </div>}
       {waiting.error&&<p class="note bad" role="alert">{waiting.error}</p>}
       {waiting.items[0]&&<div class="with-remarks">
         <span>With {remarks.length} {remarks.length===1?"comment":"comments"}</span>

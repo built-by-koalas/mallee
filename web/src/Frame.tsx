@@ -8,6 +8,7 @@ import { Icon } from "./Marks.tsx";
 import type { Route } from "./route.ts";
 import { TerminalPane } from "./Shell.tsx";
 import { FocusMenu, FocusQuestion, EditorContext } from "./Focus.tsx";
+import { Documents, DocumentTab, type Selection, type Place } from "./docs/Documents.tsx";
 import { Diff } from "./changes/Diff.tsx";
 import { Offers } from "./Offers.tsx";
 import { Projects } from "./Sidebar.tsx";
@@ -52,6 +53,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const [reload,refresh]=useState(0);
   const [focus,focusMode]=useState<false|"prompt"|"code"|"review">(false);
   const [picking,pick]=useState(false);
+  const [choice,mark]=useState<Selection>();
+  const builder=useRef<Place["build"]|undefined>(undefined);
   const [changeCounts,counts]=useState("");
   const [files,setFiles]=useState<Offer[]>([]);
   const [fileIndex,selectFile]=useState(0);
@@ -132,6 +135,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   };
   const loaded=catalog!==undefined;
   const draftId=useMemo(()=>route.at==="new"?crypto.randomUUID():"",[route]);
+  const openingDoc=useRef<{address:string;tab:PaneTab}|undefined>(undefined);
   const pending=useRef<{draft:Extract<PaneTab,{kind:"begin"}>;checkout:string;thread:string}|undefined>(undefined);
   const row=rows.find(r=>r.address===requested);
   const key=row?.thread;
@@ -267,7 +271,10 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         change(checkout,{action:"open",tab:{kind:"thread",...key}});
       }
       if(matching)pending.current=undefined;
-      focusRight(false);
+      const doc=openingDoc.current;
+      openingDoc.current=undefined;
+      if(doc&&doc.address===requested)choose(doc.tab);
+      else focusRight(false);
     } else if(route.at==="list")change(checkout,undefined,restore);
     if(route.at==="changes"||route.at==="usage"||route.at==="apps"||route.at==="inbox"||route.at==="machines"){
       change(checkout,{action:"open",tab:{kind:"page",page:route.at}},restore);
@@ -287,7 +294,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     change(checkout,{action:"right",open:value});
   }
   function activate(toRight:boolean,index:number,takeFocus=false){
-    if(!panes)return;
+    if(!panes||phoneDoc&&!toRight&&!takeFocus)return;
     const side=toRight?panes.right:panes.left;
     const p=side.panes[index];
     const t=p?.tabs[p.current];
@@ -380,7 +387,14 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     if(r.kind==="new")does.go({at:"new",project:rows.find(p=>p.kind==="project"&&p.project===r.project)?.name??r.project});
     else if(r.kind==="thread"&&r.thread)choose({kind:"thread",...r.thread});
     else if(r.kind==="run")choose({kind:"run",run:r.id.slice(4)});
-    else if(r.kind==="note"||r.kind==="design")choose({kind:r.kind,name:r.name});
+    else if(r.kind==="note"||r.kind==="design"){
+      const tab={kind:r.kind,name:r.name};
+      const thread=r.thread&&owner({kind:"thread",...r.thread},rows)?.address;
+      if(thread&&thread!==address){
+        openingDoc.current={address:thread,tab};
+        does.go({at:"thread",thread});
+      }else choose(tab);
+    }
   }
   useLayoutEffect(()=>{
     if(!selected?.address)return;
@@ -402,6 +416,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     return ()=>{done=true};
   },[up,catalog,checkout,tab,active,single,opened,room.width,high]);
   function escape(){
+    if(document.activeElement?.matches(".doc-art textarea.edit"))return false;
     if(zoom)zoomIn(false);
     else if(narrow&&visible)show(false);
     else if(focus)focusMode(false);
@@ -534,12 +549,20 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   },[drawing.left.length,drawing.right.length]);
   const sideButton=<button class="frame-icon" aria-label={visible?"Hide sidebar":"Show sidebar"} onClick={()=>toggleSide(!visible)}><Icon of="sidebar"/></button>;
   const end=<button class="frame-icon" aria-label={showRight?"Close the right side":"Open the right side"} onClick={()=>toggleRight(!showRight)}><Icon of="work"/></button>;
+  const documentOpen=opened&&(current?.kind==="design"||current?.kind==="note");
+  const phoneDoc=single&&documentOpen&&showRight&&!!at.thread;
+  const selection=documentOpen&&choice&&choice.about.kind===current.kind&&choice.about.name===current.name?choice:undefined;
+  useLayoutEffect(()=>mark(undefined),[checkout,address,current?.kind,documentOpen?current.name:undefined]);
+  const docs:Place={ask,checkout,thread:at.thread,open:choose,select:mark,selected:selection,builder,
+    build:(name,v)=>builder.current?.(name,v)??"Open a conversation first."};
   function tools(current:PaneTab|undefined,front:boolean){
     const page=front&&(route.at==="build"||route.at==="start")?route.at:current?.kind==="page"&&typeof current.page==="string"?current.page:current?.kind;
     return (front&&chooser)||!page||page==="new" ? <Offers key={checkout} side="right" ask={ask} checkout={checkout} thread={at.thread}
       open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ?
         <TerminalPane key={current.tab} tab={current.tab} checkout={checkout} sockets={does.shells}
           details={shells.find(t=>t.id===current.tab)} back={()=>activate(false,0,true)} restart={()=>void restart(current.tab)}/>
+      : current?.kind==="design"||current?.kind==="note"? <DocumentTab key={JSON.stringify([checkout,current])} tab={current}/>
+      : page==="notes"||page==="designs"||page==="docs"? <DocumentTab key={checkout} tab={page}/>
       : page==="changes"?<Diff key={JSON.stringify([checkout,at.thread])} ask={ask} checkout={checkout} thread={at.thread}
           up={up} run={waiting} multiple={rows.filter(r=>r.thread?.cwd===checkout).length>1}
           mark={JSON.stringify(world.open?.state?.files??[])} counts={counts}
@@ -588,14 +611,16 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
           <strong>{selected?.name}</strong><span>{selected?.state}</span>
           {place&&<span>About {place.file}, line {place.line}</span>}
         </div>)}
+        <Documents.Provider value={front||toRight?docs:undefined}>
         {toRight?tools(t,front):<EditorContext.Provider value={front&&place?{kind:"line",file:place.file,line:place.line}:undefined}>{chat(t)}</EditorContext.Provider>}
+        </Documents.Provider>
       </section>
     });
   }
-  return <div ref={root} data-new-layout="" data-only={focus||undefined} data-single={single} data-focus={right?"right":"left"}>
+  return <div ref={root} data-new-layout="" data-doc-mobile={phoneDoc||undefined} data-only={focus||undefined} data-single={single} data-focus={right?"right":"left"}>
     {visible && <Projects rows={rows} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
       select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
-    <main hidden={!showLeft||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
+    <main hidden={!showLeft&&!phoneDoc||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
       onKeyDownCapture={e=>{
         if(focus!=="review"||!(e.target instanceof HTMLTextAreaElement)||!e.target.closest(".dock")||e.target.value||!files.length)return;
         if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;
