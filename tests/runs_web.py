@@ -70,6 +70,9 @@ def prepare():
             name=f"Catalogue entry {i:04}"
             answer={1:"The blue narwhal is in stock.",4998:"The red kite is back in stock."}.get(i,"Recorded")
             ui.Thread(ui.SHOP,f"12345678-0000-4000-8000-{i:012}",name).you(name).says(answer).write()
+    if os.getenv("BUILD_MODE")=="peer-tabs":
+        import peer_tabs
+        peer_tabs.prepare(ui.HOME,ui.HOME/"code/sydney",ui.BIN)
     if os.getenv("BUILD_MODE")=="peer-sidebar":
         ssh=ui.HOME/"bin/ssh"
         ssh.write_text("""#!/bin/sh

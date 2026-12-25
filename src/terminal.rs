@@ -212,12 +212,14 @@ pub fn peer(tool: &str, id: &str) -> Result<(), String> {
     let program = match tool {
         "shell" => vec![],
         "editor" => crate::api::offers::editor().ok_or("No editor installed on this machine.")?,
-        "workspace" => vec!["mallee".into()],
+        "workspace" => vec!["/usr/bin/env".into(), "MALLEE_START=here".into(), "mallee".into()],
         _ => return Err("Unknown remote tool.".into()),
     };
     if !list(&cwd)?.iter().any(|t| t.id==id && t.ours) {
         create_program(&cwd,id,&program,None,None,None)?;
     }
+    // The local tab keeps the final screen. The peer must release SSH when the tool exits.
+    tmux(&socket(&cwd)?, &["set-option","-w","-t",&format!("{}:",target(id)?),"remain-on-exit","off"])?;
     Err(Command::new("tmux").env_remove("TMUX").env_remove("TMUX_PANE")
         .args(attach(&cwd,id)?).exec().to_string())
 }
@@ -337,6 +339,12 @@ fn sessions(cwd:&Path,popups:bool) -> Result<Vec<Shared>, String> {
                 .parse()
                 .unwrap_or_else(|_| 128 + signal.parse::<i32>().unwrap_or(0))
         });
+        let (machine, title) = match machine.split_once(':') {
+            Some((name,"editor")) => (name,"Editor"),
+            Some((name,"workspace")) => (name,"Mallee"),
+            Some((name,"shell")) => (name,"Terminal"),
+            _ => (machine,title),
+        };
         let idle = title == shell || (shell == "sh" && title == "bash");
         let running = (ended.is_none() && !idle && !title.is_empty()).then(|| title.to_owned());
         tabs.push(Shared {
