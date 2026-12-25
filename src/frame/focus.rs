@@ -6,6 +6,7 @@ use mallee::api::actions::FocusChoice;
 pub(super) struct State {
     pub menu: Option<usize>,
     pub mode: Option<Focus>,
+    requested: Option<String>,
     loading: Option<mpsc::Receiver<Result<Vec<Offer>, String>>>,
     files: Vec<Offer>,
     index: usize,
@@ -89,6 +90,11 @@ impl App {
         self.frame.focus.note.clear();
     }
 
+    pub(super) fn edit_change(&mut self, path: String) {
+        self.set_frame_focus(Focus::Review);
+        if self.frame.focus.loading.is_some() { self.frame.focus.requested = Some(path); }
+    }
+
     pub(super) fn poll_review(&mut self) {
         let focus = &mut self.frame.focus;
         if let Some(file) = &focus.opening
@@ -106,12 +112,20 @@ impl App {
         };
         self.session.dirty = true;
         focus.loading = None;
+        let requested = focus.requested.take();
         match reply {
             Err(e) => focus.note = e,
             Ok(rows) if rows.is_empty() => focus.note = "Nothing has changed yet.".into(),
             Ok(rows) => {
                 focus.files = rows;
-                self.review_file(0);
+                let i = if let Some(path) = requested {
+                    let Some(i) = focus.files.iter().position(|file| file.name == path) else {
+                        self.session.note = "That file is no longer available to edit.".into();
+                        return;
+                    };
+                    i
+                } else { 0 };
+                self.review_file(i);
             }
         }
     }

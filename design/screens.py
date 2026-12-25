@@ -846,6 +846,19 @@ def frame_agent():
     return s
 
 @scene
+def frame_changes():
+    s = new_frame()
+    s.keys("C-r")
+    s.wait("± Changes · 2 files", secs=12)
+    s.shot("frame-changes")
+    s.keys(*(["j"] * 5), "c")
+    s.wait("On search.js, line 4", secs=8)
+    s.keys("lit:Can we keep the capital letters in the result?")
+    s.wait("Can we keep", secs=8)
+    s.shot("frame-comment")
+    return s
+
+@scene
 def frame_conversation():
     s = new_frame()
     s.keys("lit:Check Unicode 漢字 مرحبا 🌱")

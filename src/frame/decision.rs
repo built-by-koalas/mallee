@@ -5,7 +5,7 @@ use mallee::factory::{Ask, AskKey, Pick, Run, RunState};
 
 pub(super) struct Question {
     app: Option<String>,
-    ask: Ask,
+    pub(super) ask: Ask,
 }
 
 pub(super) fn waiting(backend: &mut Backend, thread: &mallee::api::ThreadKey) -> Result<Option<Question>, String> {
@@ -34,7 +34,7 @@ pub(super) struct Draft {
 
 impl App {
     pub(super) fn decision(&self) -> Option<&Question> {
-        if !self.frame.focus.code() {
+        if !self.frame.focus.code() && !(self.changes_open() && self.frame.changes.answering) {
             return None;
         }
         self.frame.data.as_ref()?.question.as_ref()
@@ -42,6 +42,10 @@ impl App {
 
     pub(super) fn update_decision(&mut self) {
         let key = self.decision().map(|q| q.ask.key.clone());
+        if key.is_none() || self.frame.decision.key.is_some() && self.frame.decision.key != key {
+            if self.frame.changes.answering && self.changes_open() { self.frame.right = true; }
+            self.frame.changes.answering = false;
+        }
         if self.frame.decision.key != key {
             self.frame.decision = Draft { key, ..Default::default() };
         }
@@ -118,6 +122,10 @@ impl App {
         }
         let reason = self.writing_reason();
         match key.code {
+            KeyCode::Esc if self.frame.changes.answering => {
+                self.frame.changes.answering = false;
+                self.frame.right = true;
+            }
             KeyCode::Esc => self.focus_strip(false),
             KeyCode::Enter => self.submit_decision(),
             KeyCode::Char(c @ '1'..='9') if !reason || self.frame.decision.reason.text.is_empty() => {
@@ -168,6 +176,6 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
     } else if let Some(o) = d.selected.and_then(|i| q.ask.options.get(i)) {
         line(f, 2, h - 2, w - 4, &o.consequence, view::HOME_META);
     }
-    let hint = if app.frame.right { "⌃Q J to answer" } else { "Enter  Send answer    ⌃Q K  Back to the terminal" };
+    let hint = if app.frame.changes.answering { "Enter  Send answer    Esc  Back to changes" } else if app.frame.right { "⌃Q J to answer" } else { "Enter  Send answer    ⌃Q K  Back to the terminal" };
     line(f, 2, h - 1, w - 4, if d.error.is_empty() { hint } else { &d.error }, view::HOME_META);
 }

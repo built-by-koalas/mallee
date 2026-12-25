@@ -4,6 +4,7 @@ mod picker;
 mod focus;
 mod decision;
 mod jobs;
+mod changes;
 use mallee::api::{actions::Focus, offers::PaneSide as OfferSide};
 use mallee::api::offers::{Offer, Opens};
 use crate::{App, Overlay, pages, view};
@@ -26,6 +27,8 @@ use std::{sync::mpsc, time::Duration};
 enum Request {
     Refresh,
     Answer(Box<Command>),
+    Preview(String, bool, mpsc::Sender<Vec<Line<'static>>>),
+    Comment(Box<Command>, mpsc::Sender<Result<Reply, String>>),
     Mode(String),
     Place(bool, u16, u16),
     Shell,
@@ -38,6 +41,7 @@ enum Request {
     Fold(String, bool),
 }
 struct Snapshot {
+    changes: changes::PageData,
     question: Option<decision::Question>,
     mode: crate::tui::Mode,
     rows: Vec<Row>,
@@ -90,6 +94,14 @@ impl Worker {
                     let mut mode = None;
                     let mut busy = None;
                     let panes = match request {
+                        Request::Preview(path, before, tx) => {
+                            let _ = tx.send(changes::preview(&root, &path, before));
+                            backend.panes(&root, None)?.0
+                        }
+                        Request::Comment(command, tx) => {
+                            let _ = tx.send(backend.execute(*command));
+                            backend.panes(&root, None)?.0
+                        }
                         Request::Answer(command) => {
                             backend.execute(*command)?;
                             backend.panes(&root, None)?.0
@@ -193,12 +205,13 @@ impl Worker {
                             }
                         }
                     }
-                    let question = if !shells.is_empty() && let Some(t) = &at.thread
+                    let changes = changes::read(&mut backend, &root, &panes, at.thread.as_ref());
+                    let question = if (!shells.is_empty() || changes.diff.is_some()) && let Some(t) = &at.thread
                         && rows.iter().any(|r| r.kind == Kind::Thread && r.thread.as_ref() == Some(t) && r.state == Some(State::Asks))
                     {
                         decision::waiting(&mut backend, t)?
                     } else { None };
-                    Ok(Snapshot { question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
+                    Ok(Snapshot { changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
                 let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty()) {
                     Duration::from_millis(500)
@@ -227,6 +240,7 @@ enum Target {
     Strip(bool),
     Answer(usize),
     SendAnswer,
+    Change(usize, KeyCode),
     Job(crate::tabs::Tab),
     JobAction(crate::tabs::Tab, crate::terminals::Act),
     Search,
@@ -250,6 +264,7 @@ pub(super) struct Window {
     data: Option<Snapshot>,
     focus: focus::State,
     decision: decision::Draft,
+    changes: changes::Local,
     job: Option<crate::tabs::Tab>,
     hidden: bool,
     opening: Option<String>,
@@ -516,8 +531,10 @@ impl App {
                 self.frame.focus.mode = None;
             }
             self.frame.screens.retain(|id, _| data.shells.iter().any(|t| t.id == *id));
+            self.frame.changes.update(self.frame.data.as_ref(), &data);
             self.frame.data = Some(data);
         }
+        self.changes_tick();
         self.poll_review();
         self.update_decision();
         self.poll_tabs();
@@ -628,6 +645,11 @@ impl App {
             Target::Strip(strip) => self.focus_strip(strip),
             Target::Answer(i) => self.choose_answer(i),
             Target::SendAnswer => self.submit_decision(),
+            Target::Change(i, key) => {
+                self.frame.right = true;
+                self.frame.changes.cursor = i;
+                self.changes_key(KeyEvent::from(key));
+            }
             Target::Job(tab) => self.show_frame_job(tab),
             Target::JobAction(tab, action) => {
                 if self.frame_job() == Some(&tab) { self.term_act(action); }
@@ -655,6 +677,10 @@ impl App {
             Target::Koala => self.koala_agent(),
             Target::Settings => {
                 self.open_page(&pages::Kind::Settings);
+            }
+            Target::Tool(Page::Files) => {
+                self.toggle_right();
+                self.select_right(crate::right::Section::Files);
             }
             Target::Tool(page) => self.frame_choose(Target::Open(Tab::Page { page })),
             Target::Close(tab) => {
@@ -799,6 +825,9 @@ impl App {
         use KeyCode::*;
         if !self.uses_frame() || self.frame.data.is_none() {
             return false;
+        }
+        if !self.prefix && !self.leader && self.frame.picker.is_none() && self.frame.cursor.is_none() && self.frame.focus.mode.is_none() {
+            if self.decision_key(key) || self.changes_key(key) { return true; }
         }
         if !self.prefix && !self.leader && self.focus_key(key) { return true; }
         if !self.prefix && !self.leader && self.frame.picker.is_some() && self.frame.cursor.is_none() {
@@ -984,6 +1013,7 @@ impl App {
             "workspace.new_worktree" => self.new_conversation(self.checkout().to_string_lossy().into_owned(), true),
             "workspace.mode" => self.frame_mode(),
             "workspace.inbox" => self.frame_choose(Target::Inbox),
+            "workspace.review" => self.frame_choose(Target::Tool(Page::Changes)),
             "workspace.jobs" => self.frame_choose(Target::Tool(Page::Jobs)),
             "workspace.usage" => self.frame_choose(Target::Tool(Page::Usage)),
             "workspace.find" | "pane.commands" => self.open_palette(),
@@ -1048,7 +1078,7 @@ impl App {
             "workspace.right_sidebar" => {
                 let open = !self.frame.right;
                 let kind = current(&data.panes.right).and_then(page_kind);
-                let terminal = matches!(current(&data.panes.right), Some(Tab::Terminal { .. } | Tab::Page { page: Page::Jobs }));
+                let terminal = matches!(current(&data.panes.right), Some(Tab::Terminal { .. } | Tab::Page { page: Page::Jobs | Page::Changes }));
                 if !open && !self.leave_page() {
                     return;
                 }
@@ -1167,6 +1197,11 @@ impl App {
                 return true;
             }
             if self.frame.right_x.is_some_and(|x| event.column >= x) {
+                if self.changes_open() {
+                    self.frame.changes.step(if down { 3 } else { -3 });
+                    self.session.dirty = true;
+                    return true;
+                }
                 self.page_scroll(down);
                 return true;
             }
@@ -1347,6 +1382,7 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
                     let dirty = data.editors.get(tab).is_some_and(|e| e.unsaved);
                     format!("$ {}{}{}", running.unwrap_or("Terminal"), if dirty { " +" } else { "" }, if running.is_some() { " ●" } else { "" })
                 }
+                Tab::Page { page: Page::Changes } => data.changes.title(),
                 _ => label(tab, &data.rows),
             };
             let name = view::cut(&title, span.saturating_sub(6) as usize);
@@ -1403,6 +1439,14 @@ fn regions(side: &PaneSide, area: Rect, zoom: bool, room: u16) -> Vec<(Rect, usi
 
 fn chat(app: &mut App, f: &mut Frame, area: Rect) {
     let Rect { x, y, width: w, height: h } = area;
+    let count = app.waiting_comments();
+    let h = if count > 0 && h > 6 {
+        let note = format!("With {count} comment{}   ⌃Z V show", if count==1 {""} else {"s"});
+        line(f,x+2,y+h-1,w.saturating_sub(4),&note,view::home_key());
+        app.frame.targets.push((Rect::new(x,y+h-1,w,1),Target::Tool(Page::Changes)));
+        h-1
+    } else {h};
+    let area = Rect::new(x,y,w,h);
     let page = app.page.take();
     let old_left = std::mem::take(&mut app.left);
     let start = app.hits.borrow().len();
@@ -1473,8 +1517,12 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
                     }
                 };
                 match &item.body {
-                    Body::You { text, pictures, .. } => {
-                        words("❯", text, view::HOME_TEXT.bold());
+                    Body::You { text, pictures, comments, .. } => {
+                        if !text.is_empty() { words("❯", text, view::HOME_TEXT.bold()); }
+                        for c in comments {
+                            let name = c.file.rsplit('/').next().unwrap_or(&c.file);
+                            words("❯", &format!("{name}, line {}  {}", c.line, c.text), view::home_key());
+                        }
                         for p in pictures {
                             words("▣", &format!("{}  {} × {}", p.name, p.width, p.height), view::HOME_META);
                         }
@@ -1527,6 +1575,9 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
     let Rect { x, y, width: w, height: h } = area;
     if front && app.frame.picker.as_ref().is_some_and(|p| p.right) {
         return picker::draw(&mut app.frame, f, area);
+    }
+    if matches!(tab, Some(Tab::Page { page: Page::Changes })) {
+        return changes::draw(app, f, area, front);
     }
     if matches!(tab, Some(Tab::Page { page: Page::Jobs })) {
         return jobs::draw(app, f, area, front);
@@ -1678,6 +1729,10 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
             let strip = if right { Rect::new(side + mid + 1, 0, room - mid - 1, 2) } else { Rect::new(side, 0, mid, 2) };
             tabs(&mut app.frame, f, strip, right, merged_tabs(s).as_ref(), true)
         }
+    }
+    if app.decision().is_some() {
+        f.render_widget(ratatui::widgets::Clear, Rect::new(0, h-4, w, 4));
+        decision::draw(app, f);
     }
 }
 #[test]

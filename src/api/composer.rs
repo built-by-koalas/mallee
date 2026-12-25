@@ -182,7 +182,7 @@ pub fn pack(mut text: String, about: Option<About>, comments: Vec<Comment>) -> R
     Ok(text)
 }
 
-pub(super) fn unpack(text: &str) -> (&str, Option<About>, Vec<Comment>) {
+pub fn unpack(text: &str) -> (&str, Option<About>, Vec<Comment>) {
     let (words, last) = text.rsplit_once("\n\n").unwrap_or(("", text));
     if let Some(ctx) = last
         .strip_prefix(CONTEXT)

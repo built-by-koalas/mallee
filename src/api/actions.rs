@@ -233,6 +233,11 @@ fn catalog(at: &Where, keys: &Keys, git: bool) -> Result<Vec<Action>> {
             });
         }
     }
+    // Keep the original lowercase shortcut and respect a custom binding on V.
+    if !out.iter().any(|a| a.menu == Menu::Space && (a.key == "V" || a.aliases.iter().any(|k| k == "V")))
+        && let Some(review) = out.iter_mut().find(|a| a.id == "workspace.review" && a.key == "v") {
+        review.aliases.push("V".into());
+    }
     Ok(out)
 }
 impl Backend {
@@ -315,6 +320,7 @@ mod tests {
         let (keys, errors) = Keys::configured("", true);
         assert!(errors.is_empty());
         let actions = catalog(&at, &keys, false).unwrap();
+        assert!(actions.iter().any(|a| a.id == "workspace.review" && a.aliases.iter().any(|k| k == "V")));
         for (menu, expected) in [
             (Menu::Space, "x v l p w j g b i z F t h % u a / $ o q d n s Space Enter e f , ?"),
             (Menu::Q, "h j k l o n p a 1–9 ; e | - z F b c X T :"),

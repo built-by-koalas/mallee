@@ -2240,8 +2240,18 @@ pub fn lines(app: &App) -> (Vec<Line<'static>>, Vec<(usize, String)>) {
             "asked" => {
                 out.push(Line::default());
                 // a word about a plan is shown without what mallee told the agent with it
-                let text = mallee::plan::shown(&t.text);
-                laid("asked", &text, width, &mut out, |o| yours(style, &text, width, o));
+                let (words, _, comments) = if app.layout.new_layout {
+                    mallee::api::composer::unpack(&t.text)
+                } else { (t.text.as_str(), None, vec![]) };
+                let text = mallee::plan::shown(words);
+                if comments.is_empty() || !text.is_empty() {
+                    laid("asked", &text, width, &mut out, |o| yours(style, &text, width, o));
+                }
+                for c in comments {
+                    keys.borrow_mut().push(format!("remark|{}|{}", c.line, c.file));
+                    let name = c.file.rsplit('/').next().unwrap_or(&c.file);
+                    out.push(Line::from(vec![Span::styled(format!("  ❯ {name}, line {}  {}", c.line, c.text.replace('\n', " ")), home_key()), Span::styled("", KEYED)]));
+                }
                 sent_images = t.text.lines().filter_map(crate::dropped_image).filter_map(|p| p.rsplit('/').next().map(String::from)).collect();
             }
             "said" => {

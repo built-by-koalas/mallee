@@ -137,12 +137,7 @@ impl App {
                 Page::Worktrees => self.leader_key('p'),
                 Page::Machines => self.open_places(),
                 Page::Agents => self.leader_key('l'),
-                Page::Changes => self.leader_key('v'),
                 Page::Tasks => self.open_subs(),
-                Page::Files => {
-                    self.toggle_right();
-                    self.select_right(crate::right::Section::Files);
-                }
                 Page::Docs => self.frame_choose(Target::Tool(Page::Notes)),
                 other => self.frame_choose(Target::Tool(other)),
             },

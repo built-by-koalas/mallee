@@ -505,7 +505,7 @@ pub fn picture(path: &str, w: usize, rows: usize) -> Option<Vec<Line<'static>>> 
 }
 
 /// An image in quadrant blocks, no wider than `w` cells and no taller than `rows`.
-fn blocks(img: &image::RgbaImage, w: usize, rows: usize) -> Vec<Line<'static>> {
+pub(super) fn blocks(img: &image::RgbaImage, w: usize, rows: usize) -> Vec<Line<'static>> {
     // no taller than `rows`: as wide as that allows, at most `w`
     let cols = (img.width() as usize).div_ceil(2).min(w.saturating_sub(6)).max(1);
     let tall = (img.height() as usize * cols).div_ceil(2 * img.width().max(1) as usize).max(1);
@@ -3553,6 +3553,18 @@ fn code_line(row: &Row, w: usize, lang: &str, wash: bool) -> (Line<'static>, Opt
     let mut spans = vec![Span::raw(" "), bar, Span::raw(" "), Span::styled(format!("{n}  "), Style::new().fg(Color::Indexed(240)))];
     spans.extend(crate::view::highlight(&cut(&row.text.replace('\t', "    "), w.saturating_sub(9)), lang));
     (Line::from(spans), bg.filter(|_| wash && row.kind == "del"))
+}
+
+pub(super) fn change_line(row: &Row, w: usize, path: &str) -> Line<'static> {
+    let (mut line, _) = code_line(row, w + 2, &lang_of(path), false);
+    let (sign, color) = match row.kind.as_str() {
+        "add" => ("+", Color::Green),
+        "del" => ("−", Color::Red),
+        _ => (" ", Color::Reset),
+    };
+    let n = row.new.map_or("    ".to_owned(), |n| format!("{n:>4}"));
+    line.spans.splice(..4, [Span::styled(format!("{n} "), crate::view::HOME_META), Span::styled(format!("{sign} "), Style::new().fg(color))]);
+    line
 }
 
 /// Whether a file's rows are all new: then only the gutter's bar marks them.

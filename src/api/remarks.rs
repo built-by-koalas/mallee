@@ -1,4 +1,5 @@
 //! Private comments waiting for one thread's next message.
+pub use crate::phone_review::picture;
 use super::{Backend, Result, ThreadKey, err, review::Finding, story::Comment};
 use crate::{alone, files, notes, phone_review, readers};
 use serde::{Deserialize, Serialize};

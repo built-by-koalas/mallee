@@ -317,7 +317,7 @@ const PIXELS: u64 = 16 << 20;
 
 /// One side of a picture that this change has: as it was in the change's base, or as it is now. Of a file of this change
 /// only, none that is kept shut, and only png, jpeg, webp or gif by its first bytes. Nothing of it on that side: `{}`.
-pub(crate) fn picture(folder: &str, path: &str, before: bool) -> Result<Value, String> {
+pub fn picture(folder: &str, path: &str, before: bool) -> Result<Value, String> {
     let (at, base, head) = changed(folder, path)?;
     let rev = if before { Some(base) } else { head };
     let bytes = match rev { Some(rev) => blob(&at, &rev, path)?, None => on_disk(&at, path)? };

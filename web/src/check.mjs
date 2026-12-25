@@ -39,12 +39,28 @@ if (process.env.FRAME_URL) {
       const thread=side.getByRole("button",{name:/Empty search returns everything/}).first();
       await thread.press("Enter");
       const box=p.locator("main .dock textarea").first();
+      const paired=process.env.FRAME_CHANGES==="paired";
+      if(paired){
+        await p.getByText("With 1 comment",{exact:true}).waitFor();
+        await box.press("Enter");
+        await p.locator(".story-comment").filter({hasText:"From the terminal"}).first().waitFor();
+        await p.locator(".with-remarks").waitFor({state:"hidden"});
+      }
       await box.press("Control+r");
       const diff=tools.locator(".checkout-diff");
       const field=diff.getByPlaceholder("What about this line?");
       const row=diff.getByRole("button",{name:/^Line 4: .*query.trim/}).first();
       const words="Can we keep the capital letters in the result?";
       await row.waitFor();
+      if(paired){
+        await row.click();
+        await field.fill("From Chrome");
+        await field.press("Enter");
+        await p.getByText("With 1 comment",{exact:true}).waitFor();
+        assert.deepEqual(errors,[]);
+        await browser.close();
+        process.exit(0);
+      }
       await diff.press("s");
       await diff.locator(".diff-pair").first().waitFor();
       await diff.press("s");
