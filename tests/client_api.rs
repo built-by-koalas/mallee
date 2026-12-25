@@ -263,3 +263,40 @@ fn standalone_transcript_and_provider_resume() {
         "{screen}"
     );
 }
+
+#[test]
+fn desk_uses_the_session_dispatcher_without_http() {
+    let tmp = tempfile::Builder::new()
+        .prefix("desk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut c = Client::new(&root);
+    let mut desk = |a: Value| c.call(json!({"op":"desk","action":a}));
+    let hello = desk(json!({"op":"connect"}));
+    assert_eq!(hello["event"], "hello");
+    let req = |method: &str, params: Value| json!({"op":"request","method":method,"params":params});
+    let places = desk(req("places", json!({})));
+    assert!(places["result"]["machines"].is_array(), "{places}");
+    assert!(desk(req("folders", json!({})))["result"].is_object());
+    assert!(
+        desk(req(
+            "draft",
+            json!({"thread":"new","text":"Keep this","n":1})
+        ))
+        .get("result")
+        .is_some()
+    );
+    let file = desk(
+        json!({"op":"upload","thread":"new","name":"hello.txt","data":STANDARD.encode("hello")}),
+    );
+    assert_eq!(file["result"]["size"], 5, "{file}");
+    let saved = desk(req("kept", json!({"thread":"new"})));
+    assert_eq!(saved["result"]["draft"], "Keep this");
+    assert_eq!(saved["result"]["files"][0]["id"], file["result"]["id"]);
+    let denied = desk(req("say", json!({"thread":"new","text":"unkeyed"})));
+    assert!(denied.get("error").is_some());
+    assert!(desk(req("apps", json!({})))["result"].is_array());
+    assert!(desk(req("app_draft", json!({})))["result"]["guide"].is_string());
+    desk(json!({"op":"close"}));
+}

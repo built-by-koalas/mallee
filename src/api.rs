@@ -16,6 +16,7 @@ pub mod stream;
 pub const VERSION: u32 = 1;
 const METHODS: &[&str] = &[
     "hello",
+    "desk",
     "sync",
     "files",
     "thread",
@@ -43,6 +44,9 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Hello,
+    Desk {
+        action: crate::web::desk::Action,
+    },
     Files,
     Repository {
         action: Repository,
@@ -244,6 +248,7 @@ pub struct Changes {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
     Hello { methods: Vec<String>, version: u32 },
+    Desk(serde_json::Value),
     Changes(Box<Changes>),
     Files(Vec<String>),
     Turns(Vec<readers::Turn>),
@@ -281,6 +286,7 @@ pub struct Backend {
     root: PathBuf,
     registry: apps::Registry,
     panes: BTreeMap<String, terminal::Attachment>,
+    desk: Option<crate::web::desk::Desk>,
 }
 fn stamp(value: &impl Serialize) -> Result<String> {
     Ok(crate::notes::hash(&serde_json::to_vec(value).map_err(err)?))
@@ -295,6 +301,7 @@ impl Backend {
             root,
             registry: apps::Registry::open()?,
             panes: BTreeMap::new(),
+            desk: None,
         })
     }
     fn sync(&mut self, old: Cursor) -> Result<Changes> {
@@ -376,6 +383,9 @@ impl Backend {
     }
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Desk { action } => {
+                Reply::Desk(crate::web::desk::execute(&mut self.desk, action)?)
+            }
             Command::Hello => Reply::Hello {
                 methods: METHODS.iter().map(|s| s.to_string()).collect(),
                 version: VERSION,

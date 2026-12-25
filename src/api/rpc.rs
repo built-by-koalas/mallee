@@ -155,6 +155,19 @@ impl Session {
                 ))?;
             }
         }
+        if let Some(desk) = &mut self.backend.desk {
+            for _ in 0..16 {
+                match desk.next(0) {
+                    Ok(Some(line)) => send(event("desk", line))?,
+                    Ok(None) => break,
+                    Err(message) => {
+                        self.backend.desk = None;
+                        send(event("desk", json!({"event":"over","error":message})))?;
+                        break;
+                    }
+                }
+            }
+        }
         let mut closed = vec![];
         for (connection, seq) in &mut self.outputs {
             for _ in 0..8 {
