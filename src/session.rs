@@ -1154,7 +1154,7 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         };
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
             let _ = tx.send(Msg::Ended(t.epoch, e, None));
-        } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
+        } else if !t.pane.is_empty() && let Some((pid, _)) = &t.observing && t.terminal.is_none()
             // no pid once the program ended (tmux 3.8): its last words are told below
             && (mux::pid(&t.pane).map_or(!mux::there(&t.pane), |now| now != *pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
             // (its label goes along, or the one it left would still be joined there)
