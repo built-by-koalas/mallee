@@ -356,7 +356,7 @@ impl Backend {
                 let mut argv = host.at().prefix();
                 argv.splice(1..1, ["-tt".into(), "-e".into(), "none".into()]);
                 argv.push(command);
-                terminal::remote(&dir, &id, &argv, &machine, &seen)?;
+                terminal::remote(&dir, &id, &argv, &format!("{}:{}",machine,tool.name()), &seen)?;
                 return Ok(Tab::Terminal { tab: id });
             }
             Opens::Run { argv } => argv,

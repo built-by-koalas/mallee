@@ -337,6 +337,12 @@ fn sessions(cwd:&Path,popups:bool) -> Result<Vec<Shared>, String> {
                 .parse()
                 .unwrap_or_else(|_| 128 + signal.parse::<i32>().unwrap_or(0))
         });
+        let (machine, title) = match machine.split_once(':') {
+            Some((name,"editor")) => (name,"Editor"),
+            Some((name,"workspace")) => (name,"Mallee"),
+            Some((name,"shell")) => (name,"Terminal"),
+            _ => (machine,title),
+        };
         let idle = title == shell || (shell == "sh" && title == "bash");
         let running = (ended.is_none() && !idle && !title.is_empty()).then(|| title.to_owned());
         tabs.push(Shared {
