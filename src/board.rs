@@ -78,7 +78,9 @@ pub(crate) fn checked(file: &Path) -> Result<Vec<Task>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !file.is_symlink() => return Ok(vec![]),
         Err(e) => return Err(format!("Couldn't read tasks: {e}. Nothing was changed.")),
     };
-    serde_json::from_slice(&bytes).map_err(|e| format!("Couldn't read tasks: {e}. Nothing was changed."))
+    serde_json::from_slice(&bytes).map_err(|e| {
+        format!("Couldn't read tasks at line {}, column {}. Nothing was changed.", e.line(), e.column())
+    })
 }
 
 fn write(file: &Path, tasks: &[Task]) -> Result<(), String> {
