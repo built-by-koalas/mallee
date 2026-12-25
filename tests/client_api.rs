@@ -2006,6 +2006,9 @@ steps=[
         let g = a.call(json!({"op":"graph","of":{"run":first["id"]}}));
         if g["state"] == "asks" {
             assert_eq!(g["rows"][0][0]["line"], "Spaces handled");
+            assert_eq!(g["waits"]["about"],json!(["Spaces handled"]));
+            assert_eq!(g["waits"]["words"],"Ready?");
+            assert_eq!(g["waits"]["choices"][0]["name"],"Approve");
             let story = b.call(json!({"op":"story","of":{"kind":"step","run":first["id"],"step":"fix","attempt":1},"limit":10}));
             assert_eq!(story["items"][1]["body"]["text"], "Check spaces too");
             return;

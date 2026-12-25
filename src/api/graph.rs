@@ -512,6 +512,35 @@ impl Backend {
                                         step.line = line.into();
                                     }
                                 }
+                                // The binding hashes are for answer validation. Show the evidence they bind.
+                                if let Some(q) = graph.waits.as_mut()
+                                    && let Some(ask) = &job.run.ask
+                                    && ask.bound.iter().any(|b| b == &format!("Input {}", job.stamp))
+                                {
+                                    q.about = ask.pieces.iter().map(|p| p.text.clone()).collect();
+                                    for step in graph.rows.iter().flatten().filter(|s| s.state == State::Done) {
+                                        if let Some(a) = step.attempts.last()
+                                            && let Some(text) = job.output(&step.id, a.number)
+                                            && !ask.pieces.iter().any(|p| p.text == text)
+                                        {
+                                            q.about.push(format!("{} · {}", step.name, text));
+                                        }
+                                    }
+                                    q.about.extend(ask.diff.iter().cloned());
+                                    if let Some(task) =
+                                        job.factory.steps.iter().find(|t| t.id == q.step && t.action == Action::Review)
+                                    {
+                                        q.words = task.text.clone();
+                                        if let Some(choice) = q.choices.iter_mut().find(|c| c.id == "approve") {
+                                            choice.name = "Approve".into();
+                                            choice.note = if choice.note == "Complete" {
+                                                "The run finishes. Nothing is pushed".into()
+                                            } else {
+                                                "The run goes on".into()
+                                            };
+                                        }
+                                    }
+                                }
                                 graph.app = m.id;
                                 graph.record = Some(rec.id);
                                 return Ok(graph);
