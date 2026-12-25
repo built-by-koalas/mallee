@@ -297,10 +297,16 @@ The client command and the browser method are both called `graph`. The browser s
 ```
 
 - `draft` reads the current shared draft and checks its app ID. Supply `factory` when the manifest has several workflows.
-- `before` accepts a registered project or checkout. An installed app can use an existing record by ID. Its revision is the stamp for `act.start`. With a record, leave `words` empty or pass its title. Without a record the card describes a new task. A repository workflow uses its workflow ID as `app`. Check `gaps` before offering Start.
+- `before` accepts a registered project or checkout. An installed app can use an existing record by ID. With a record, leave `words` empty or pass its title. Without a record the card describes a new task. A repository workflow uses its workflow ID as `app`. Check `gaps` before offering Start.
 - `run` reads the saved definition and attempts. Draw each group in `rows` together. Use each step's `id` for selection and its `can` list for controls. The attempt's `thread` is a ThreadKey only when a conversation exists. A retry adds history to the same step. `back` describes the return paths.
 - `waits` is null or a question. Keep its `key` and `seen` together. A selection is local until the person sends the answer. `ends` is the saved outcome when the run is over.
 - When New layout is enabled, subscribing to `workflows` also supplies `graph_revisions`, a map of run ID to revision. Replace that map on receipt. Reread open runs whose revision changed. After a stream reset, the installed-app list and the revision map are both present.
+
+Start only after confirmation. Send the same `of` as the card, its `revision`, a fresh `request` and optionally the conversation in that checkout as `origin_thread`. The browser also requires its outer action key. The result is a graph. A changed card requires another preview. Installed apps use the existing Start action and deduplicate by request ID. Omitting `record` creates a task with the full text in its goal in the same transaction. A repository workflow accepts `branch` and `choice` on the card and checks its preview again at Start. Reconcile an uncertain repository start from the run list before retrying.
+
+```json
+{"op":"graph_start","of":{"before":{"app":"repair","project":"/path/to/project","words":"Fix empty search"}},"revision":"<card revision>","request":"repair-001"}
+```
 
 Use `graph_answer` only on the separate Send answer action. Send `run`, the displayed question's `key` and `seen`, the choice ID as `pick`, and `reason` when required. For the browser, the outer request also needs a unique action key. The nested question key belongs to the question and is distinct from that outer request key. The reply is the updated graph.
 

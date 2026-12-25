@@ -197,11 +197,19 @@ fn repository_workflows_are_discoverable_without_starting_them() {
                 .success()
         );
     }
+    let config = root.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
     let mut client = Client::new(&root);
     let listing = client.call(json!({"op":"repository","action":{"op":"list"}}));
     let w = &listing["workflows"][0];
     let preview=client.call(json!({"op":"repository","action":{"op":"preview","workflow":w["id"],"origin":w["origin"]}}));
     assert_eq!(preview["workflow"]["id"], w["id"]);
+    let of = json!({"before":{"app":w["id"],"project":root,"words":"Review"}});
+    let card = client.call(json!({"op":"graph","of":of}));
+    assert_eq!(card["rows"].as_array().unwrap().len(), w["steps"].as_array().unwrap().len());
+    let stale = client.request(json!({"op":"graph_start","of":of,"revision":"old","request":"first"}));
+    assert!(stale["error"]["message"].as_str().unwrap().contains("start card changed"));
     assert!(
         client.call(json!({"op":"sync"}))["workspace"]["runs"]
             .as_array()
@@ -862,7 +870,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 78);
+    assert_eq!(count, 81);
 }
 
 #[test]
@@ -1857,11 +1865,12 @@ steps=[
     a.call(install(1));
     let act = |action:Value|json!({"op":"act","app":"repair","action":action});
     a.call(act(json!({"op":"create","id":"a","title":"Fix","fields":{}})));
-    let before = a.call(json!({"op":"graph","of":{"before":{"app":"repair","project":root,"words":"Fix","record":"a"}}}));
+    let record = json!({"before":{"app":"repair","project":root,"words":"Fix","record":"a"}});
+    let before = a.call(json!({"op":"graph","of":record}));
     assert_eq!(before["rows"],draft["rows"]);
     assert!(a.call(json!({"op":"sync"}))["apps"][0]["state"]["records"][0]["runs"].as_array().unwrap().is_empty());
-    let state=a.call(act(json!({"op":"start","id":"a","factory":"work","request":"one","stamp":before["revision"]})));
-    let id=&state["records"][0]["runs"][0]["run"]["id"];
+    let started = a.call(json!({"op":"graph_start","of":record,"revision":before["revision"],"request":"one"}));
+    let id = &started["id"];
     let read=json!({"op":"graph","of":{"run":id}});
     let worker=|step:&str,command:Value|act(json!({"op":"worker","id":"a","run":id,"step":step,"attempt":1,"command":command}));
     a.call(worker("fix",json!({"complete":{"output":"Fixed"}})));
@@ -1917,4 +1926,23 @@ steps=[
     assert_eq!(done["state"],"done");
     assert!(a.request(last)["error"].is_object());
     assert_eq!(a.call(read)["answers"].as_array().unwrap().len(),3);
+    let of = json!({"before":{"app":"repair","project":root,"words":"Check the checkout"}});
+    let card = a.call(json!({"op":"graph","of":of}));
+    let origin = json!({"agent":"claude","id":"c1","cwd":root});
+    let start = json!({"op":"graph_start","of":of,"revision":card["revision"],"request":"second","origin_thread":origin});
+    let mut stale = start.clone();
+    stale["of"]["before"]["words"] = json!("Run something else");
+    assert!(a.request(stale)["error"].is_object());
+    let mut invalid = start.clone();
+    invalid["request"] = json!("BAD!");
+    assert!(a.request(invalid)["error"].is_object());
+    assert_eq!(a.call(json!({"op":"sync"}))["apps"][0]["state"]["records"].as_array().unwrap().len(), 1);
+    let launched = a.call(start.clone());
+    assert_eq!(b.call(start)["id"], launched["id"]);
+    let snapshot = a.call(json!({"op":"sync"}));
+    let records = snapshot["apps"][0]["state"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    let task = records.iter().find(|r|r["title"]=="Check the checkout").unwrap();
+    assert_eq!(task["runs"][0]["run"]["origin_thread"], origin);
+    assert_eq!(task["runs"].as_array().unwrap().len(), 1);
 }

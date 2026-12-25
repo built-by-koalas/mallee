@@ -400,6 +400,32 @@ impl Registry {
                         snap.revision += 1;
                     }
                 }
+                Change::NewTask { expected, factory, words, request, origin_thread } => {
+                    // The manifest can change after the card is drawn. Check it again under the write lock.
+                    if crate::api::stamp(&m)? != expected {
+                        return Err("The app changed. Review it again.".into());
+                    }
+                    let id = format!("task-{}", crate::notes::hash(request.as_bytes()));
+                    let fields = BTreeMap::from([("goal".into(), words.clone())]);
+                    let title = words.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let title = title
+                        .chars()
+                        .scan(0, |len, c| {
+                            *len += c.len_utf8();
+                            (*len <= 160).then_some(c)
+                        })
+                        .collect::<String>();
+                    if let Some(previous) = snap.records.iter().find(|r| r.id == id) {
+                        if previous.fields != fields || !previous.runs.iter().any(|j| j.request == request) {
+                            return Err("Request ID already used".into());
+                        }
+                    } else {
+                        snap.apply(&m, Action::Create { id: id.clone(), title, fields })?;
+                    }
+                    let flow = m.factories.iter().find(|f| f.id == factory).ok_or("Unknown app workflow")?;
+                    let stamp = snap.record(&id)?.preview(flow)?;
+                    snap.apply(&m, Action::Start { id, factory, stamp, request, origin_thread })?;
+                }
                 Change::Act(action) => snap.apply(&m, action)?,
                 Change::Answer(key, pick, reason, screen) => {
                     if !m.permissions.contains(&Permission::Factories)
@@ -490,6 +516,17 @@ impl Registry {
         self.access(app, Some(Change::Attach(record.into(), link)))?;
         Ok(())
     }
+    pub(crate) fn start_task(
+        &mut self,
+        app: &str,
+        expected: String,
+        factory: String,
+        words: String,
+        request: String,
+        origin_thread: Option<crate::api::ThreadKey>,
+    ) -> Result<Snapshot> {
+        Ok(self.access(app, Some(Change::NewTask { expected, factory, words, request, origin_thread }))?.1)
+    }
     pub fn read(&mut self, id: &str) -> Result<Snapshot> {
         Ok(self.access(id, None)?.1)
     }
@@ -544,6 +581,13 @@ fn permitted(m: &Manifest, job: &Job) -> bool {
             .is_some_and(|p| m.permissions.contains(&p))
 }
 enum Change {
+    NewTask {
+        expected: String,
+        factory: String,
+        words: String,
+        request: String,
+        origin_thread: Option<crate::api::ThreadKey>,
+    },
     Finish(String, u64, Result<String>),
     Attach(String, RepositoryRun),
     Act(Action),

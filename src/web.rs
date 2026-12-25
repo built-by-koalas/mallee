@@ -458,7 +458,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 /// Every call the page can make, by its name in `wire.ts` (and `find/calls.ts`, a part of it). One that isn't here is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Call { Graph, GraphAnswer, Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Side, SideSet, Terminals, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
+pub enum Call { Graph, GraphAnswer, GraphStart, Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Side, SideSet, Terminals, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
     StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File }
 
@@ -482,7 +482,7 @@ impl Call {
             | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook => Does::Reads,
             Call::Note | Call::Design | Call::ResolveFinding | Call::Remark | Call::Do | Call::SavePanes | Call::PaneAction | Call::SideSet | Call::TerminalIo | Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
-            Call::GraphAnswer | Call::OpenOffer | Call::TerminalTab | Call::Terminal | Call::Say | Call::Begin | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::AppEdit | Call::AppAct | Call::FactoryAnswer | Call::Answer
+            Call::GraphAnswer | Call::GraphStart | Call::OpenOffer | Call::TerminalTab | Call::Terminal | Call::Say | Call::Begin | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::AppEdit | Call::AppAct | Call::FactoryAnswer | Call::Answer
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
             | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
             | Call::Mode | Call::PlanStart | Call::PlanComment
@@ -1082,7 +1082,7 @@ impl Server {
         if matches!(method,"note"|"design") {
             return self.document(method,p).map_or_else(|e|refused(&e,"changed"), |v|json!({"result":v}));
         }
-        if (method=="places" && p.get("project").is_some()) || matches!(method,"graph"|"graph_answer"|"documents"|"checkout_diff"|"resolve_finding"|"findings"|"remarks"|"remark"|"offers"|"open_offer"|"editor"|"story"|"actions"|"do"|"side"|"side_set"|"panes"|"save_panes"|"pane_action") {
+        if (method=="places" && p.get("project").is_some()) || matches!(method,"graph"|"graph_answer"|"graph_start"|"documents"|"checkout_diff"|"resolve_finding"|"findings"|"remarks"|"remark"|"offers"|"open_offer"|"editor"|"story"|"actions"|"do"|"side"|"side_set"|"panes"|"save_panes"|"pane_action") {
             let mut request = p.clone();
             request["op"] = method.into();
             let run = || -> Result<Value,String> {
@@ -2525,7 +2525,7 @@ mod tests {
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["graph_answer", "open_offer", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "app_edit", "app_act", "factory_answer", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
+        assert_eq!(acts, ["graph_answer", "graph_start", "open_offer", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "app_edit", "app_act", "factory_answer", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
         assert_eq!(those(Does::Reads), ["graph", "documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "side", "terminals", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["note", "design", "resolve_finding", "remark", "do", "pane_action", "save_panes", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off

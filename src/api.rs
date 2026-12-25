@@ -41,6 +41,7 @@ const METHODS: &[&str] = &[
     "documents",
     "graph",
     "graph_answer",
+    "graph_start",
     "actions",
     "do",
     "panes",
@@ -81,6 +82,7 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Graph { of: graph::GraphOf },
+    GraphStart { of: graph::GraphOf, revision: String, request: String, origin_thread: Option<ThreadKey> },
     GraphAnswer {
         run: String, key: String, seen: String, pick: factory::Pick,
         #[serde(default)] reason: String,
@@ -445,7 +447,7 @@ pub struct Backend {
     panes: BTreeMap<String, terminal::Attachment>,
     desk: Option<crate::web::desk::Desk>,
 }
-fn stamp(value: &impl Serialize) -> Result<String> {
+pub(crate) fn stamp(value: &impl Serialize) -> Result<String> {
     Ok(crate::notes::hash(&serde_json::to_vec(value).map_err(err)?))
 }
 impl Backend {
@@ -588,6 +590,8 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::GraphStart { of, revision, request, origin_thread } =>
+                Reply::Graph(Box::new(self.graph_start(of,revision,request,origin_thread)?)),
             Command::GraphAnswer { run, key, seen, pick, reason } => {
                 let screen=if self.all {factory::Screen::Browser}else{factory::Screen::Api};
                 Reply::Graph(Box::new(self.graph_answer(run,key,seen,pick,reason,screen)?))

@@ -14,8 +14,19 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GraphOf {
     Run(String),
-    Draft { app: String, factory: Option<String> },
-    Before { app: String, project: String, words: String, factory: Option<String>, record: Option<String> },
+    Draft {
+        app: String,
+        factory: Option<String>,
+    },
+    Before {
+        app: String,
+        project: String,
+        words: String,
+        factory: Option<String>,
+        record: Option<String>,
+        branch: Option<String>,
+        choice: Option<factory::Choice>,
+    },
 }
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct Graph {
@@ -439,40 +450,126 @@ impl Backend {
                 graph.revision = draft.revision.to_string();
                 Ok(graph)
             }
-            GraphOf::Before { app, project, words, factory, record } => {
-                let root = self.checkout_dir(&project)?;
-                let mut graph = if let Some((m, state)) = self.registry.installed()?.into_iter().find(|(m, _)| m.id == app) {
-                    let f = select(&m, factory.as_deref())?;
-                    let mut g = Graph::draw(&f.workflow(), Some(f), None, None)?;
-                    g.app = app;
-                    if let Some(id) = record {
-                        let rec = state.records.iter().find(|r| r.id == id).ok_or("Unknown record.")?;
-                        if !words.is_empty() && words != rec.title {
-                            return Err("The record title has changed.".into());
-                        }
-                        g.revision = rec.preview(f)?;
-                        g.record = Some(id);
-                    } else {
-                        g.revision = stamp(&(&project, &words, &m, f))?;
-                        if words.trim().is_empty() {
-                            g.gaps.push("Describe the task.".into())
-                        }
-                    }
-                    g
-                } else {
-                    if record.is_some() || factory.is_some() {
-                        return Err("Unknown app.".into());
-                    }
-                    let workflow = factory::list(&root)?.workflows.into_iter().find(|w| w.id == app).ok_or("Unknown app.")?;
-                    let input = factory::Input { goal: words, ..Default::default() };
-                    let setup = factory::preview(&root, &workflow, &input)?;
-                    let mut g = Graph::draw(&workflow, None, Some(&setup), None)?;
-                    g.revision = stamp(&(&project, &setup))?;
-                    g
-                };
-                graph.about[0].1 = format!("{project} · {}", graph.about[0].1);
-                Ok(graph)
-            }
+            of @ GraphOf::Before { .. } => Ok(self.plan_graph(of)?.0),
         }
+    }
+
+    fn plan_graph(&mut self, of: GraphOf) -> Result<(Graph, Plan), String> {
+        let GraphOf::Before { app, project, words, factory, record, branch, choice } = of else {
+            return Err("Review a start card first.".into());
+        };
+        let root = self.checkout_dir(&project)?;
+        let (mut graph, plan) = if let Some((m, state)) = self.registry.installed()?.into_iter().find(|(m, _)| m.id == app) {
+            if branch.is_some() || choice.is_some() {
+                return Err("This app uses its installed agent assignments.".into());
+            }
+            let f = select(&m, factory.as_deref())?;
+            let mut g = Graph::draw(&f.workflow(), Some(f), None, None)?;
+            g.app = app;
+            let plan = if let Some(id) = record {
+                let rec = state.records.iter().find(|r| r.id == id).ok_or("Unknown record.")?;
+                if !words.is_empty() && words != rec.title {
+                    return Err("The record title has changed.".into());
+                }
+                let preview = rec.preview(f)?;
+                g.revision = stamp(&(&project, &g.app, &preview))?;
+                g.record = Some(id.clone());
+                Plan::Record { id, preview }
+            } else {
+                g.revision = stamp(&(&project, &words, &m, f))?;
+                if words.trim().is_empty() {
+                    g.gaps.push("Describe the task.".into())
+                }
+                if words.len() > 8192 {
+                    g.gaps.push("Use at most 8192 bytes for this task.".into())
+                }
+                Plan::NewTask { words, expected: stamp(&m)? }
+            };
+            (g, plan)
+        } else {
+            if record.is_some() || factory.is_some() {
+                return Err("Unknown app.".into());
+            }
+            let workflow = factory::list(&root)?.workflows.into_iter().find(|w| w.id == app).ok_or("Unknown app.")?;
+            let input = factory::Input { goal: words, branch, choice, ..Default::default() };
+            let setup = factory::preview(&root, &workflow, &input)?;
+            let mut g = Graph::draw(&workflow, None, Some(&setup), None)?;
+            g.revision = stamp(&(&project, &setup))?;
+            (g, Plan::Project(root, Box::new(setup)))
+        };
+        graph.about[0].1 = format!("{project} · {}", graph.about[0].1);
+        Ok((graph, plan))
+    }
+
+    pub fn graph_start(
+        &mut self,
+        of: GraphOf,
+        revision: String,
+        request: String,
+        origin_thread: Option<ThreadKey>,
+    ) -> Result<Graph, String> {
+        if let Some(t) = &origin_thread {
+            if !matches!(&of,GraphOf::Before{project,..} if project==&t.cwd) {
+                return Err("Choose a conversation in this checkout.".into());
+            }
+            self.story(&super::story::Of::Thread(t.clone()), None, 1)?;
+        }
+        let (g, plan) = self.plan_graph(of)?;
+        if g.revision != revision {
+            return Err("The start card changed. Review it again. Nothing was started.".into());
+        }
+        if let Some(gap) = g.gaps.first() {
+            return Err(gap.clone());
+        }
+        let state = match plan {
+            Plan::Project(root, setup) => {
+                let run = factory::start_from(&root, &setup, origin_thread)?;
+                return Graph::draw(&run.setup.workflow, None, Some(&run.setup), Some(&run));
+            }
+            Plan::Record { id, preview } => self.registry.act(
+                &g.app,
+                apps::Action::Start { id, origin_thread, factory: g.factory, stamp: preview, request: request.clone() },
+            )?,
+            Plan::NewTask { words, expected } => {
+                self.registry.start_task(&g.app, expected, g.factory, words, request.clone(), origin_thread)?
+            }
+        };
+        let job = state.records.iter().flat_map(|r| &r.runs).find(|j| j.request == request).ok_or("Run unavailable.")?;
+        self.graph(GraphOf::Run(job.run.id.clone()))
+    }
+}
+enum Plan {
+    Project(std::path::PathBuf, Box<factory::Preview>),
+    Record { id: String, preview: String },
+    NewTask { words: String, expected: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_repair_reads_the_same_from_an_old_workflow_and_an_app() {
+        let flow: Factory = serde_json::from_value(serde_json::json!({
+            "id":"repair","title":"Repair","retries":2,"steps":[
+                {"id":"fix","title":"Fix","owner":"Writer","text":"Fix","action":"worker"},
+                {"id":"approve","title":"Approve","owner":"You","action":"review","text":"Ready?","back":"fix"}
+            ]
+        }))
+        .unwrap();
+        let mut run = factory::app::Job::new("repair", flow.clone(), "Fix".into(), "source".into(), "stamp".into(), "one".into())
+            .unwrap()
+            .run;
+        let a = run.steps[0].attempts.last_mut().unwrap();
+        a.state = AttemptState::Failed;
+        a.line = "No tests passed\nDetails".into();
+        a.ended = Some(a.started);
+        let app = Graph::draw(&run.setup.workflow, Some(&flow), None, Some(&run)).unwrap();
+        assert_eq!(app.rows[0][0].state, State::Failed);
+        assert_eq!(app.rows[0][0].line, "No tests passed");
+        let mut saved = serde_json::to_value(run).unwrap();
+        saved.as_object_mut().unwrap().remove("origin_thread");
+        let old: Run = serde_json::from_value(saved).unwrap();
+        assert_eq!(Graph::draw(&old.setup.workflow, None, Some(&old.setup), Some(&old)).unwrap(), app);
     }
 }

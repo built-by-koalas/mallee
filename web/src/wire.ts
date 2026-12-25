@@ -525,7 +525,7 @@ export type TerminalTab = { id: string; n: number; title: string; provider?:stri
 
 type Revision = {version:number;by:string;at:number};
 export type GraphOf = {run:string} | {draft:{app:string;factory?:string}}
-  | {before:{app:string;project:string;words:string;factory?:string;record?:string}};
+  | {before:{app:string;project:string;words:string;factory?:string;record?:string;branch?:string;choice?:{agent:string;model?:string;effort?:string}}};
 export type AttemptView = {
   number:number;state:SideState;line:string;started:number;ended:number|null;
   added:number;removed:number;thread:ThreadKey|null;
@@ -555,6 +555,7 @@ export type TextEdit = {op:"text";slug:string;base:number;frame:string;path:numb
 export interface Calls extends FindCalls, StopCalls, BackCalls {
   graph: {params:{of:GraphOf};result:Graph};
   graph_answer: {params:{run:string;key:string;seen:string;pick:string;reason?:string};result:Graph};
+  graph_start: {params:{of:Extract<GraphOf,{before:object}>;revision:string;request:string;origin_thread?:ThreadKey};result:Graph};
   documents: {params:{checkout:string;thread?:ThreadKey};result:DocumentSummary[]};
   note: {params:{checkout:string;action:ReadRevision|{op:"write";slug:string;base:number;body:string}};result:NoteRevision};
   design: {params:{checkout:string;action:ReadRevision|TextEdit;preview?:boolean};result:DesignRevision};

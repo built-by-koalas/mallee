@@ -897,7 +897,7 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
-    if (method === "graph" || method === "graph_answer") {
+    if (method === "graph" || method === "graph_answer" || method === "graph_start") {
       const result:Calls["graph"]["result"]={
         id:"sample-run",app:"repair",factory:"work",record:"a",title:"Repair",icon:"▦",revision:"3",
         state:"working",done:1,total:3,rows:[
