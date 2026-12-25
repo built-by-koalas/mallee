@@ -320,7 +320,9 @@ if (process.env.FRAME_URL) {
       if(process.env.BUILD_MODE==="peer-sidebar"){
         const tree=side.locator(".frame-worktree").filter({hasText:"fast · feature/"});
         await tree.waitFor({timeout:12000});
-        assert.equal(await tree.locator(".frame-name").innerText(),"shop");
+        const name=tree.locator(".frame-name");
+        assert.equal(await name.innerText(),"shop");
+        assert(await name.evaluate(el=>el.scrollWidth<=el.clientWidth+1),"The long branch must leave shop readable");
         await side.getByText("Sample",{exact:true}).waitFor();
         await shot("peer-tree");
         const byState=side.getByRole("button",{name:"Group by state"});
