@@ -13,6 +13,9 @@ pub enum Action {
         params: serde_json::Map<String, Value>,
         key: Option<String>,
     },
+    Picture {
+        id: String,
+    },
     Upload {
         thread: String,
         name: String,
@@ -102,6 +105,17 @@ pub(crate) fn execute(
         *slot = Some(d);
         return Ok(hello);
     }
+    // The web stop button owns its HTTP host. A desk owns only its own session.
+    if matches!(
+        action,
+        Action::Request {
+            method: Call::Stop,
+            ..
+        }
+    ) {
+        slot.take();
+        return Ok(json!({"result":true}));
+    }
     if matches!(action, Action::Close) {
         slot.take();
         return Ok(Value::Null);
@@ -126,7 +140,20 @@ pub(crate) fn execute(
                 key,
             }))
         }
+        Action::Picture { id } => {
+            let (mime, bytes) = d
+                .server
+                .words
+                .added
+                .shown(&id)
+                .filter(|_| d.server.takes_now().is_some_and(|takes| !takes.is_empty()))
+                .ok_or("No such picture")?;
+            Ok(json!({"mime":mime,"data":STANDARD.encode(bytes)}))
+        }
         Action::Upload { thread, name, data } => {
+            if d.server.takes_now().is_none_or(|takes| takes.is_empty()) {
+                return Err("Attachments unavailable".into());
+            }
             let bytes = STANDARD
                 .decode(data)
                 .map_err(|_| "Invalid base64 attachment")?;

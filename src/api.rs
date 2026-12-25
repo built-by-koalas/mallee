@@ -17,6 +17,8 @@ pub mod rpc;
 pub mod stream;
 pub mod workspace;
 pub const VERSION: u32 = 1;
+// A 20 MiB attachment needs 26.7 MiB as base64 plus its envelope.
+const MAX: u64 = 28 * 1024 * 1024;
 const METHODS: &[&str] = &[
     "hello",
     "desk",
@@ -669,15 +671,15 @@ pub fn stdio() -> Result<()> {
         bytes.clear();
         if input
             .by_ref()
-            .take(12 * 1024 * 1024 + 1)
+            .take(MAX + 1)
             .read_until(b'\n', &mut bytes)
             .map_err(err)?
             == 0
         {
             break;
         }
-        if bytes.len() > 12 * 1024 * 1024 {
-            return Err("API request exceeds 12 MiB".into());
+        if bytes.len() as u64 > MAX {
+            return Err("API request exceeds 28 MiB".into());
         }
         let response = match serde_json::from_slice::<Request>(&bytes) {
             Ok(req) => backend.handle(req),

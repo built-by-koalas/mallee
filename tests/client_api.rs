@@ -310,6 +310,12 @@ fn desk_uses_the_session_dispatcher_without_http() {
     assert!(denied.get("error").is_some());
     assert!(desk(req("apps", json!({})))["result"].is_array());
     assert!(desk(req("app_draft", json!({})))["result"]["guide"].is_string());
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let added = desk(json!({"op":"upload","thread":"new","name":"sample.png","data":png}));
+    let picture = desk(json!({"op":"picture","id":added["result"]["id"]}));
+    assert_eq!(picture["data"], png);
+    assert_eq!(desk(req("stop", json!({})))["result"], true);
+    assert_eq!(desk(json!({"op":"connect"}))["event"], "hello");
     desk(json!({"op":"close"}));
 }
 

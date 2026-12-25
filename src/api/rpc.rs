@@ -8,8 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX: u64 = 12 * 1024 * 1024;
-
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Subscribe {
