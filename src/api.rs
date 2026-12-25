@@ -12,6 +12,7 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 pub mod actions;
+pub mod composer;
 pub mod documents;
 pub mod panes;
 pub mod review;
@@ -27,6 +28,9 @@ pub const VERSION: u32 = 1;
 const MAX: u64 = 28 * 1024 * 1024;
 const METHODS: &[&str] = &[
     "hello",
+    "places",
+    "say",
+    "begin",
     "story",
     "actions",
     "do",
@@ -67,6 +71,11 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Places {
+        project: String,
+    },
+    Say(composer::Say),
+    Begin(composer::Begin),
     Story {
         of: story::Of,
         before: Option<String>,
@@ -337,7 +346,12 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
-    Story { items: Vec<story::Item>, more: bool },
+    Places(composer::Choices),
+    Story {
+        items: Vec<story::Item>,
+        more: bool,
+        usage: Option<story::Window>,
+    },
     Actions(Vec<actions::Action>),
     Panes { panes: panes::Panes, stale: bool },
     Side(Vec<side::Row>),
@@ -525,9 +539,32 @@ impl Backend {
     }
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Places { project } => Reply::Places(self.places(&project)?),
+            cmd @ (Command::Say(_) | Command::Begin(_)) => {
+                let (method, key) = match &cmd {
+                    Command::Say(m) => (crate::web::Call::Say, m.key.clone()),
+                    Command::Begin(m) => (crate::web::Call::Begin, m.key.clone()),
+                    _ => unreachable!(),
+                };
+                let serde_json::Value::Object(mut params) =
+                    serde_json::to_value(cmd).map_err(err)?
+                else {
+                    unreachable!()
+                };
+                params.remove("op");
+                Reply::Desk(crate::web::desk::execute(
+                    &self.root,
+                    &mut self.desk,
+                    crate::web::desk::Action::Request {
+                        method,
+                        params,
+                        key: Some(key),
+                    },
+                )?)
+            }
             Command::Story { of, before, limit } => {
-                let (items, more) = self.story(&of, before.as_deref(), limit)?;
-                Reply::Story { items, more }
+                let (items, more, usage) = self.story(&of, before.as_deref(), limit)?;
+                Reply::Story { items, more, usage }
             }
             Command::Actions { at } => Reply::Actions(self.actions(&at)?),
             Command::Do { id, at, target } => self.perform(&at, &id, target.as_deref())?,
@@ -570,7 +607,10 @@ impl Backend {
                     .filter(|s| {
                         !matches!(
                             **s,
-                            "story"
+                            "places"
+                                | "say"
+                                | "begin"
+                                | "story"
                                 | "side"
                                 | "side_set"
                                 | "panes"

@@ -91,7 +91,7 @@ impl Panel {
         }
     }
 
-    fn folder(&self, p: &Value) -> Result<&Path, String> {
+    pub(super) fn folder(&self, p: &Value) -> Result<&Path, String> {
         self.here
             .as_ref()
             .filter(|(t, _)| !t.is_empty() && p["thread"] == *t)

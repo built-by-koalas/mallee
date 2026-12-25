@@ -206,3 +206,26 @@ Send a story command to read the latest page. The browser call is `story` with t
 For a step use `{"kind":"step","run":"run-id","step":"fix","attempt":1}` as `of`. The attempt starts at one. It must have a recorded conversation. A page contains `items` in order and `more`. To read earlier items, pass the oldest item's ID as `before` in the next story command. The cursor is exclusive. Scope IDs to the selected source. Treat timestamps as Unix seconds.
 
 A watch returns the latest page and its source, then sends `story` notifications. Merge changed items by ID and use `order` for the current watched window, including removals. Keep older pages separate. A changing reply replaces the prior item under the same ID. On `story_unavailable`, show the message and start a new watch when the source is available. A connection can watch one story and one raw `watch_thread` independently. Reconnect by starting a fresh watch.
+
+A page and watch also carry `usage`, either null or the highest known `{name, used_percent}` for the thread's agent, account and model. Reading it uses the local usage cache and skips expired windows. It never contacts the provider.
+
+### Starting and writing (New layout)
+
+Connect the desk and wait for its home event. Use a fresh client key per press, 8–64 ASCII letters, digits or hyphens. Keep it through reconnects. For a browser request, pass the key on the request and in the parameters. The local commands below return desk replies with an inner `result` or `error`. Read `code` before deciding whether to retry.
+
+```json
+{"op":"places","project":"/work/shop"}
+{"op":"begin","key":"start-1234","project":"/work/shop","place":"own","agent":"claude","model":"","text":"Check the empty search","pictures":[]}
+```
+
+Places lists a name, explanation and optional blocking reason for each choice. Use `"own"` for a fresh worktree, `"folder"` for the project itself or `{"worktree":"search"}` for an existing checkout. A successful Begin returns a thread to open and remembers the project's last place, agent and model. A warning about saving that preference does not mean the send failed. A definite startup failure rolls back its new checkout and branch if still clean. Changes, including ignored files, are preserved. On uncertain delivery, inspect the thread before taking any further action. The older `start` call retains its original retry behavior.
+
+For Say, open the thread on the desk and wait for the matching state event. Use the full thread key including checkout. Upload pictures first on that thread (on `new` for Begin), at most 20 MB each. Send the returned IDs. A comment or picture is enough even without words.
+
+```json
+{"op":"say","key":"message-1234","thread":{"agent":"claude","id":"example","cwd":"/work/shop"},"how":"now","text":"","comments":[{"file":"search.js","line":4,"was":"return matches(query)","text":"Handle spaces too"}],"pictures":[]}
+```
+
+Use `now` for immediate delivery. Use `steer` or `after_turn` with the live state event's `target` for steering or queuing. A queued result includes its `id`. A message contains words, optional `about` and comments, then pictures. Existing draft, retry, model switch and confirmation fields retain their desk semantics. A slash command naming an app returns `before` with the proposed app, project, words, title and steps. Display it for confirmation. It has neither started a run nor messaged the agent.
+
+For an installed app step use `how: "now"` with `step: {app, record, target}`. Use the run's thread ID in the thread key and copy `{thread, run, step, attempt, revision}` into the target. The app checks the active attempt and revision before accepting the instruction. A stale target is refused.

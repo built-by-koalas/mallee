@@ -15,6 +15,12 @@ pub enum Of {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    pub name: String,
+    pub used_percent: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub at: i64,
@@ -141,12 +147,32 @@ fn transcript(agent: &str, turns: Vec<readers::Turn>, state: State) -> Vec<Item>
         let id = format!("turn:{index}");
         let at = readers::seconds(&t.at).unwrap_or_default();
         let body = match t.kind.as_str() {
-            "asked" => Body::You {
-                text: t.text,
-                about: None,
-                comments: vec![],
-                pictures: vec![],
-            },
+            "asked" => {
+                let mut text = t.text;
+                let mut pictures = vec![];
+                if let Some((words, files)) = crate::web::added::apart(&text) {
+                    let found: Option<Vec<_>> = files
+                        .iter()
+                        .map(|file| {
+                            crate::web::added::story_picture(
+                                file["id"].as_str()?,
+                                file["name"].as_str()?,
+                            )
+                        })
+                        .collect();
+                    if let Some(images) = found {
+                        text = words;
+                        pictures = images
+                    }
+                }
+                let (words, about, comments) = super::composer::unpack(&text);
+                Body::You {
+                    text: words.into(),
+                    about,
+                    comments,
+                    pictures,
+                }
+            }
             "question" => Body::Ask {
                 id: t.n.to_string(),
                 text: t.text,
@@ -231,7 +257,7 @@ impl Backend {
         of: &Of,
         before: Option<&str>,
         limit: u16,
-    ) -> Result<(Vec<Item>, bool)> {
+    ) -> Result<(Vec<Item>, bool, Option<Window>)> {
         if !side::enabled() {
             return Err("Turn on New layout first.".into());
         }
@@ -368,7 +394,13 @@ impl Backend {
             items.truncate(end);
         }
         let start = items.len().saturating_sub(limit as usize);
-        Ok((items.split_off(start), start != 0))
+        let usage = readers::usage::cached_highest(c.agent, &c.account, &c.model).and_then(|l| {
+            Some(Window {
+                name: l.name,
+                used_percent: l.used_percent?,
+            })
+        });
+        Ok((items.split_off(start), start != 0, usage))
     }
 }
 

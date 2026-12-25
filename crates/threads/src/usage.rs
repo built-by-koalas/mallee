@@ -89,6 +89,17 @@ fn pick(limits: Vec<Limit>, account: &str, model: &str) -> Option<Limit> {
         .max_by_key(|l| l.resets_at)
 }
 
+/// Reading a conversation must never cause a usage refresh.
+pub fn cached_highest(agent: &str, account: &str, model: &str) -> Option<Limit> {
+    folder(agent)?;
+    let file = count::kept().join(format!("limits-{agent}.json"));
+    let (_, limits) = kept_limits(&file, agent, &homes(agent))?;
+    let now = now();
+    limits.into_iter().filter(|l| l.account == account && l.holds_for(model)
+        && l.resets_at.is_none_or(|at| now < at) && l.used_percent.is_some_and(f64::is_finite))
+        .max_by(|a,b| a.used_percent.partial_cmp(&b.used_percent).unwrap())
+}
+
 /// Every limit known now, reached or not, of each account; one whose time has come is gone. None at all: not known.
 pub fn limits(agent: &str) -> Vec<Limit> {
     let mut all = known(agent, 0, 5);

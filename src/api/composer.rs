@@ -1,0 +1,334 @@
+//! New-layout choices and messages. Delivery still goes through the session's
+//! existing ownership checks, upload store, queue and durable send receipts.
+use super::{
+    Backend, Result, ThreadKey, side,
+    story::{About, Comment},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkPlace {
+    Own,
+    Folder,
+    Worktree(String),
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Place {
+    pub place: WorkPlace,
+    pub name: String,
+    pub explanation: String,
+    pub blocked: Option<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Choices {
+    pub choices: Vec<Place>,
+    pub last: Option<Selection>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Selection {
+    pub place: WorkPlace,
+    pub agent: String,
+    pub model: String,
+}
+
+impl Backend {
+    pub fn places(&self, project: &str) -> Result<Choices> {
+        if !side::enabled() {
+            return Err("Turn on New layout first.".into());
+        }
+        let dir = Path::new(project);
+        if !dir.is_absolute()
+            || !dir.is_dir()
+            || (dir != self.root
+                && (!self.all
+                    || !crate::alone::projects(&crate::config_file("projects"))
+                        .iter()
+                        .any(|p| p == project)))
+        {
+            return Err("Choose a listed project.".into());
+        }
+        let git = crate::notes::repo_dir_in(dir).is_some();
+        let mut choices = vec![
+            Place {
+                place: WorkPlace::Own,
+                name: "In its own copy".into(),
+                explanation: "Your files stay as they are until you take the changes over.".into(),
+                blocked: (!git).then(|| "Its own copy needs git.".into()),
+            },
+            Place {
+                place: WorkPlace::Folder,
+                name: "In the folder itself".into(),
+                explanation: "Changes show up in the folder right away.".into(),
+                blocked: None,
+            },
+        ];
+        let mut names = std::collections::BTreeMap::new();
+        for (path, _) in crate::session::project_checkouts(project) {
+            if path != project {
+                let name = crate::home::checkout_name(project, &path);
+                *names.entry(name).or_insert(0usize) += 1;
+            }
+        }
+        for (name, count) in names {
+            choices.push(Place {
+                place: WorkPlace::Worktree(name.clone()),
+                name: format!("In {name}"),
+                explanation: format!("Changes show up in {name} right away."),
+                blocked: (count != 1 || name.is_empty())
+                    .then(|| "Two worktrees have that name.".into()),
+            });
+        }
+        let last = crate::kept::values("new-thread-choices")
+            .into_iter()
+            .find(|(id, _)| id == &crate::notes::hash(project.as_bytes()))
+            .and_then(|(_, v)| serde_json::from_str::<Selection>(&v).ok())
+            .filter(|s| {
+                choices
+                    .iter()
+                    .any(|c| c.place == s.place && c.blocked.is_none())
+            });
+        Ok(Choices { choices, last })
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Now,
+    Steer,
+    AfterTurn,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub pane: String,
+    pub pid: u64,
+    pub agent: String,
+    pub conv: String,
+    pub machine: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Say {
+    pub key: String,
+    pub thread: ThreadKey,
+    pub text: String,
+    pub about: Option<About>,
+    #[serde(default)]
+    pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub pictures: Vec<String>,
+    pub how: How,
+    pub step: Option<Step>,
+    pub target: Option<Target>,
+    pub from: Option<crate::factory::Choice>,
+    pub model: Option<crate::factory::Choice>,
+    #[serde(default)]
+    pub never_asks: bool,
+    #[serde(default)]
+    pub ends_programs: bool,
+    pub goes_on: Option<String>,
+    pub again: Option<u64>,
+    pub draft: Option<String>,
+    pub over: Option<Vec<String>>,
+    pub seen: Option<u64>,
+    pub done: Option<Vec<String>>,
+    pub n: Option<u64>,
+}
+
+const CONTEXT: &str = "Mallee context: ";
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Context {
+    about: Option<About>,
+    comments: Vec<Comment>,
+}
+
+pub(super) fn unpack(text: &str) -> (&str, Option<About>, Vec<Comment>) {
+    let (words, last) = text.rsplit_once("\n\n").unwrap_or(("", text));
+    if let Some(ctx) = last
+        .strip_prefix(CONTEXT)
+        .and_then(|v| serde_json::from_str::<Context>(v).ok())
+    {
+        return (words, ctx.about, ctx.comments);
+    }
+    (text, None, vec![])
+}
+
+impl Say {
+    pub(crate) fn prepare(self) -> Result<(&'static str, Value)> {
+        if !side::enabled() {
+            return Err("Turn on New layout first.".into());
+        }
+        if self.text.trim().is_empty() && self.comments.is_empty() && self.pictures.is_empty() {
+            return Err("Write a message or add a comment or picture.".into());
+        }
+        if self
+            .comments
+            .iter()
+            .any(|c| c.file.trim().is_empty() || c.line == 0 || c.text.trim().is_empty())
+        {
+            return Err("Each comment needs a file, line and words.".into());
+        }
+        if self.how != How::Now && self.target.is_none() {
+            return Err("Choose a running agent.".into());
+        }
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|t| t.agent != self.thread.agent || t.conv != self.thread.id)
+        {
+            return Err("The agent changed. Nothing was sent.".into());
+        }
+        let mut text = self.text;
+        if self.about.is_some() || !self.comments.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n")
+            }
+            text.push_str(CONTEXT);
+            text.push_str(
+                &serde_json::to_string(&Context {
+                    about: self.about,
+                    comments: self.comments,
+                })
+                .map_err(super::err)?,
+            );
+        }
+        let mut params = json!({"thread":format!("{}:{}",self.thread.agent,self.thread.id),"text":text,"files":self.pictures,
+            "target":self.target,"from":self.from,"with":self.model,"steer":self.how==How::Steer,
+            "never_asks":self.never_asks,"ends_programs":self.ends_programs,"goes_on":self.goes_on,"again":self.again,
+            "draft":self.draft,"over":self.over,"seen":self.seen,"done":self.done,"n":self.n});
+        params.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        Ok((
+            if self.how == How::AfterTurn {
+                "queue"
+            } else {
+                "say"
+            },
+            params,
+        ))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Begin {
+    pub key: String,
+    pub project: String,
+    pub place: WorkPlace,
+    pub agent: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    pub text: String,
+    #[serde(default)]
+    pub pictures: Vec<String>,
+}
+
+impl Begin {
+    pub(crate) fn prepare(&self, host: &str) -> Result<Value> {
+        let places = Backend::everywhere()?.places(&self.project)?;
+        let selected = places
+            .choices
+            .into_iter()
+            .find(|p| p.place == self.place)
+            .ok_or("Choose a listed worktree.")?;
+        if let Some(reason) = selected.blocked {
+            return Err(reason);
+        }
+        let tree = match &self.place {
+            WorkPlace::Own => None,
+            WorkPlace::Folder => Some(""),
+            WorkPlace::Worktree(name) => Some(name.as_str()),
+        };
+        Ok(
+            json!({"machine":host,"project":self.project,"worktree":tree,"agent":self.agent,
+            "model":self.model,"effort":self.effort,"text":self.text,"files":self.pictures}),
+        )
+    }
+
+    pub(crate) fn remember(self) -> Result<()> {
+        let selection = Selection {
+            place: self.place,
+            agent: self.agent,
+            model: self.model,
+        };
+        let value = serde_json::to_string(&selection).map_err(super::err)?;
+        crate::kept::set_value(
+            "new-thread-choices",
+            &crate::notes::hash(self.project.as_bytes()),
+            Some(&value),
+        )
+        .map(drop)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub app: String,
+    pub record: String,
+    pub target: crate::factory::app::Target,
+}
+
+impl Step {
+    pub(crate) fn send(self, text: String) -> Result<Value> {
+        use crate::{apps, factory::app::Control};
+        let mut registry = apps::Registry::open()?;
+        registry.act(
+            &self.app,
+            apps::Action::Agent {
+                id: self.record,
+                target: self.target,
+                command: Control::Message { text },
+            },
+        )?;
+        Ok(json!({"result":{"through":0}}))
+    }
+}
+
+/// Resolve a slash command without starting a run. The card uses the same
+/// app and project that a subsequent GraphOf::Before request will name.
+pub(crate) fn before(cwd: &str, text: &str) -> Result<Option<Value>> {
+    let Some(slash) = text.trim_start().strip_prefix('/') else {
+        return Ok(None);
+    };
+    let mut pieces = slash.splitn(2, char::is_whitespace);
+    let id = pieces.next().unwrap_or_default();
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let words = pieces.next().unwrap_or_default().trim();
+    let mut cards = vec![];
+    for app in crate::apps::Registry::open()?.list()? {
+        for f in &app.factories {
+            if f.id == id || app.id == id {
+                cards.push(
+                    json!({"app":app.id,"factory":f.id,"project":cwd,"title":f.title,"words":words,
+                    "steps":f.steps.iter().map(|s|&s.title).collect::<Vec<_>>()}),
+                );
+            }
+        }
+    }
+    if crate::notes::repo_dir_in(Path::new(cwd)).is_some() {
+        for w in crate::factory::list(Path::new(cwd))?.workflows {
+            if w.id == id {
+                cards.push(
+                    json!({"app":w.id,"project":cwd,"title":w.title,"words":words,
+                    "steps":w.steps.iter().map(|s|&s.title).collect::<Vec<_>>()}),
+                );
+            }
+        }
+    }
+    match cards.len() {
+        0 if id == "repair" => Err("Repair is not available in this project.".into()),
+        0 => Ok(None),
+        1 => Ok(cards.pop()),
+        _ => Err("Choose the app in the list. More than one has that name.".into()),
+    }
+}

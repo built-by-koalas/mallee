@@ -122,21 +122,38 @@ impl Home {
         let key = p["key"].as_str().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
             .ok_or("Send a key of its own with each new thread.")?.to_owned();
         let (tx, id, project, pressed) = (s.tx.clone(), id.clone(), self.project.clone(), crate::acts::now());
+        let begin = p["begin"] == true && crate::api::side::enabled();
         self.phone.work.go(move || {
             let mut unsaid = None;
-            let made = || match &place {
+            let made = |new: &mut sub::StartedTree| match &place {
+                Place::New { root, branch: None } if begin => sub::make_tree(root, None, &words, Some(new)),
                 Place::Koala => Ok(String::new()),
                 Place::Folder(path) => Ok(path.clone()),
                 Place::New { root, branch } => sub::new_worktree(root, branch.as_deref(), &words),
             };
-            let thread = once(&crate::config_file("phone-starts"), &key, made, |cwd| {
+            let thread = start_once(&crate::config_file("phone-starts"), &key, made, |cwd| {
                 let koala = (place == Place::Koala).then_some(project);
                 let typed = std::cell::Cell::new(false);
                 let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), pressed, call: Default::default() }, &typed);
+                if begin && let Err(e) = &said {
+                    if typed.get() {
+                        return Err(Refusal::Maybe(format!("The message may have reached the agent. Kept {cwd}. {e}")));
+                    }
+                    if let Some(id) = pane {
+                        mux::close(&id);
+                        if mux::alive(&id) {
+                            return Err(Refusal::Maybe(format!("Could not confirm the agent stopped. Kept {cwd}. {e}")));
+                        }
+                    }
+                    return Err(format!("Could not start the conversation. {e}").into());
+                }
                 let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) };
                 unsaid = said.err().map(|e| (e, typed.get()));
                 // gone again already: its words say why
-                let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or("The agent closed as it started.")?;
+                let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or_else(|| {
+                    if begin && typed.get() {Refusal::Maybe(format!("The agent closed after the message. Kept {cwd}."))}
+                    else { "The agent closed as it started.".into() }
+                })?;
                 Ok(crate::home::named(&p))
             });
             let _ = tx.send(Msg::Home(News::Began(id, thread, unsaid)));
@@ -185,6 +202,10 @@ pub(crate) fn began(dir: &Path, key: &str) -> bool {
 /// Starts under `key` once: again with it gives the thread it gave. A second one waits for the first. After a
 /// start that failed it is tried again, in the folder made then; never after one that may have begun.
 pub(crate) fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, Refusal>) -> Result<String, Refusal> {
+    start_once(dir, key, |_| place(), begin)
+}
+
+fn start_once(dir: &Path, key: &str, place: impl FnOnce(&mut sub::StartedTree) -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, Refusal>) -> Result<String, Refusal> {
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(failed)?;
     let path = dir.join(key);
@@ -206,11 +227,30 @@ pub(crate) fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String,
         let mut f = &file;
         f.rewind().and_then(|()| file.set_len(0)).and_then(|()| f.write_all(json!(kept).to_string().as_bytes())).map_err(failed)
     };
-    let cwd = match kept.cwd.take().filter(|c| Path::new(c).is_dir()) { Some(cwd) => cwd, None => place()? };
-    kept.cwd = Some(cwd.clone());
-    kept.begun = true;
-    keep(&kept)?;
-    let began = begin(&cwd);
+    // Roll back before releasing the key lock, so a retry cannot enter a disappearing checkout.
+    let mut new = sub::StartedTree::default();
+    let mut began = (|| -> Result<String, Refusal> {
+        let cwd = match kept.cwd.take().filter(|c| Path::new(c).is_dir()) { Some(cwd) => cwd, None => place(&mut new)? };
+        kept.cwd = Some(cwd.clone());
+        kept.begun = true;
+        keep(&kept)?;
+        begin(&cwd)
+    })();
+    if matches!(&began, Err(reason) if !matches!(reason, Refusal::Maybe(_))) && let Some(tree) = new.tree {
+        let reason = began.unwrap_err();
+        let path = tree.path().display().to_string();
+        let undo = || {
+            if let Some(id) = new.setup {
+                mux::under().close(&id);
+                if mux::under().alive(&id) {return Err("Setup is still running.".to_string())}
+            }
+            tree.undo()
+        };
+        began = match undo() {
+            Ok(()) => { kept.cwd = None; Err(reason) }
+            Err(e) => Err(Refusal::Maybe(format!("{} Check {path} before retrying. {e}", reason.said()))),
+        };
+    }
     kept.begun = matches!(began, Ok(_) | Err(Refusal::Maybe(_)));
     kept.thread = began.as_ref().ok().cloned();
     let written = keep(&kept);
@@ -224,6 +264,51 @@ pub(crate) fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String,
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn begin_undo_is_limited_to_an_unchanged_new_checkout_before_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("shop");
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-b", "main"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base"]);
+        let repo = mallee_branches::Repo::at(&root, dir.path().join("settings")).unwrap();
+        let keys = dir.path().join("keys");
+        for name in ["clean", "changed", "uncertain", "committed", "ignored"] {
+            let make = |new: &mut sub::StartedTree| {
+                repo.fresh(name, name, &mut new.tree).map(|r| r.path.to_string_lossy().into_owned())
+            };
+            let failed = start_once(&keys, name, make, |path| {
+                let edit = Path::new(path).join("edit");
+                match name {
+                    "changed" => std::fs::write(edit, "keep").unwrap(),
+                    "ignored" => {
+                        std::fs::write(repo.common.join("info/exclude"), "edit\n").unwrap();
+                        std::fs::write(edit, "keep").unwrap();
+                    }
+                    "committed" => { git(&["-C", path, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "keep"]); }
+                    "uncertain" => return Err(Refusal::Maybe("delivery unknown".into())),
+                    _ => {}
+                }
+                Err("no agent".into())
+            });
+            let kept = name != "clean";
+            assert!(failed.is_err());
+            assert_eq!(matches!(failed, Err(Refusal::Maybe(_))), kept, "{name}");
+            assert_eq!(root.with_extension(name).is_dir(), kept, "{name}");
+            assert_eq!(!git(&["branch", "--list", name]).is_empty(), kept, "{name}");
+            if kept {
+                assert!(matches!(start_once(&keys, name, |_| unreachable!(), |_| unreachable!()), Err(Refusal::Maybe(_))));
+            }
+        }
+        let mut receipt = None;
+        assert!(repo.fresh("main", "new", &mut receipt).is_err() && receipt.is_none());
+    }
 
     #[test]
     fn a_start_with_the_same_key_starts_once() {

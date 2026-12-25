@@ -230,6 +230,34 @@ impl Config {
     }
 }
 
+/// Proof of a new branch and checkout created together, never an adopted one.
+pub struct Fresh {
+    home: PathBuf,
+    root: PathBuf,
+    path: PathBuf,
+    branch: String,
+    head: String,
+}
+
+impl Fresh {
+    pub fn path(&self) -> &Path { &self.path }
+
+    pub fn undo(self) -> Result<(), String> {
+        let repo = Repo::at(&self.root, self.home)?;
+        let path = self.path.to_str().ok_or("The new folder's name changed.")?;
+        let w = repo.resolve(path)?;
+        if w.path != self.path || w.main || w.branch.as_ref() != Some(&self.branch) || w.head != self.head
+            || !git(&self.path, &["status", "--porcelain", "--untracked-files=all", "--ignored"])?.is_empty() {
+            return Err(format!("Kept {path} because it changed."));
+        }
+        repo.remove(path, false)?;
+        if repo.worktrees()?.iter().any(|w| w.branch.as_ref() == Some(&self.branch)) {
+            return Err(format!("Kept {} because it is checked out.", self.branch));
+        }
+        git(&self.root, &["update-ref", "-d", &format!("refs/heads/{}", self.branch), &self.head]).map(drop)
+    }
+}
+
 impl Repo {
     /// The repository a folder is in, with mallee's config folder where mallee keeps it.
     pub fn open(dir: &Path) -> Result<Repo, String> {
@@ -358,6 +386,16 @@ impl Repo {
     /// config's base, else where the main checkout is; then readied as mallee readies one (the config's
 /// `clone` and `commit_times`; its `setup` is not run). A branch already in a worktree is that one.
     pub fn create(&self, branch: &str, from: Option<&str>, name: Option<&str>) -> Result<Record, String> {
+        self.make(branch, from, name, None)
+    }
+
+    pub fn fresh(&self, branch: &str, name: &str, made: &mut Option<Fresh>) -> Result<Record, String> {
+        let base = self.config.base.as_ref().and_then(|b| git(&self.root, &["rev-parse", "--verify", &format!("{b}^{{commit}}")]).ok());
+        let head = match base { Some(id) => id, None => git(&self.root, &["rev-parse", "HEAD"])? };
+        self.make(branch, Some(&head), Some(name), Some(made))
+    }
+
+    fn make(&self, branch: &str, from: Option<&str>, name: Option<&str>, fresh: Option<&mut Option<Fresh>>) -> Result<Record, String> {
         at::here_only("new")?;
         if branch.is_empty() {
             return Err("a worktree needs a branch name".into());
@@ -380,6 +418,7 @@ impl Repo {
         check_branch(&branch)?;
         // a branch checked out already: its worktree, recorded when mallee had no record of it
         if let Some(w) = self.worktrees()?.into_iter().find(|w| w.branch.as_deref() == Some(branch.as_str())) {
+            if fresh.is_some() { return Err(format!("{branch} is already checked out")); }
             let record = match self.records()?.into_iter().find(|r| r.path == w.path) {
                 Some(r) => r,
                 None => self.adopt(&w.path)?,
@@ -426,6 +465,9 @@ impl Repo {
             return Err(e);
         }
         let record = Record::new(resolved(&path), &name);
+        if let (Some(receipt), Some(head)) = (fresh, from) {
+            *receipt = Some(Fresh { home: self.home.clone(), root: self.root.clone(), path: record.path.clone(), branch, head: head.into() });
+        }
         records::put(&self.mallee_dir(), record.clone())?;
         prepare::prepare(&self.root, &record.path, &self.config.clone, self.config.commit_times).map_err(|e| format!("{name} created, but preparing it failed: {e}"))?;
         Ok(record)

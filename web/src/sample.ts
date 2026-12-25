@@ -688,7 +688,8 @@ class Host {
 
   /** What `mallee web` itself does, and what it passes on. */
   private does(ask: { [M in Method]: { method: M; params: Calls[M]["params"] } }[Method], key: string): unknown {
-    const id = "thread" in ask.params ? ask.params.thread : "";
+    const ref = "thread" in ask.params ? ask.params.thread : "";
+    const id = typeof ref === "object" ? ref.id : ref;
     const kept = this.kept.get(id) ?? new Keeps();
     // (as if two files had been added here)
     if (this.kind === "added" && !this.kept.has(id) && id === "window") kept.files = [{ id: "f1", name: "receipt.png", size: 48_200, type: "image/png" }, { id: "f2", name: "stock.csv", size: 612 }];
@@ -699,6 +700,7 @@ class Host {
       case "commands":
         return { agent: "claude", commands: [{ name: "/compact", about: "Make the thread shorter", kind: "own", text: "/compact " }, { name: "/review", about: "Read the changes", kind: "skill", text: "/review " }, { name: "/config", about: "Settings", kind: "own" }] };
       case "places":
+        if(ask.params.project)return {...PLACES,choices:[{place:"folder",name:"In the folder itself",explanation:"Changes show up in the folder right away.",blocked:null}]};
         // `late`: asked before any agent has told its models; the list brings them a second later
         return this.kind !== "late" ? PLACES : { machines: PLACES.machines.map((m) => ({ ...m, agents: m.agents.map((a) => ({ ...a, models: [], model: "", efforts: [] })) })) };
       case "folders":
@@ -720,6 +722,10 @@ class Host {
         return true;
       }
       case "say": {
+        if ("how" in ask.params) {
+          const { how, pictures, model, ...rest } = ask.params;
+          return this.does({method:"say", params:{...rest, thread:id, ...(pictures && {files:pictures}), ...(model && {with:model}), ...(how === "steer" && {steer:true})}}, key);
+        }
         if ("text" in ask.params) kept.say(ask.params, key);
         if (this.kind === "unsure") return undefined;
         if ("text" in ask.params && ask.params.with) {
@@ -781,12 +787,14 @@ class Host {
           this.state();
         });
         return true;
+      case "begin":
       case "start": {
         console.log(`start ${JSON.stringify(ask.params)}`);
         if (this.kind === "lostStart") return undefined;
         const thread = `new${this.rows.length}`;
         const box = this.kept.get("new");
-        if (box) box.files = box.files.filter((f) => !ask.params.files?.includes(f.id));
+        const ids = ask.method === "begin" ? ask.params.pictures : ask.params.files;
+        if (box) box.files = box.files.filter((f) => !ids?.includes(f.id));
         this.rows = [row(thread, ask.params.text.slice(0, 60), { agent: ask.params.agent, active: now(), live: true }), ...this.rows];
         this.home();
         this.take(thread, ask.params.text);
@@ -799,7 +807,8 @@ class Host {
 
   async ask<M extends Method>(method: M, params: Calls[M]["params"], key = ""): Promise<Told<M>> {
     if (!this.up) return { error: "Not connected. Nothing was sent.", code: "stream" };
-    const thread = "thread" in params ? params.thread : undefined;
+    const ref = "thread" in params ? params.thread : undefined;
+    const thread = typeof ref === "object" ? ref.id : ref;
     if (method === "switch_marked") return { result: { said: `switched ${thread}` } } as Told<M>;
     if (method === "back_look") return { result: this.kind === "back" && !this.backGone ? { offer: OFFER } : {} } as Told<M>;
     if (method === "back_answer") {
@@ -888,7 +897,7 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
-    if (method === "story") return {result:{items:[
+    if (method === "story") return {result:{usage:{name:"week",used_percent:84},items:[
       {id:"turn:0",at:1797000000,body:{kind:"you",text:"Why does an empty search show every product?",about:null,comments:[],pictures:[]}},
       {id:"turn:1",at:1797000003,body:{kind:"agent",by:"claude",parts:[{kind:"text",data:"Every product name includes the empty string."}],state:"done",why:null}}
     ],more:false}} as Told<M>;

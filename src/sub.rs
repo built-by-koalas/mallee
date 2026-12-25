@@ -2151,7 +2151,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 branch = full;
             }
         } else {
-            cwd = worktree(&repo, &branch)?;
+            cwd = worktree(&repo, &branch, None)?;
             branch = git(&cwd, &["branch", "--show-current"]);
             if branch.is_empty() { return Err(format!("No branch checked out in {cwd}")); }
             // Only a branch created for this sub may be removed when it stops.
@@ -2541,6 +2541,16 @@ fn start_of(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 
 /// A worktree of its own for a thread the phone starts: on `branch`, or one named after its first words.
 pub(crate) fn new_worktree(root: &str, branch: Option<&str>, words: &str) -> Result<String, String> {
+    make_tree(root, branch, words, None)
+}
+
+#[derive(Default)]
+pub(crate) struct StartedTree {
+    pub tree: Option<mallee_branches::Fresh>,
+    pub setup: Option<String>,
+}
+
+pub(crate) fn make_tree(root: &str, branch: Option<&str>, words: &str, fresh: Option<&mut StartedTree>) -> Result<String, String> {
     let repo = mallee_branches::Repo::open(std::path::Path::new(root))?;
     let known = crate::branch::Names::load(&repo)?;
     let branch = match branch {
@@ -2555,19 +2565,24 @@ pub(crate) fn new_worktree(root: &str, branch: Option<&str>, words: &str) -> Res
     if let Some(w) = repo.worktrees()?.into_iter().find(|w| w.branch.as_deref() == Some(&full)) {
         return Err(format!("{full} is already checked out as {}. Choose that worktree.", w.name));
     }
-    worktree(&repo, &branch).map_err(|e| e.trim_start_matches("mallee sub start: ").to_owned())
+    worktree(&repo, &branch, fresh).map_err(|e| e.trim_start_matches("mallee sub start: ").to_owned())
 }
 
 /// A worktree of its own for a sub, on a new branch: made, recorded and readied (its setup run). Its path.
-fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String> {
+fn worktree(repo: &mallee_branches::Repo, branch: &str, mut fresh: Option<&mut StartedTree>) -> Result<String, String> {
     // (one at a time from the folder's name to the folder: two at once would take the same)
     let turn = crate::files::turn(&repo.common.join("mallee/places/turn"))?;
     let place = crate::branch::next_place(repo)?.unwrap_or_else(|| crate::alone::worktree_name(branch));
-    let path = repo.create(branch, None, Some(&place)).map(|r| r.path.to_string_lossy().into_owned()).map_err(|e| format!("mallee sub start: no worktree for {branch}: {e}"))?;
+    let created = match fresh.as_deref_mut() {
+        Some(new) => repo.fresh(branch, &place, &mut new.tree),
+        None => repo.create(branch, None, Some(&place)),
+    };
+    let path = created.map(|r| r.path.to_string_lossy().into_owned()).map_err(|e| format!("mallee sub start: no worktree for {branch}: {e}"))?;
     drop(turn);
     // the repository's setup, run in a pane of the worktree's session
     if !repo.config.setup.is_empty() {
-        mux::under().open(&tmux::session(&path), "setup", &path, &[], &repo.config.setup).map_err(|e| format!("mallee sub start: {path} made, but its setup did not start: {e}"))?;
+        let pane = mux::under().open(&tmux::session(&path), "setup", &path, &[], &repo.config.setup).map_err(|e| format!("mallee sub start: {path} made, but its setup did not start: {e}"))?;
+        if let Some(new) = fresh { new.setup = Some(pane); }
     }
     Ok(path)
 }

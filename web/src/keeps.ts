@@ -127,7 +127,9 @@ export class Keeps {
   }
 
   /** Before anything is typed. */
-  say({ text, files, draft, over, seen = 0, done = [], goes_on, n = 0 }: Says, key: string): true | Refused {
+  say(message: Says, key: string): true | Refused {
+    const { text, draft, over, seen = 0, done = [], goes_on, n = 0 } = message;
+    const files = "how" in message ? message.pictures : message.files;
     if (this.none.has(key)) return { error: "Its window is gone.", code: "changed" };
     this.past.add(key);
     this.sent = [...this.sent.filter((s) => !done.includes(s.key)), { key, text, seen, ...this.goes(files), ...(goes_on !== undefined && { from: goes_on }) }];

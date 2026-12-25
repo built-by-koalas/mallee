@@ -28,6 +28,13 @@ export type PaneRoom = {unit:"cells"|"pixels";width:number;height:number};
 export type ActionWhere = {checkout:string; thread?:ThreadKey;tab?:PaneTab;sides:1|2;room?:PaneRoom};
 export type FrameAction = {id:string;name:string;group:string;menu:"space"|"q"|"none";key:string;leader:string;aliases:string[];blocked:string|null;screen:boolean;target:string|null};
 export type SideGroup = "project" | "state";
+export type StorySay = {
+  step?:{app:string;record:string;target:{thread:string;run:string;step:string;attempt:number;revision:number}};
+  thread:ThreadKey;key:string;text:string;how:"now"|"steer"|"after_turn";
+  about?:StoryAbout;comments?:StoryComment[];pictures?:string[];target?:Target;
+  from?:Choice;model?:Choice;never_asks?:true;ends_programs?:true;goes_on?:string;again?:number;
+  draft?:string;over?:string[];seen?:number;done?:string[];n?:number;
+};
 export type StoryOf = ({kind:"thread"} & ThreadKey) | {kind:"step";run:string;step:string;attempt:number};
 export type StoryComment = {file:string;line:number;was:string;text:string};
 export type StoryPicture = {id:string;name:string;width:number;height:number;bytes:number};
@@ -406,7 +413,10 @@ export interface Changes {
     findings?: Finding[];
   }[];
 }
+export type WorkPlace = "own"|"folder"|{worktree:string};
 export interface Places {
+  choices?: {place:WorkPlace;name:string;explanation:string;blocked:string|null}[];
+  last?: {place:WorkPlace;agent:string;model:string}|null;
   machines: {
     name: string;
     state: "ok" | "connecting" | "offline" | "old";
@@ -492,7 +502,7 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
-  story: {params:{of:StoryOf;before?:string;limit:number};result:{items:StoryItem[];more:boolean}};
+  story: {params:{of:StoryOf;before?:string;limit:number};result:{items:StoryItem[];more:boolean;usage:{name:string;used_percent:number}|null}};
   actions: {params:{at:ActionWhere};result:FrameAction[]};
   do: {params:{at:ActionWhere;id:string;target?:string};result:PaneReply|SideRow[]};
   panes: { params: {checkout:string}; result: PaneReply };
@@ -516,7 +526,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** 1. Follows none */
   home: { params: Record<string, never>; result: true };
   /** 1. Where a thread can start, and with which agents */
-  places: { params: Record<string, never>; result: Places };
+  places: { params: {project?:string}; result: Places };
   /** 2. It was looked at: its unread mark goes, here and in the terminal */
   read: { params: { thread: ThreadId }; result: true };
   /** 3. `target` as in the state, left out at rest: then its agent is started, and `send_failed` can still follow. While
@@ -539,8 +549,8 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
    *  two minutes, with the new `thread` to open; it shows the words as not sent if they weren't. Refused, the old agent is there
    *  as before. `never_asks`: the person said yes to an agent that never asks. `ends_programs`: they were told that some end */
   say: {
-    params: { thread: ThreadId; target?: Target; text: string; /** ids of what goes with the words, from the box */ files?: string[]; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
-    result: { through: number; thread?: ThreadId };
+    params: StorySay | { thread: ThreadId; target?: Target; text: string; /** ids of what goes with the words, from the box */ files?: string[]; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    result: { through: number; thread?: ThreadId; id?:string; before?:{app:string;factory?:string;project:string;title:string;words:string;steps:string[]} };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`
    *  is answered. `mine`: keys of say, queue or start (with "new") from a window that is gone and never heard an answer.
@@ -563,6 +573,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; /** to stay in the box, or come back into it, from words that `done` lets go of */ files?: string[]; anyway?: true; over?: string[]; n?: number }; result: true | { draft: string } };
   /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
    *  Its `key` is its id. `draft`: what is left in the box, in the same write; `over` and `n` as in `say` */
+  begin: { params: {key:string;project:string;place:WorkPlace;agent:string;model?:string;effort?:string;text:string;pictures?:string[]}; result: {thread:ThreadId;warning?:string} };
   queue: { params: { thread: ThreadId; target: Target; text: string; files?: string[]; draft?: string; over?: string[]; n?: number }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };

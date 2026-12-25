@@ -857,7 +857,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 66);
+    assert_eq!(count, 67);
 }
 
 #[test]
@@ -898,6 +898,100 @@ fn all_driver_providers_get_a_named_standalone_tab() {
             .get("error")
             .is_some()
     );
+}
+
+#[test]
+fn story_messages_keep_comments_and_pictures_once_across_restart() {
+    let (_tmp, root) = project();
+    let slug: String = root
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let home = root.parent().unwrap();
+    let dir = home.join(".claude/projects").join(slug);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = json!({"type":"user","cwd":root,"sessionId":"c1","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"Read the plan"}});
+    std::fs::write(dir.join("c1.jsonl"), format!("{line}\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let config = home.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
+    std::fs::write(config.join("projects"), format!("{}\n", root.display())).unwrap();
+    for name in ["claude", "codex", "opencode", "pi", "agy", "grok"] {
+        let path = home.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut picture = Value::Null;
+    for first in [true, false] {
+        let mut a = Client::at(&root, home);
+        let places = a.call(json!({"op":"places","project":root}));
+        assert_eq!(places["choices"][0]["place"], "own", "{places}");
+        let mut desk = |action: Value| a.call(json!({"op":"desk","action":action}));
+        desk(json!({"op":"connect"}));
+        let request =
+            |method: &str, params: Value| json!({"op":"request","method":method,"params":params});
+        let t = "claude:c1";
+        for _ in 0..32 {
+            let ev = desk(json!({"op":"next","wait_ms":400}));
+            if ev["event"] == "home"
+                && ev["threads"]
+                    .as_array()
+                    .is_some_and(|ts| ts.iter().any(|item| item["thread"] == t))
+            {
+                break;
+            }
+        }
+        let opened = desk(request("open", json!({"thread":t})));
+        assert_eq!(opened["result"], true, "{opened}");
+        let mut ready = false;
+        for _ in 0..40 {
+            let event = desk(json!({"op":"next","wait_ms":250}));
+            if event["event"] == "state" && event["thread"] == t {
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready);
+        assert_eq!(desk(request("read", json!({"thread":t})))["result"], true);
+
+        if first {
+            let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+            let added = desk(json!({"op":"upload","thread":t,"name":"sample.png","data":png}));
+            picture = added["result"]["id"].clone();
+            assert!(picture.is_string(), "{added}");
+        }
+        let listing = a.call(json!({"op":"repository","action":{"op":"list"}}));
+        let workflow = listing["workflows"][0]["id"].as_str().unwrap();
+        let card = a.call(json!({"op":"say","key":"check-preview","thread":{"agent":"claude","id":"c1","cwd":root},"text":format!("/{workflow} read this"),"how":"now"}));
+        assert_eq!(card["result"]["before"]["words"],"read this","{card}");
+        assert!(a.call(json!({"op":"sync"}))["workspace"]["runs"].as_array().unwrap().is_empty());
+        let mut msg = json!({"op":"say","key":"check-empty","thread":{"agent":"claude","id":"c1","cwd":root},"text":"","how":"after_turn","target":{"agent":"claude","conv":"c1","pane":"%9999","pid":9999}});
+        let empty = a.call(msg.clone());
+        assert!(
+            empty["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("Write a message")),
+            "{empty}"
+        );
+        msg["key"] = json!("check-picture");
+        msg["comments"] = json!([{"file":"src/shop.rs","line":3,"was":"sale()","text":"Try this"}]);
+        msg["pictures"] = json!([picture]);
+        let told = a.call(msg.clone());
+        assert_eq!(told["result"]["id"], "check-picture", "{told}");
+        assert_eq!(a.call(msg), told);
+        let kept = a.call(json!({"op":"desk","action":request("kept",json!({"thread":t}))}));
+        let q = &kept["result"]["queue"];
+        assert_eq!(q.as_array().unwrap().len(), 1, "{kept}");
+        let words = q[0]["text"].as_str().unwrap();
+        assert!(
+            words.contains("sale()") && words.contains("Try this"),
+            "{words}"
+        );
+        assert_eq!(q[0]["files"][0]["id"], picture);
+        a.call(json!({"op":"desk","action":{"op":"close"}}));
+    }
 }
 
 #[test]

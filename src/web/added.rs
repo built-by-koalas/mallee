@@ -73,6 +73,17 @@ fn plain(name: &str) -> String {
 
 fn is_id(id: &str) -> bool { id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) }
 
+pub(crate) fn story_picture(id: &str, name: &str) -> Option<crate::api::story::Picture> {
+    let path = picture_path(&crate::config_file("web-files"), id)?;
+    let (width, height) = image::image_dimensions(&path).ok()?;
+    Some(crate::api::story::Picture { id: id.into(), name: name.into(), width, height, bytes: path.metadata().ok()?.len() })
+}
+
+fn picture_path(dir: &Path, id: &str) -> Option<PathBuf> {
+    if !is_id(id) { return None; }
+    ["png", "jpg", "gif", "webp"].iter().map(|e| dir.join(format!("{id}.{e}"))).find(|p| p.is_file())
+}
+
 pub(super) struct Files {
     pub dir: PathBuf,
     /// how many are on their way, and how long they are together
@@ -98,8 +109,7 @@ impl Files {
 
     /// A picture that was added, for the page to show small again. By its first bytes: nothing else goes out.
     pub fn shown(&self, id: &str) -> Option<(&'static str, Vec<u8>)> {
-        if !is_id(id) { return None; }
-        let path = ["png", "jpg", "gif", "webp"].iter().map(|e| self.dir.join(format!("{id}.{e}"))).find(|p| p.is_file())?;
+        let path = picture_path(&self.dir, id)?;
         let (kind, _) = picture(&path).ok()??;
         std::fs::read(path).ok().map(|bytes| (kind, bytes))
     }

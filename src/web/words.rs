@@ -172,6 +172,16 @@ impl Words {
     }
 
     /// What goes with these words: of this thread alone, and all of it there still. Else nothing goes.
+    pub(super) fn pictures(&self, thread: &str, ids: &[String]) -> Result<(), Value> {
+        if ids.is_empty() {return Ok(())}
+        let kept = read(&self.file(&self.now(thread))).map_err(|e| super::refused(&e, "changed"))?;
+        if ids.len() > MOST || ids.iter().any(|id| !kept.file(id).is_some_and(|f|
+            f.size <= super::added::BIG && super::added::story_picture(id, &f.name).is_some_and(|p| p.bytes == f.size))) {
+            return Err(super::refused("Choose uploaded pictures from this conversation, up to 20 MB each.", "changed"));
+        }
+        Ok(())
+    }
+
     fn goes(&self, k: &Kept, p: &Value) -> Result<Vec<Added>, Value> {
         let ids: Vec<&str> = p["files"].as_array().into_iter().flatten().map(|id| id.as_str().unwrap_or("")).collect();
         if ids.len() > MOST { return Err(super::refused(&format!("At most {MOST} files go with one message. Nothing was sent."), "unsupported")); }

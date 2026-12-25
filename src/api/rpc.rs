@@ -41,6 +41,7 @@ struct WatchStory {
 struct StoryFeed {
     watch: WatchStory,
     items: Vec<story::Item>,
+    usage: Option<story::Window>,
     more: bool,
     due: Instant,
 }
@@ -104,13 +105,14 @@ impl Session {
             }
             "watch_story" => {
                 let watch: WatchStory = serde_json::from_value(params).map_err(invalid)?;
-                let (items, more) = self
+                let (items, more, usage) = self
                     .backend
                     .story(&watch.of, None, watch.limit)
                     .map_err(rejected)?;
-                let initial = json!({"of":watch.of,"items":items,"more":more});
+                let initial = json!({"of":watch.of,"items":items,"more":more,"usage":usage});
                 self.story = Some(StoryFeed {
                     watch,
+                    usage,
                     items,
                     more,
                     due: Instant::now() + Duration::from_millis(300),
@@ -223,8 +225,8 @@ impl Session {
             let mut f = self.story.take().unwrap();
             let of = &f.watch.of;
             match self.backend.story(of, None, f.watch.limit) {
-                Ok((items, more)) => {
-                    if f.items != items || f.more != more {
+                Ok((items, more, usage)) => {
+                    if f.items != items || f.more != more || usage != f.usage {
                         let old: BTreeMap<_, _> = f.items.iter().map(|i| (&i.id, i)).collect();
                         let changed: Vec<_> = items
                             .iter()
@@ -233,10 +235,11 @@ impl Session {
                         let order: Vec<_> = items.iter().map(|i| &i.id).collect();
                         send(event(
                             "story",
-                            json!({"of":of,"items":changed,"order":order,"more":more}),
+                            json!({"of":of,"items":changed,"order":order,"more":more,"usage":usage}),
                         ))?;
                         f.items = items;
                         f.more = more;
+                        f.usage = usage;
                     }
                     f.due = Instant::now() + Duration::from_millis(300);
                     self.story = Some(f);
