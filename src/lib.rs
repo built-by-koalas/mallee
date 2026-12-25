@@ -90,6 +90,7 @@ pub mod sub;
 pub mod switching;
 pub mod threads;
 pub mod transcript;
+pub mod terminal;
 pub mod terminal_link;
 pub mod tmux;
 pub mod types;
