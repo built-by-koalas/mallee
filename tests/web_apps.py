@@ -70,10 +70,14 @@ def builder(browser: Browser, m: Mallee) -> None:
         page = w.page
         page.get_by_role("button", name="Briefs starter").click()
         expect(page.get_by_role("heading", name="Briefs · Sample preview")).to_be_visible()
+        page.get_by_label("notes", exact=True).fill("Sample meeting at noon")
         page.get_by_role("button", name="Simulate failure").click()
         expect(page.get_by_role("heading", name="Prepare a brief · Needs you")).to_be_visible()
         page.get_by_role("button", name="Simulate success").click()
         expect(page.get_by_role("heading", name="Prepare a brief · Completed")).to_be_visible()
+        expect(page.get_by_text("Workflow · 3 of 3")).to_be_visible()
+        expect(page.locator(".app-copy").first).to_contain_text("Sample meeting at noon")
+        assert cli("list") == []
         # Scripted agent reads and edits the same draft while the preview is open.
         d = cli("draft")
         source = d["source"].replace('name = "Briefs"', 'name = "Lab"')

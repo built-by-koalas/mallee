@@ -568,7 +568,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   apps: { params: Record<string, never>; result: LocalApp[] };
-  app_draft: { params: {failure?: boolean}; result: AppDraft };
+  app_draft: { params: {failure?: boolean;fields?: Record<string,string>}; result: AppDraft };
   app_edit: { params: {revision:number;edit:DraftEdit}; result: AppDraft };
   app_read: { params: { app: string }; result: AppView };
   app_act: { params: { app: string; action: AppAction }; result: AppView };

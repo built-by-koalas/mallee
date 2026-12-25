@@ -35,6 +35,7 @@ impl Builder {
         let mut preview = super::apps::Apps::new(vec![m], &Default::default());
         preview.view = draft.simulate(failure)?;
         preview.seek(0);
+        preview.detail = true;
         Ok(Self {
             draft,
             preview,
@@ -72,10 +73,50 @@ impl Builder {
 }
 impl Page for Builder {
     fn draw(&mut self, app: &App, f: &mut Frame, area: Rect) {
-        let [left, right] =
-            Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
-                .areas(area);
-        let mut chat = vec![Line::from(format!("{} · F2 to switch", app.session.agent)).bold()];
+        let narrow = area.width < 80;
+        let [left, right] = Layout::horizontal([
+            Constraint::Percentage(if narrow {
+                if self.chat { 100 } else { 0 }
+            } else {
+                36
+            }),
+            Constraint::Fill(1),
+        ])
+        .areas(area);
+        let (left, right) = if narrow {
+            (left, right)
+        } else {
+            let edge = ratatui::widgets::Block::new()
+                .borders(ratatui::widgets::Borders::RIGHT)
+                .border_style(ratatui::style::Color::Indexed(238));
+            f.render_widget(edge, left);
+            let gutter = ratatui::layout::Margin::new(1, 0);
+            (left.inner(gutter), right.inner(gutter))
+        };
+        let mut chat = vec![
+            Line::from(format!("Build with {}   F2", app.session.agent))
+                .cyan()
+                .bold(),
+            Line::default(),
+        ];
+        if self.message.is_empty() {
+            chat.push(Line::from("Describe the change you want.").dark_gray());
+            chat.push(Line::default());
+        }
+        if app.session.live.is_empty() {
+            for factory in &self.preview.apps[0].factories {
+                chat.push(Line::from(factory.title.clone()).bold());
+                for (i, step) in factory.steps.iter().enumerate() {
+                    chat.push(Line::from(format!(
+                        "{}  {} · {}",
+                        i + 1,
+                        step.owner,
+                        step.title
+                    )));
+                }
+                chat.push(Line::default());
+            }
+        }
         for turn in app
             .session
             .live
@@ -110,8 +151,14 @@ impl Page for Builder {
                 .wrap(Wrap { trim: false }),
             input,
         );
-        let [header, body] =
-            Layout::vertical([Constraint::Length(4), Constraint::Fill(1)]).areas(right);
+        if narrow && self.chat {
+            return;
+        }
+        let [header, body] = Layout::vertical([
+            Constraint::Length(if right.width < 60 { 7 } else { 5 }),
+            Constraint::Fill(1),
+        ])
+        .areas(right);
         let state = if let Err(e) = Manifest::parse(&self.draft.source) {
             format!("Last valid preview · {e}")
         } else if self.confirm {
@@ -121,16 +168,24 @@ impl Page for Builder {
             )
         } else {
             format!(
-                "Sample · revision {} · {}\n1 Blank   2 Starter   e Edit current   u Undo\nf Failure   p Success   w Web   I Install",
+                "Preview   ·   revision {}   ·   {}   ·   F2 Chat\n1 Blank   2 Starter   e Edit current   u Undo\nf Failure   p Success   w Web   I Install",
                 self.draft.revision,
-                if self.failure { "Failure" } else { "Success" }
+                if self.failure {
+                    "Simulated failure"
+                } else {
+                    "Simulated success"
+                }
             )
         };
         f.render_widget(
-            Paragraph::new(state).yellow().wrap(Wrap { trim: false }),
+            Paragraph::new(state).wrap(Wrap { trim: false }).block(
+                ratatui::widgets::Block::new()
+                    .borders(ratatui::widgets::Borders::BOTTOM)
+                    .border_style(ratatui::style::Color::Indexed(238)),
+            ),
             header,
         );
-        self.preview.render(f, body);
+        self.preview.render(f, body, true);
     }
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
         if key.code == KeyCode::F(2) {
@@ -210,7 +265,12 @@ impl Page for Builder {
                     Err(e) => app.session.note = e,
                 }
             }
-            KeyCode::Tab | KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc => {
+            KeyCode::Tab
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Enter
+            | KeyCode::Esc
+            | KeyCode::Char('v') => {
                 return self.preview.handle(key.code);
             }
             _ => return Did::Passed,
@@ -277,5 +337,20 @@ fn shared_preview_preserves_both_messages() {
         terminal.draw(|f| b.draw(&app, f, f.area())).unwrap();
         let page = terminal.backend().to_string();
         assert!(page.contains("Briefs") && page.contains("builder draft"));
+        for (width, chat) in [(48, false), (48, true), (160, false)] {
+            b.chat = chat;
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 36)).unwrap();
+            terminal.draw(|f| b.draw(&app, f, f.area())).unwrap();
+            let screen = terminal.backend().to_string();
+            assert!(
+                screen.contains(if chat {
+                    "builder draft"
+                } else {
+                    "Latest output"
+                }),
+                "{screen}"
+            );
+        }
     });
 }

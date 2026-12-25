@@ -42,7 +42,21 @@ impl Draft {
         Manifest::parse(&self.good)
     }
     pub fn simulate(&self, fail: bool) -> Result<View> {
+        self.simulate_with(fail, Default::default())
+    }
+    pub fn simulate_with(
+        &self,
+        fail: bool,
+        mut fields: std::collections::BTreeMap<String, String>,
+    ) -> Result<View> {
         let m = self.preview()?;
+        if fields.is_empty()
+            && let Some(page) = m.pages.iter().find(|p| p.id == m.entry)
+        {
+            for name in &page.fields {
+                fields.insert(name.clone(), format!("Sample {name}"));
+            }
+        }
         let mut state = Snapshot::default();
         if m.permissions.contains(&Permission::Records) {
             state.apply(
@@ -50,10 +64,7 @@ impl Draft {
                 Action::Create {
                     id: "sample".into(),
                     title: "Sample topic".into(),
-                    fields: std::collections::BTreeMap::from([(
-                        "notes".into(),
-                        "Source: sample document".into(),
-                    )]),
+                    fields,
                 },
             )?;
             for flow in &m.factories {
@@ -82,7 +93,7 @@ impl Draft {
                     if job.run.state.over() {
                         break;
                     }
-                    let mut answer = "Simulated worker result".to_owned();
+                    let mut answer = format!("Simulated output\n{}", job.source);
                     if !fail {
                         for task in &flow.steps {
                             if task.action == Step::Require {
@@ -219,7 +230,14 @@ fn simulated_edits_never_touch_installed_data() {
     let run = &paused.rows[0].history[0];
     assert!(run.question.is_some());
     assert_eq!(run.stages.iter().filter(|s| s.current).count(), 1);
-    assert!(d.simulate(true).unwrap().rows[0].status == "Needs you");
+    assert_eq!(run.status, "Needs you");
+    let custom = d
+        .simulate_with(
+            false,
+            std::collections::BTreeMap::from([("notes".into(), "First meeting".into())]),
+        )
+        .unwrap();
+    assert!(custom.rows[0].history[0].artifacts[0].contains("First meeting"));
     let d = r.draft(Some((1, Edit::Install))).unwrap();
     let bad = r
         .draft(Some((

@@ -55,3 +55,16 @@
   .app-board > div { flex:1 0 152px; }
 }
 @media (max-width:600px) { .app-shell { padding:16px; } }
+.app-designer { display:grid; grid-template-columns:minmax(0, 38%) minmax(0, 1fr); gap:32px; align-items:start; border-top:1px solid var(--line); margin-top:16px; padding-top:24px; }
+.app-designer > section:first-child { padding-right:24px; border-right:1px solid var(--line); }
+.app-designer .app-tabs,.app-designer label { margin:0; }
+.app-designer textarea { font:var(--ui)/var(--ui-l) var(--mono); }
+.app-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:12px; }
+.app-designer small,.app-designer details p { color:var(--t3); font-size:var(--small); }
+.app-designer .app-stages { margin-top:12px; }
+.app-designer .app-stages p { margin-block:4px 12px; }
+@container (max-width:760px) {
+  .app-designer { grid-template-columns:minmax(0,1fr); }
+  .app-designer > section:first-child { border:0; padding:0; }
+  .app-designer textarea { height:160px; }
+}

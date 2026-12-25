@@ -1030,7 +1030,11 @@ impl Server {
                 let edit=if method=="app_edit"{Some((p["revision"].as_u64().ok_or("Missing draft revision")?,serde_json::from_value(p["edit"].clone()).map_err(|e|e.to_string())?))}else{None};
                 let d=reg.draft(edit)?;
                 let preview=d.preview()?;
-                let simulation=if let Some(fail)=p["failure"].as_bool(){Some(d.simulate(fail)?)}else{None};
+                let simulation = if let Some(fail) = p["failure"].as_bool() {
+                    let fields = p.get("fields").map(|v| serde_json::from_value(v.clone())).transpose()
+                        .map_err(|_|"Invalid sample fields")?.unwrap_or_default();
+                    Some(d.simulate_with(fail, fields)?)
+                } else { None };
                 Ok(json!({"source":d.source,"revision":d.revision,"original":d.original,"guide":GUIDE,"preview":preview,"error":Manifest::parse(&d.source).err(),"simulation":simulation}))
             });
             return match result {Ok(v)=>json!({"result":v}),Err(e)=>refused(&e,"changed")};

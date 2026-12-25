@@ -144,7 +144,7 @@ impl Apps {
         }
         self.form.as_mut().map(|f| &mut f.values[f.cursor].1)
     }
-    pub(super) fn render(&self, f: &mut Frame, area: Rect) {
+    pub(super) fn render(&self, f: &mut Frame, area: Rect, sample: bool) {
         let Some(m) = self.apps.get(self.at) else {
             f.render_widget(Paragraph::new("No apps installed. Press b to build one. Use mallee apps inspect <folder> and mallee apps install <folder>.").wrap(Wrap{trim:false}),area);
             return;
@@ -276,7 +276,12 @@ impl Apps {
                 if !self.detail && wide {
                     lines.push(Line::from("Enter  Open record").dark_gray());
                 }
-                for (i, id) in p.actions.iter().enumerate().filter(|_| self.detail) {
+                for (i, id) in p
+                    .actions
+                    .iter()
+                    .enumerate()
+                    .filter(|_| self.detail && !sample)
+                {
                     if let Some(a) = m.factories.iter().find(|a| a.id == *id) {
                         lines.push(Line::from(format!("{}  Preview {}", i + 1, a.title)).yellow());
                     }
@@ -315,7 +320,15 @@ impl Apps {
                     lines.push(Line::default());
                     lines.push(Line::from(format!("{}  ·  {}", h.title, h.status)).bold());
                     if let Some(question) = &h.question {
-                        lines.push(Line::from("◆  Review in Inbox   i").yellow().bold());
+                        lines.push(
+                            Line::from(if sample {
+                                "◆  Simulated review"
+                            } else {
+                                "◆  Review in Inbox   i"
+                            })
+                            .yellow()
+                            .bold(),
+                        );
                         lines.push(Line::from(question.clone()));
                     }
                     if p.layout != Layout::Timeline {
@@ -611,7 +624,7 @@ fn random() -> Result<String, String> {
 
 impl Page for Apps {
     fn draw(&mut self, _: &App, f: &mut Frame, area: Rect) {
-        self.render(f, area);
+        self.render(f, area, false);
     }
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
         if key
@@ -753,7 +766,7 @@ fn record_round_trip() {
         for w in [32, 120] {
             let mut terminal =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 22)).unwrap();
-            terminal.draw(|f| a.render(f, f.area())).unwrap();
+            terminal.draw(|f| a.render(f, f.area(), false)).unwrap();
             assert!(terminal.backend().to_string().contains("Write"));
         }
         a.handle(KeyCode::Enter);

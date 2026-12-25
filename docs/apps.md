@@ -69,7 +69,7 @@ layout = "board"
 
 Fields bind form inputs to record fields. Actions name factories declared in this app. The default list includes record details, run history and artifacts. A board groups by status in the browser and stays a list in the terminal. Timeline hides artifacts and evidence hides the event list. All pages use the same underlying records.
 
-In the terminal use / to filter, arrows to select, Enter to open, n to add, e to edit, Tab to move between fields, Enter to save and Esc to cancel. A numbered action opens a preview. Enter confirms it. Use i for Inbox and s to stop the newest active run. The browser offers these actions as buttons. The two views refresh every two seconds.
+In the terminal use / to filter, arrows to select, Enter to open, n to add, e to edit, Tab to move between fields, Enter to save and Esc to cancel. A numbered action opens a preview. Enter confirms it. Use i for Inbox and s to stop the newest active run. The browser offers these actions as buttons. The two views refresh every two seconds. Wide terminals show records beside their details. Press v in a record to compare previous outputs and see the activity log. In the browser, expand Previous versions or Activity log. The workflow shows the current step and the number of attempts. Outputs saved before author tracking keep their version numbers without an author label.
 
 ## Build with an agent
 
@@ -84,7 +84,7 @@ mallee apps save 3 < edited.toml
 
 Use the revision returned by draft in place of 3. The save response includes validation errors. Invalid source stays editable alongside the last valid preview. Undo switches to the previous edit. Save before switching pages or leaving the browser editor. The builder never writes over the source folder.
 
-Use p or f to simulate success or failure with sample inputs. Synthetic worker responses and approvals exist only in memory. Literal checks still evaluate the sample output. A failed check can exhaust its retry budget and show a pending decision. Real runs happen in the installed app after a separate preview.
+Use p or f to simulate success or failure with sample inputs. In a narrow terminal F2 switches between the conversation and preview. In the browser, type into the sample fields and simulate to see those values in the output. Saving source resets sample inputs. Synthetic worker responses and approvals exist only in memory. Literal checks still evaluate the sample output. A failed check can exhaust its retry budget and show a pending decision. Real runs happen in the installed app after a separate preview.
 
 Review permissions before installing. In the terminal press Shift+I then Enter. Change the ID and name to install a separate copy with fresh records. Export its current source with `mallee apps export <id>`. Export includes no private records or worker output.
 
