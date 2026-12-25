@@ -321,7 +321,7 @@ export function failureText(reply:{error:string;kind?:import("./wire.ts").Failur
     case "gone":text="That isn’t here any more.";break;
     case "full":text="The disk is full.";break;
     case "conflict":text="Couldn’t save: "+error;break;
-    case "broken":text="This didn’t work: "+error;break;
+    case "broken":break;
     case "signed_out":case "not_allowed":case "limit":break;
   }
   return undo&&!text.includes(undo)?text+" "+undo:text;

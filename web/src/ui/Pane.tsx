@@ -1,6 +1,5 @@
 import type {ComponentChildren} from "preact";
 import {useErrorBoundary,useState,useEffect} from "preact/hooks";
-import {failureText} from "../words.ts";
 
 function Render({body}:{body:()=>ComponentChildren}){return <>{body()}</>}
 
@@ -8,7 +7,7 @@ export function SafePane({body}:{body:()=>ComponentChildren}){
   const [failure,reset]=useErrorBoundary();
   const [copy,say]=useState("");
   if(!failure)return <Render body={body}/>;
-  const words=failureText({kind:"broken",error:failure instanceof Error?failure.message:"The pane could not be drawn."});
+  const words="This didn’t work: "+(failure instanceof Error?failure.message:"The pane could not be drawn.");
   return <div class="pane-state" role="alert">
     <p>{words}</p>
     <button class="b" onClick={()=>{say("");reset()}}>Try again</button>

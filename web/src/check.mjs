@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","states"].includes(process.env.BUILD_MODE)){
+  if(["around","game","states","first"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -89,6 +89,25 @@ if (process.env.FRAME_URL) {
       });
       await p.setViewportSize({width,height:phone?844:width===1180?760:900});
       await p.goto(url.href);
+      if(process.env.BUILD_MODE==="first"){
+        await p.getByText("No projects yet",{exact:true}).waitFor();
+        await shot("first");
+        await button("Open a folder").click();
+        const folder=p.getByRole("dialog");
+        await folder.getByRole("button",{name:"Library demo",exact:true}).press("Enter");
+        await folder.locator("footer .pri").click();
+        const message=p.locator("main .first textarea");
+        await p.locator('main select[aria-label="Agent"]').selectOption("claude");
+        await message.fill("Describe the library");
+        await shot("new");
+        await message.press("Enter");
+        await p.getByText("Done: Describe the library",{exact:true}).first().waitFor({timeout:18000});
+        await shot("answered");
+        assert.deepEqual(errors,[]);
+        console.log("Empty workspace to first reply",width);
+        await browser.close();
+        process.exit(0);
+      }
       if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
       await side.getByRole("button",{name:/Empty search returns everything/}).first().press("Enter");
       const box=p.locator("main .dock textarea").first();
@@ -777,6 +796,7 @@ steps=[
       };
     });
     await p.goto(url.href);
+    if(process.env.BUILD_MODE==="frame")await side.getByRole("button",{name:/Empty search returns everything/}).first().click();
     await p.locator("main [role=tab]").first().waitFor();
     const menu=p.locator(".leader");
     const box=p.locator("main .dock textarea").first();
@@ -816,12 +836,11 @@ steps=[
       assert.equal(await menu.locator("button").count(),count);
       await p.keyboard.press("Enter");
       await menu.waitFor({state:"hidden"});
-      if(key==="Control+q"){
-        await tools.waitFor();
-        await button("Close the right side").click();
-        await tools.waitFor({state:"hidden"});
-        await box.focus();
-      }
+      if(key==="Control+z")await tools.getByRole("tab",{name:"Inbox",selected:true}).waitFor();
+      await tools.waitFor();
+      await button("Close the right side").click();
+      await tools.waitFor({state:"hidden"});
+      await box.focus();
       assert.equal(await box.inputValue(),"half a message");
       assert.equal(await box.evaluate(el=>el.selectionStart),4);
     }
