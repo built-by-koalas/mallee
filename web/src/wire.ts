@@ -523,7 +523,19 @@ export type AppView = { revision: number; rows: AppRow[] };
 
 export type TerminalTab = { id: string; n: number; title: string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
 
+type Revision = {version:number;by:string;at:number};
+export type DocumentSummary = Revision & {kind:"note"|"design";name:string;title:string;here:boolean};
+export type DesignFrame = {name:string;width:number;height:number;x:number;y:number;src?:string};
+export type DesignRevision = Revision & {slug:string;frames:DesignFrame[];history?:[number,string,number][]};
+export type NoteRevision = Revision & {title:string;summary:string;body:string;history?:[number,string,number,string][]};
+type ReadRevision = {op:"read";slug:string} | {op:"version";slug:string;version:number}
+  | {op:"revert";slug:string;version:number;base:number};
+export type TextEdit = {op:"text";slug:string;base:number;frame:string;path:number[];tags:string[];seen:string;text:string};
+
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  documents: {params:{checkout:string;thread?:ThreadKey};result:DocumentSummary[]};
+  note: {params:{checkout:string;action:ReadRevision|{op:"write";slug:string;base:number;body:string}};result:NoteRevision};
+  design: {params:{checkout:string;action:ReadRevision|TextEdit;preview?:boolean};result:DesignRevision};
   checkout_diff: {params:{checkout:string};result:{git:boolean;files:DiffFile[]}};
   resolve_finding: {params:{checkout:string;id:string};result:CheckoutFinding[]};
   findings: {params:{checkout:string}; result:CheckoutFinding[]};

@@ -862,7 +862,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 75);
+    assert_eq!(count, 78);
 }
 
 #[test]
@@ -1778,4 +1778,45 @@ fn editor_reports_only_its_own_live_buffer() {
         std::fs::read_to_string(root.join("fixture.txt")).unwrap(),
         "one\ntwo\n"
     );
+}
+
+#[test]
+fn document_tabs_keep_versions_and_conflicts_in_a_plain_folder() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    let mut a = Client::at(&root, root.parent().unwrap());
+    let mut b = Client::at(&root, root.parent().unwrap());
+    let write = |body: &str, base: u32| json!({"op":"write","slug":"search","base":base,"body":body});
+    a.call(json!({"op":"note","action":write("original",0)}));
+    let html = "<!-- Wide 320x240 at 0,0 -->\n<section data-frame=\"Wide\"><h1>Empty results</h1></section>";
+    a.call(json!({"op":"design","action":{"op":"write","slug":"empty","base":0,"html":html}}));
+    a.call(json!({"op":"link","link":{"thread":"c1","revision":{"kind":"design","slug":"empty","version":1}}}));
+    let thread = json!({"cwd":root,"id":"c1","agent":"claude"});
+    let list = a.call(json!({"op":"documents","checkout":root,"thread":thread}));
+    assert_eq!(list[0]["name"],"empty");
+    assert_eq!(list[0]["here"],true);
+    assert_eq!(list[1]["here"],false);
+    b.call(json!({"op":"desk","action":{"op":"connect"}}));
+    let mut ask = |method:&str, params:Value| b.call(json!({"op":"desk","action":{"op":"request","method":method,"params":params}}));
+    assert_eq!(ask("documents",json!({"checkout":root,"thread":thread}))["result"],list);
+    assert!(ask("documents",json!({"checkout":home.path()}))["error"].is_string());
+    let note = json!({"op":"read","slug":"search"});
+    assert_eq!(ask("note",json!({"checkout":root,"action":note}))["result"]["body"],"original");
+    a.call(json!({"op":"note","action":write("theirs",1)}));
+    assert!(ask("note",json!({"checkout":root,"action":write("mine",1)}))["error"].is_string());
+    assert_eq!(ask("note",json!({"checkout":root,"action":write("mine",2)}))["result"]["version"],3);
+    assert_eq!(a.call(json!({"op":"note","action":{"op":"version","slug":"search","version":2}}))["body"],"theirs");
+    let edit = json!({"op":"text","slug":"empty","base":1,"frame":"Wide","path":[0],"tags":["h1"],"seen":"Empty results","text":"Empty"});
+    let updated = ask("design",json!({"checkout":root,"action":edit,"preview":true}));
+    assert_eq!(updated["result"]["version"],2,"{updated}");
+    assert!(updated["result"]["frames"][0]["src"].as_str().unwrap().starts_with("/api/frame/"));
+    assert!(updated["result"].get("html").is_none());
+    let revert = json!({"op":"revert","slug":"empty","base":2,"version":1});
+    assert_eq!(ask("design",json!({"checkout":root,"action":revert}))["result"]["version"],3);
+    let previous = a.call(json!({"op":"design","action":{"op":"version","slug":"empty","version":2}}));
+    assert!(previous["html"].as_str().unwrap().contains(">Empty</h1>"));
+    assert_eq!(a.call(json!({"op":"design","action":{"op":"read","slug":"empty"}}))["design"]["html"],html);
+    b.call(json!({"op":"desk","action":{"op":"close"}}));
 }

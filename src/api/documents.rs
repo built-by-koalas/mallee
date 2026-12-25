@@ -128,6 +128,11 @@ pub enum Design {
         base: i64,
         html: String,
     },
+    Revert {
+        slug: String,
+        version: i64,
+        base: i64,
+    },
     Frame {
         slug: String,
         base: i64,
@@ -211,6 +216,14 @@ impl Design {
                 }
                 json!(d.write(&slug, html, "you", Some(base))?)
             }
+            Self::Revert {
+                slug,
+                version,
+                base,
+            } => {
+                let old = d.version(&slug, version)?.ok_or("Unknown design version")?;
+                json!(d.write(&slug, old.html, "you", Some(base))?)
+            }
             Self::Frame {
                 slug,
                 base,
@@ -256,4 +269,62 @@ impl Design {
             }
         })
     }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Summary {
+    pub kind: super::side::Kind,
+    pub name: String,
+    pub title: String,
+    pub version: i64,
+    pub by: String,
+    pub at: i64,
+    pub here: bool,
+}
+
+/// Group by the originating conversation, including after a human edit.
+pub(super) fn list(root: &Path, thread: Option<&super::ThreadKey>) -> Result<Vec<Summary>, String> {
+    use super::side::Kind;
+    use crate::artifacts::Revision;
+    let dir = Store::directory(root)?;
+    let links = Store::existing(root)?;
+    let mut here = std::collections::HashSet::new();
+    for link in links {
+        if thread.is_some_and(|t| t.id == link.thread) {
+            match link.revision {
+                Revision::Design { slug, .. } => {
+                    here.insert((true, slug));
+                }
+                Revision::Note { slug, .. } => {
+                    here.insert((false, slug));
+                }
+                Revision::Picture { .. } => {}
+            }
+        }
+    }
+    let mut result = Vec::new();
+    for n in notes::Notes::open(&dir.join("mallee-notes"))?.list()? {
+        result.push(Summary {
+            kind: Kind::Note,
+            here: here.contains(&(false, n.slug.clone())),
+            name: n.slug,
+            title: n.title,
+            version: n.version,
+            by: n.by,
+            at: n.at,
+        });
+    }
+    for d in design::Designs::open(&dir.join("mallee-designs"))?.list()? {
+        result.push(Summary {
+            kind: Kind::Design,
+            here: here.contains(&(true, d.slug.clone())),
+            title: d.slug.clone(),
+            name: d.slug,
+            version: d.version,
+            by: d.by,
+            at: d.at,
+        });
+    }
+    result.sort_by_key(|d| (!d.here, std::cmp::Reverse(d.at)));
+    Ok(result)
 }

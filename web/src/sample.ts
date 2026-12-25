@@ -897,6 +897,21 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "documents") {
+      const result:Calls["documents"]["result"]=[
+        {kind:"design",name:"empty-results",title:"Empty results",by:"claude",at:1,version:1,here:true},
+        {kind:"note",name:"search",title:"Search",by:"you",at:1,version:1,here:false},
+      ];
+      return {result} as Told<M>;
+    }
+    if(method==="note"){
+      const result:Calls["note"]["result"]={title:"Search",summary:"",body:"Return no products for an empty query.",version:1,by:"you",at:1,history:[[1,"you",1,"Search"]]};
+      return {result} as Told<M>;
+    }
+    if(method==="design"){
+      const result:Calls["design"]["result"]={slug:"empty-results",frames:[],version:1,by:"claude",at:1,history:[[1,"claude",1]]};
+      return {result} as Told<M>;
+    }
     if (method === "checkout_diff") {
       const lines = ["import { products } from './products.js';", "", "export function search(query) {",
         "  const q = query.trim().toLowerCase();", "  if (!q) return [];", "  return products.filter(p => p.name.toLowerCase().includes(q));", "}"];

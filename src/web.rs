@@ -21,6 +21,7 @@ pub mod terminal;
 mod terminal_socket;
 pub mod desk;
 pub(crate) use added::BIG as FILE_LIMIT;
+mod documents;
 mod folders;
 mod words;
 use folders::Folders;
@@ -105,6 +106,7 @@ struct Server {
     done: Mutex<HashMap<String, Done>>,
     /// what an address gives the key for, once
     codes: Mutex<Vec<Code>>,
+    previews: Mutex<HashMap<String, documents::Preview>>,
     /// nothing is taken any more
     stopping: AtomicBool,
     /// held by each request that can do something, and by each window's stream until its child has ended
@@ -456,7 +458,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 /// Every call the page can make, by its name in `wire.ts` (and `find/calls.ts`, a part of it). One that isn't here is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Call { CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Side, SideSet, Terminals, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
+pub enum Call { Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Side, SideSet, Terminals, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
     StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File }
 
@@ -476,9 +478,9 @@ impl Call {
     /// (no `_` here: a new call must say it. In doubt it acts)
     fn does(self) -> Does {
         match self {
-            Call::CheckoutDiff | Call::Findings | Call::Remarks | Call::Offers | Call::Editor | Call::Story | Call::Actions | Call::Panes | Call::Side | Call::Terminals | Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
+            Call::Documents | Call::CheckoutDiff | Call::Findings | Call::Remarks | Call::Offers | Call::Editor | Call::Story | Call::Actions | Call::Panes | Call::Side | Call::Terminals | Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
             | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook => Does::Reads,
-            Call::ResolveFinding | Call::Remark | Call::Do | Call::SavePanes | Call::PaneAction | Call::SideSet | Call::TerminalIo | Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
+            Call::Note | Call::Design | Call::ResolveFinding | Call::Remark | Call::Do | Call::SavePanes | Call::PaneAction | Call::SideSet | Call::TerminalIo | Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
             Call::OpenOffer | Call::TerminalTab | Call::Terminal | Call::Say | Call::Begin | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::AppEdit | Call::AppAct | Call::FactoryAnswer | Call::Answer
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
@@ -665,7 +667,7 @@ impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let folders = Folders { home: home.canonicalize().unwrap_or(home), projects: crate::config_file("projects"), known: Mutex::default() };
-        Self { key, adds: ADDS, takes: TAKES_FILES, off: OFF, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default(), looks: Mutex::default() }
+        Self { key, adds: ADDS, takes: TAKES_FILES, off: OFF, host, words, folders, streams: Mutex::default(), ending: Mutex::default(), done: Mutex::default(), codes: Mutex::default(), previews: Mutex::default(), stopping: AtomicBool::new(false), acts: RwLock::default(), windows: RwLock::default(), searches: Mutex::default(), looks: Mutex::default() }
     }
 
     /// What a mallee of this person's asks, over the socket only they can reach.
@@ -755,12 +757,24 @@ impl Server {
             // xterm generates its font and colour rules at runtime. Allow those styles for this page only.
             let nonce = http::key().map_err(std::io::Error::other)?;
             let headers = HEADERS.replace("style-src 'self'", &format!("style-src 'self' 'nonce-{nonce}'"));
+            let headers = if crate::api::side::enabled() {
+                headers.replace("frame-ancestors 'none'", "frame-ancestors 'none'; frame-src 'self'")
+            } else { headers };
             let page = PAGE.replace("<script ", &format!("<script nonce=\"{nonce}\" "));
             return http::send(&stream, 200, "text/html; charset=utf-8", &format!("{headers}Cache-Control: no-store\r\n"), page.as_bytes());
         }
         // Browsers cannot set a custom header on an upgrade. Authenticate the first frame.
         if r.method == "GET" && r.path == "/api/terminals" {
             return self.terminal_socket(stream, &r);
+        }
+        if r.method == "GET" && let Some(ticket) = r.path.strip_prefix("/api/frame/") {
+            if r.header("sec-fetch-dest") != "iframe" || r.header("sec-fetch-site") != "same-origin" {
+                return say(403, refused("Open the design in Mallee.", "key"));
+            }
+            return match self.frame_html(ticket) {
+                Ok(html) => http::send(&stream, 200, "text/html; charset=utf-8", documents::POLICY, html.as_bytes()),
+                Err(e) => say(404, refused(&e, "gone")),
+            };
         }
         let enters = r.path == "/api/enter";
         if !enters && !http::same(r.header("x-mallee-key"), &self.key) { return say(401, refused(OPEN_AGAIN, "key")); }
@@ -1052,13 +1066,17 @@ impl Server {
                     .unwrap_or_else(|e|refused(&e,"changed"))
             };
         }
-        if (method=="places" && p.get("project").is_some()) || matches!(method,"checkout_diff"|"resolve_finding"|"findings"|"remarks"|"remark"|"offers"|"open_offer"|"editor"|"story"|"actions"|"do"|"side"|"side_set"|"panes"|"save_panes"|"pane_action") {
+        if matches!(method,"note"|"design") {
+            return self.document(method,p).map_or_else(|e|refused(&e,"changed"), |v|json!({"result":v}));
+        }
+        if (method=="places" && p.get("project").is_some()) || matches!(method,"documents"|"checkout_diff"|"resolve_finding"|"findings"|"remarks"|"remark"|"offers"|"open_offer"|"editor"|"story"|"actions"|"do"|"side"|"side_set"|"panes"|"save_panes"|"pane_action") {
             let mut request = p.clone();
             request["op"] = method.into();
             let run = || -> Result<Value,String> {
                 let command = serde_json::from_value(request).map_err(|e|e.to_string())?;
                 match crate::api::Backend::everywhere()?.execute(command)? {
                     crate::api::Reply::Places(choices) => Ok(json!({"machines":[],"choices":choices.choices,"last":choices.last})),
+                    crate::api::Reply::Documents(list) => Ok(json!(list)),
                     crate::api::Reply::CheckoutDiff(diff) => Ok(json!(diff)),
                     crate::api::Reply::Findings(list) => Ok(json!(list)),
                     crate::api::Reply::Remarks(list) => Ok(json!(list)),
@@ -2494,8 +2512,8 @@ mod tests {
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
         assert_eq!(acts, ["open_offer", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "app_edit", "app_act", "factory_answer", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
-        assert_eq!(those(Does::Reads), ["checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "side", "terminals", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
-        assert_eq!(those(Does::Keeps), ["resolve_finding", "remark", "do", "pane_action", "save_panes", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
+        assert_eq!(those(Does::Reads), ["documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "side", "terminals", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
+        assert_eq!(those(Does::Keeps), ["note", "design", "resolve_finding", "remark", "do", "pane_action", "save_panes", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));
         let server = Server { off: &["plan_start"], ..server };

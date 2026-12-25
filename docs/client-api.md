@@ -277,3 +277,11 @@ Read the four ordered choices from the `choices` field of the `pane.focus` or `w
 For Review, request `offers` with `side:"review"` and empty `words`. Each row represents a changed file still present in the checkout. Pass its `opens` unchanged to `open_offer` to start nvim with a read-only comparison against HEAD. Use the `editor` reply to populate the message's `about` line. Never derive a line number from the terminal screen.
 
 New layout includes the optional `origin_thread` in browser `factory_runs` results. Match all three fields of the thread key before showing a run's question beside a conversation. Submit only a listed option and the exact question key via `factory_answer` after an explicit Send answer press. Keep the reason separate from the conversation draft.
+
+### Notes and designs in New layout
+
+`documents` takes `checkout` and an optional `thread` (a ThreadKey in that checkout). It returns summaries with kind, name, title, version, author (`by`), time (`at`) and `here`. Documents linked to this thread come first. Unlinked documents remain available. A plain folder keeps its own history.
+
+For a local API connection opened in that folder use `note` and `design` with an `action`. Both accept `{"op":"revert","slug":"search","version":1,"base":3}` to copy revision 1 forward while revision 3 is current. A stale base fails. Read again and let the writer decide which content to keep.
+
+The web desk also requires `checkout` on these calls. It returns the selected revision with history on read. A design preview requested with `preview: true` gets a separate one-use address per frame, valid for 60 seconds. Load each in a same-origin iframe sandboxed with only `allow-same-origin`. Request fresh addresses for a new view. The address does not grant access to other versions or to the API.

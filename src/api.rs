@@ -37,6 +37,7 @@ const METHODS: &[&str] = &[
     "open_offer",
     "editor",
     "story",
+    "documents",
     "actions",
     "do",
     "panes",
@@ -76,6 +77,7 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Documents { checkout: String, thread: Option<ThreadKey> },
     CheckoutDiff { checkout: String },
     ResolveFinding { checkout: String, id: String },
     Findings { checkout: String },
@@ -371,6 +373,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Documents(Vec<documents::Summary>),
     CheckoutDiff(remarks::CheckoutDiff),
     Findings(Vec<review::Finding>),
     Remarks(Vec<remarks::Remark>),
@@ -576,6 +579,12 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Documents { checkout, thread } => {
+                if thread.as_ref().is_some_and(|t| t.cwd != checkout) {
+                    return Err("Choose a conversation in this checkout.".into());
+                }
+                Reply::Documents(documents::list(&self.checkout_dir(&checkout)?, thread.as_ref())?)
+            }
             Command::CheckoutDiff { checkout } => Reply::CheckoutDiff(crate::phone_review::checkout_diff(&self.checkout_dir(&checkout)?)?),
             Command::ResolveFinding { checkout, id } => {
                 let root = self.checkout_dir(&checkout)?;
