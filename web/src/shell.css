@@ -1,4 +1,5 @@
 .shell { flex:none; border-top:1px solid var(--line); min-width:0; }
+.frame[data-at="changes"] .main > .me-empty ~ .shell { margin-top:auto; }
 .shell-bar { display:flex; align-items:center; gap:12px; padding:0 16px; }
 .shell-bar button { min-height:36px; color:var(--t1); font-size:var(--ui); }
 .shell-bar button:hover,.shell-bar button[aria-expanded=true],.shell-bar button span { color:var(--tint); }
