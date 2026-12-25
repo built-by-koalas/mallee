@@ -1,3 +1,4 @@
+import { Records } from "./Records.tsx";
 import { useEffect, useState } from "preact/hooks";
 import type { Link } from "./link.ts";
 import type { LocalApp } from "./wire.ts";
@@ -32,6 +33,7 @@ export function Apps({ route, ask, up }: { route: Extract<Route, { at: "apps" }>
           </> : <>
             <nav aria-label="Pages">{app.pages.map(p => <Go class="b" key={p.id} to={{ at: "apps", app: app.id, page: p.id }} current={page === p && "page"}>{p.title}</Go>)}</nav>
             <h2>{page?.title ?? "Page unavailable"}</h2>
+            {page && app.permissions.includes("records") && <Records key={app.id + "/" + page.id} {...{app,page,up,ask}} />}
           </>}
       </div>
     </div>

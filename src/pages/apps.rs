@@ -1,11 +1,32 @@
-use super::{App, Did, Frame, KeyCode, KeyEvent, Line, Page, Rect, keys};
-use mallee::apps::{Manifest, Registry};
-use ratatui::{style::Stylize, widgets::Paragraph};
+use super::{App, Did, Frame, KeyCode, KeyEvent, Kind, Line, Page, Rect, keys};
+use mallee::apps::{Action, Layout, Manifest, Permission, Registry, Row, View};
+use ratatui::{
+    style::Stylize,
+    widgets::{Paragraph, Wrap},
+};
+use std::time::{Duration, Instant};
 
 struct Apps {
     apps: Vec<Manifest>,
     at: usize,
     page: usize,
+    view: View,
+    selected: String,
+    query: String,
+    searching: bool,
+    detail: bool,
+    scroll: u16,
+    form: Option<Form>,
+    pending: Option<Action>,
+    error: String,
+    last: Instant,
+}
+
+struct Form {
+    id: String,
+    version: Option<u64>,
+    values: Vec<(String, String)>,
+    cursor: usize,
 }
 
 pub fn open(app: &mut App) -> Option<Box<dyn Page>> {
@@ -13,76 +34,463 @@ pub fn open(app: &mut App) -> Option<Box<dyn Page>> {
         app.session.note = e;
         vec![]
     });
-    let at = apps
-        .iter()
-        .position(|m| m.id == app.app_location.0)
-        .unwrap_or(0);
-    let mut view = Apps { apps, at, page: 0 };
-    view.select(&app.app_location.1);
+    let mut view = Apps::new(apps, &app.app_location);
+    view.refresh(None);
     Some(Box::new(view))
 }
 
 impl Apps {
-    fn select(&mut self, id: &str) {
-        if let Some(m) = self.apps.get(self.at) {
-            self.page = m
-                .pages
-                .iter()
-                .position(|p| p.id == id)
-                .or_else(|| m.pages.iter().position(|p| p.id == m.entry))
-                .unwrap_or(0);
+    fn new(apps: Vec<Manifest>, location: &(String, String)) -> Self {
+        let at = apps.iter().position(|m| m.id == location.0).unwrap_or(0);
+        let page = apps
+            .get(at)
+            .and_then(|m| {
+                m.pages
+                    .iter()
+                    .position(|p| p.id == location.1)
+                    .or_else(|| m.pages.iter().position(|p| p.id == m.entry))
+            })
+            .unwrap_or(0);
+        Self {
+            apps,
+            at,
+            page,
+            view: View {
+                revision: 0,
+                rows: vec![],
+            },
+            selected: String::new(),
+            query: String::new(),
+            searching: false,
+            detail: false,
+            scroll: 0,
+            form: None,
+            pending: None,
+            error: String::new(),
+            last: Instant::now(),
         }
     }
-}
-
-impl Page for Apps {
-    fn draw(&mut self, _: &App, f: &mut Frame, area: Rect) {
+    fn refresh(&mut self, action: Option<Action>) -> bool {
+        self.last = Instant::now();
         let Some(m) = self.apps.get(self.at) else {
-            f.render_widget(Paragraph::new("No apps installed. Use mallee apps inspect <folder> and mallee apps install <folder>."),area);
+            return false;
+        };
+        if !m.permissions.contains(&Permission::Records) {
+            return false;
+        }
+        let acted = action.is_some();
+        match Registry::open().and_then(|mut reg| reg.view(m, action)) {
+            Ok(view) => {
+                let changed = view.revision != self.view.revision;
+                self.view = view;
+                if acted {
+                    self.pending = None;
+                    self.form = None;
+                    self.error.clear();
+                }
+                self.seek(0);
+                changed
+            }
+            Err(e) => {
+                self.error = e;
+                true
+            }
+        }
+    }
+    fn filtered(&self) -> Vec<&Row> {
+        let term = self.query.to_lowercase();
+        self.view
+            .rows
+            .iter()
+            .filter(|r| {
+                r.title.to_lowercase().contains(&term)
+                    || r.fields.values().any(|v| v.to_lowercase().contains(&term))
+            })
+            .collect()
+    }
+    fn seek(&mut self, by: isize) {
+        let rows = self.filtered();
+        let old = rows.iter().position(|r| r.id == self.selected);
+        let i = old
+            .unwrap_or_default()
+            .saturating_add_signed(by)
+            .min(rows.len().saturating_sub(1));
+        let next = rows.get(i).map(|r| r.id.clone()).unwrap_or_default();
+        if next != self.selected {
+            self.selected = next;
+            self.detail = false;
+            self.pending = None;
+            self.scroll = 0;
+        }
+    }
+    fn row(&self) -> Option<&Row> {
+        self.view.rows.iter().find(|r| r.id == self.selected)
+    }
+    fn text(&mut self) -> Option<&mut String> {
+        if self.searching {
+            return Some(&mut self.query);
+        }
+        self.form.as_mut().map(|f| &mut f.values[f.cursor].1)
+    }
+    fn render(&self, f: &mut Frame, area: Rect) {
+        let Some(m) = self.apps.get(self.at) else {
+            f.render_widget(Paragraph::new("No apps installed. Use mallee apps inspect <folder> and mallee apps install <folder>.").wrap(Wrap{trim:false}),area);
             return;
         };
+        let p = &m.pages[self.page];
         let mut lines = vec![
-            Line::from(format!("{}   {}/{}", m.name, self.at + 1, self.apps.len())).bold(),
-            Line::default(),
+            Line::from(format!(
+                "{}   {}/{}   ›   {}",
+                m.name,
+                self.at + 1,
+                self.apps.len(),
+                p.title
+            ))
+            .bold(),
         ];
-        lines.extend(m.pages.iter().enumerate().map(|(i, p)| {
-            if i == self.page {
-                Line::from(format!("› {}", p.title)).cyan()
-            } else {
-                Line::from(format!("  {}", p.title))
+        if !self.error.is_empty() {
+            lines.push(Line::from(self.error.clone()).red());
+        }
+        if !p.text.is_empty() {
+            lines.push(Line::from(p.text.clone()));
+        }
+        if let Some(form) = &self.form {
+            for (i, (k, v)) in form.values.iter().enumerate() {
+                let line = Line::from(format!(
+                    "{k}  {v}{}",
+                    if i == form.cursor { "▏" } else { "" }
+                ));
+                lines.push(if i == form.cursor { line.cyan() } else { line });
             }
-        }));
-        f.render_widget(Paragraph::new(lines), area);
+        } else if let Some(r) = self.row().filter(|_| self.detail) {
+            lines.push(Line::from(format!("{} · {}", r.title, r.status)).cyan());
+            if let Some(Action::Start { factory, .. }) = &self.pending
+                && let Some(flow) = m.factories.iter().find(|a| a.id == *factory)
+            {
+                lines.push(Line::from(format!(
+                    "{} · {} retries",
+                    flow.title, flow.retries
+                )));
+                for step in &flow.steps {
+                    lines.push(Line::from(format!(
+                        "{} · {} · {}  {}",
+                        step.title,
+                        step.owner,
+                        step.text,
+                        step.back.as_deref().unwrap_or("")
+                    )));
+                }
+                lines.push(Line::from("Enter to start · Esc to cancel").yellow());
+            } else {
+                for (i, id) in p.actions.iter().enumerate() {
+                    if let Some(a) = m.factories.iter().find(|a| a.id == *id) {
+                        lines.push(Line::from(format!("{}  Preview {}", i + 1, a.title)).yellow());
+                    }
+                }
+                for (k, v) in &r.fields {
+                    lines.push(Line::from(format!("{k}  {v}")));
+                }
+                for h in &r.history {
+                    lines.push(Line::from(format!("{} · {}", h.title, h.status)).bold());
+                    if p.layout != Layout::Evidence {
+                        lines.extend(h.events.iter().cloned().map(Line::from));
+                    }
+                    if p.layout != Layout::Timeline {
+                        lines.extend(h.artifacts.iter().flat_map(|v| v.lines()).map(Line::from));
+                    }
+                    lines.extend(h.decisions.iter().cloned().map(Line::from));
+                }
+            }
+        } else {
+            lines.push(Line::from(format!(
+                "Search  {}{}",
+                self.query,
+                if self.searching { "▏" } else { "" }
+            )));
+            let rows = self.filtered();
+            if rows.is_empty() {
+                lines.push(Line::from("No records · n to add one"));
+            }
+            let room = (area.height as usize).saturating_sub(lines.len()).max(1);
+            let start = rows
+                .iter()
+                .position(|r| r.id == self.selected)
+                .map_or(0, |i| (i + 1).saturating_sub(room));
+            for row in rows.into_iter().skip(start) {
+                let line = Line::from(format!("{} · {}", row.title, row.status));
+                lines.push(if row.id == self.selected {
+                    line.cyan().bold()
+                } else {
+                    line
+                });
+            }
+        }
+        let block = Paragraph::new(lines);
+        if self.detail || self.form.is_some() {
+            f.render_widget(
+                block.wrap(Wrap { trim: false }).scroll((self.scroll, 0)),
+                area,
+            );
+        } else {
+            f.render_widget(block, area);
+        }
     }
-    fn key(&mut self, _: &mut App, key: KeyEvent) -> Did {
-        let Some(m) = self.apps.get(self.at) else {
+    fn handle(&mut self, key: KeyCode) -> Did {
+        if self.apps.is_empty() {
             return Did::Passed;
-        };
-        match key.code {
+        }
+        if self.searching || self.form.is_some() {
+            match key {
+                KeyCode::Esc => {
+                    self.searching = false;
+                    self.form = None;
+                    self.error.clear();
+                }
+                KeyCode::Tab if let Some(f) = &mut self.form => {
+                    f.cursor = (f.cursor + 1) % f.values.len()
+                }
+                KeyCode::Enter if self.searching => self.searching = false,
+                KeyCode::Enter if let Some(f) = &self.form => {
+                    let id = f.id.clone();
+                    let title = f.values[0].1.clone();
+                    let fields = f.values[1..].iter().cloned().collect();
+                    let act = match f.version {
+                        None => Action::Create {
+                            id: id.clone(),
+                            title,
+                            fields,
+                        },
+                        Some(version) => Action::Update {
+                            id: id.clone(),
+                            version,
+                            title,
+                            fields,
+                        },
+                    };
+                    self.refresh(Some(act));
+                    if self.form.is_none() {
+                        self.query.clear();
+                        self.selected = id;
+                        self.detail = true;
+                    }
+                }
+                KeyCode::Backspace => {
+                    if let Some(v) = self.text() {
+                        v.pop();
+                    }
+                }
+                KeyCode::Char(c) => {
+                    if let Some(v) = self.text() {
+                        v.push(c);
+                    }
+                }
+                _ => {}
+            }
+            if self.searching {
+                self.seek(0);
+            }
+            return Did::Kept;
+        }
+        if self.pending.is_some() {
+            match key {
+                KeyCode::Esc => {
+                    self.pending = None;
+                    self.scroll = 0;
+                    self.error.clear();
+                }
+                KeyCode::Enter => {
+                    let action = self.pending.take();
+                    self.refresh(action);
+                    self.scroll = 0;
+                }
+                KeyCode::Down => self.scroll = self.scroll.saturating_add(1),
+                KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
+                _ => {}
+            }
+            return Did::Kept;
+        }
+        let m = &self.apps[self.at];
+        match key {
+            KeyCode::Char('n' | 'e') if m.permissions.contains(&Permission::Records) => {
+                let old = self.row().filter(|_| key == KeyCode::Char('e'));
+                let mut values = vec![(
+                    "Title".into(),
+                    old.map_or(String::new(), |r| r.title.clone()),
+                )];
+                let mut fields = old.map(|r| r.fields.clone()).unwrap_or_default();
+                for k in &m.pages[self.page].fields {
+                    values.push((k.clone(), fields.remove(k).unwrap_or_default()));
+                }
+                values.extend(fields);
+                let id = match old {
+                    Some(r) => r.id.clone(),
+                    None => match random() {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.error = e;
+                            return Did::Kept;
+                        }
+                    },
+                };
+                let version = old.map(|r| r.version);
+                self.scroll = 0;
+                self.form = Some(Form {
+                    id,
+                    version,
+                    values,
+                    cursor: 0,
+                });
+            }
+            KeyCode::Esc if self.detail => {
+                self.detail = false;
+                self.scroll = 0;
+            }
             KeyCode::Left | KeyCode::Right => {
-                self.at = if key.code == KeyCode::Left {
+                let i = if key == KeyCode::Left {
                     (self.at + self.apps.len() - 1) % self.apps.len()
                 } else {
                     (self.at + 1) % self.apps.len()
                 };
-                self.select("");
+                let location = (self.apps[i].id.clone(), String::new());
+                *self = Self::new(std::mem::take(&mut self.apps), &location);
+                self.refresh(None);
             }
-            KeyCode::Up => self.page = self.page.saturating_sub(1),
-            KeyCode::Down => self.page = (self.page + 1).min(m.pages.len() - 1),
+            KeyCode::Tab => {
+                self.page = (self.page + 1) % m.pages.len();
+                self.scroll = 0;
+            }
+            KeyCode::Down if self.detail => self.scroll = self.scroll.saturating_add(1),
+            KeyCode::Up if self.detail => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down => self.seek(1),
+            KeyCode::Up => self.seek(-1),
+            KeyCode::Enter if self.row().is_some() => self.detail = true,
+            KeyCode::Char('/') => {
+                self.detail = false;
+                self.searching = true;
+            }
+            KeyCode::Char('i') => return Did::Open(Kind::Inbox),
+            KeyCode::Char('s') if self.detail => {
+                if let Some(r) = self.row()
+                    && let Some(h) = r.history.iter().find(|h| h.active)
+                {
+                    self.refresh(Some(Action::Stop {
+                        id: r.id.clone(),
+                        run: h.id.clone(),
+                    }));
+                }
+            }
+            KeyCode::Char(c @ '1'..='9') if self.detail => {
+                if let Some(r) = self.row()
+                    && let Some(factory) = m.pages[self.page].actions.get(c as usize - '1' as usize)
+                    && let Some(stamp) = r.previews.get(factory)
+                {
+                    match random() {
+                        Ok(request) => {
+                            self.pending = Some(Action::Start {
+                                id: r.id.clone(),
+                                factory: factory.clone(),
+                                stamp: stamp.clone(),
+                                request,
+                            });
+                            self.scroll = 0;
+                        }
+                        Err(e) => self.error = e,
+                    }
+                }
+            }
             _ => return Did::Passed,
         }
         Did::Kept
     }
-    fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
+}
+
+fn random() -> Result<String, String> {
+    getrandom::u64()
+        .map(|v| format!("{v:016x}"))
+        .map_err(|e| e.to_string())
+}
+
+impl Page for Apps {
+    fn draw(&mut self, _: &App, f: &mut Frame, area: Rect) {
+        self.render(f, area);
+    }
+    fn key(&mut self, _: &mut App, key: KeyEvent) -> Did {
+        if key
+            .modifiers
+            .intersects(super::KeyModifiers::CONTROL | super::KeyModifiers::ALT)
+        {
+            return Did::Passed;
+        }
+        self.handle(key.code)
+    }
+    fn paste(&mut self, _: &mut App, text: &str) {
+        if let Some(v) = self.text() {
+            v.push_str(text);
+        }
+        if self.searching {
+            self.seek(0);
+        }
+    }
+    fn tick(&mut self, _: &mut App) -> (bool, Did) {
         (
-            keys(app, &[("←→", "app"), ("↑↓", "page"), ("esc", "back")]),
-            Line::default(),
+            self.last.elapsed() >= Duration::from_secs(2) && self.refresh(None),
+            Did::Kept,
         )
     }
+    fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
+        let hints: &[(&str, &str)] = if self.form.is_some() {
+            &[("tab", "field"), ("enter", "save"), ("esc", "cancel")]
+        } else if self.detail {
+            &[
+                ("tab", "page"),
+                ("e", "edit"),
+                ("i", "Inbox"),
+                ("s", "stop latest"),
+                ("esc", "back"),
+            ]
+        } else {
+            &[
+                ("←→", "app"),
+                ("tab", "page"),
+                ("/", "search"),
+                ("n", "new"),
+                ("enter", "open"),
+            ]
+        };
+        (keys(app, hints), Line::default())
+    }
     fn leave(&mut self, app: &mut App) -> bool {
+        if self.form.is_some() {
+            app.session.note = "Save or cancel the record first".into();
+            return false;
+        }
         if let Some(m) = self.apps.get(self.at) {
             app.app_location = (m.id.clone(), m.pages[self.page].id.clone());
         }
         true
     }
+}
+
+#[test]
+fn record_round_trip() {
+    crate::plan_comments::alone("record_round_trip", || {
+        mallee::apps::run(&["apps".into(),"install".into(),concat!(env!("CARGO_MANIFEST_DIR"),"/examples/apps/brief").into(),"--grant".into()]).unwrap();
+        let mut a = Apps::new(Registry::open().unwrap().list().unwrap(), &Default::default());
+        for key in [KeyCode::Char('n'),KeyCode::Char('A'),KeyCode::Tab,KeyCode::Char('b'),KeyCode::Enter,KeyCode::Esc,KeyCode::Char('/'),KeyCode::Char('b'),KeyCode::Enter,KeyCode::Enter,KeyCode::Char('1')] {a.handle(key);}
+        assert!(a.pending.is_some(),"{}",a.error);
+        for w in [32,120] {
+            let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(w,22)).unwrap();
+            terminal.draw(|f|a.render(f,f.area())).unwrap();
+            assert!(terminal.backend().to_string().contains("Write"));
+        }
+        a.handle(KeyCode::Enter);
+        assert_eq!(a.row().unwrap().status,"Waiting for Writer");
+        a.handle(KeyCode::Char('e'));
+        a.text().unwrap().push('z');
+        a.refresh(None);
+        assert_eq!(a.text().unwrap(),"Az");
+        a.handle(KeyCode::Esc);
+        a.handle(KeyCode::Char('s'));
+        assert_eq!(a.row().unwrap().status,"Stopped");
+    });
 }

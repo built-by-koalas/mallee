@@ -424,7 +424,17 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
-export type LocalApp = { id: string; name: string; entry: string; pages: { id: string; title: string }[] };
+export type AppPage = { id: string; title: string; text: string; layout: "board" | "list" | "timeline" | "evidence"; fields: string[]; actions: string[] };
+export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: string; text: string; owner: string; back?: string }[] };
+export type LocalApp = { id: string; name: string; entry: string; permissions: string[]; pages: AppPage[]; factories: AppFactory[] };
+export type AppAction =
+  | { op: "create"; id: string; title: string; fields: Record<string,string> }
+  | { op: "update"; id: string; version: number; title: string; fields: Record<string,string> }
+  | { op: "start"; id: string; factory: string; stamp: string; request: string }
+  | { op: "stop"; id: string; run: string };
+export type AppRow = { id: string; version: number; title: string; fields: Record<string,string>; status: string; previews: Record<string,string>;
+  history: {id: string; title: string; active: boolean; status: string; events: string[]; artifacts: string[]; decisions: string[]}[] };
+export type AppView = { revision: number; rows: AppRow[] };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
@@ -549,6 +559,8 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   apps: { params: Record<string, never>; result: LocalApp[] };
+  app_read: { params: { app: string }; result: AppView };
+  app_act: { params: { app: string; action: AppAction }; result: AppView };
   factory_runs: { params: Record<string, never>; result: FactoryRun[] };
   factory_answer: { params: {project: string; question: FactoryKey; pick: string; reason: string}; result: true };
   usage_decisions: { params: Record<string, never>; result: string[] };

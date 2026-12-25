@@ -3,7 +3,7 @@ id = "brief"
 name = "Briefs"
 entry = "topics"
 permissions = ["records", "factories"]
-pages = [{ id = "topics", title = "Topics" }]
+pages = [{ id = "topics", title = "Topics", fields = ["notes"], layout = "board", actions = ["summarize"] }]
 
 [[factories]]
 id = "summarize"

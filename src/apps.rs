@@ -21,12 +21,8 @@ pub enum Permission {
     Engineering,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Page {
-    pub id: String,
-    pub title: String,
-}
+mod ui;
+pub use ui::{History, Layout, Page, Row, View};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -92,11 +88,27 @@ impl Manifest {
                     || !label(&t.title)
                     || t.text.trim().is_empty()
                     || t.text.len() > 4096
+                    || t.text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t'))
                     || t.back.as_ref().is_some_and(|b| !prior.contains(b))
                     || !prior.insert(&t.id)
                 {
                     return Err(format!("Invalid step or return target {}", t.id));
                 }
+            }
+        }
+        for page in &m.pages {
+            let mut seen = std::collections::HashSet::new();
+            if page.actions.len() > 9 {
+                return Err("A page can have up to nine numbered actions".into());
+            }
+            if page.text.contains(char::is_control)
+                || page
+                    .fields
+                    .iter()
+                    .any(|f| !identifier(f) || !seen.insert(f))
+                || page.actions.iter().any(|a| !ids.contains(a))
+            {
+                return Err(format!("Invalid field or factory binding on {}", page.id));
             }
         }
         Ok(m)
@@ -309,6 +321,13 @@ pub fn run(args: &[String]) -> Result<()> {
 mod tests {
     use super::*;
     const SAMPLE: &str = include_str!("../examples/apps/notebook/mallee.toml");
+    #[test]
+    fn bindings_are_checked_before_installation() {
+        let brief = include_str!("../examples/apps/brief/mallee.toml");
+        assert!(Manifest::parse(brief).is_ok());
+        assert!(Manifest::parse(&brief.replace("summarize\"]", "missing\"]")).is_err());
+        assert!(Manifest::parse(&brief.replace("board", "unknown")).is_err());
+    }
     #[test]
     fn installed_snapshot_survives_invalid_updates_and_removal() {
         let dir = tempfile::tempdir().unwrap();

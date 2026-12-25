@@ -39,5 +39,29 @@ def decision(browser: Browser, m: Mallee) -> None:
     assert run["state"]["kind"] == "finished" and run["answered"][0]["from"] == "browser"
 
 
+def records(browser: Browser, m: Mallee) -> None:
+    subprocess.check_output([BIN, "apps", "install", ROOT / "examples/apps/brief", "--grant"], cwd=m.repo, env=m.env)
+    with window(browser, m, "/apps/brief/topics") as w:
+        page = w.page
+        page.get_by_role("button", name="New record").click()
+        page.get_by_label("Title", exact=True).fill("Meeting")
+        page.get_by_label("notes", exact=True).fill("Monday")
+        page.get_by_role("button", name="Save", exact=True).click()
+        page.get_by_role("searchbox", name="Search records").fill("Monday")
+        page.get_by_role("button", name="Meeting New").click()
+        page.get_by_role("button", name="Preview Prepare a brief").click()
+        page.get_by_role("button", name="Start run").click()
+        expect(page.get_by_role("button", name="Meeting Waiting for Writer")).to_be_visible()
+        page.get_by_role("button", name="Edit", exact=True).click()
+        page.get_by_label("Title", exact=True).fill("Unsaved")
+        def cli(*args: str):
+            return json.loads(subprocess.check_output([BIN, "apps", *args], cwd=m.repo, env=m.env))
+        record = cli("read", "brief")["records"][0]
+        job = record["runs"][0]
+        cli("act", "brief", json.dumps(dict(op="stop", id=record["id"], run=job["run"]["id"])))
+        expect(page.get_by_role("button", name="Meeting Stopped")).to_be_visible()
+        expect(page.get_by_label("Title", exact=True)).to_have_value("Unsaved")
+
+
 if __name__ == "__main__":
-    main({"decision": with_mallee(decision), "notebook": with_mallee(notebook)})
+    main({"records": with_mallee(records), "decision": with_mallee(decision), "notebook": with_mallee(notebook)})

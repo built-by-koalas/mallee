@@ -1,0 +1,11 @@
+.app-data { display:grid; gap:16px; overflow-wrap:anywhere; }
+.app-tools,.app-board { display:flex; gap:12px; flex-wrap:wrap; }
+.app-data label,.app-board>div { display:grid; gap:8px; flex:1 1 180px; align-content:start; }
+.app-board button,.app-data input,.app-data textarea { padding:10px; border:1px solid var(--t3); color:var(--t1); background:transparent; text-align:left; min-width:0; }
+.app-board button { display:grid; gap:6px; }
+.app-board button[aria-pressed=true] { border-color:var(--tint); }
+.app-data small { color:var(--t2); }
+.app-data pre,.app-data p { white-space:pre-wrap; margin-block:12px; }
+.app-data h3,.app-data label,.app-data ol { margin-block:16px; }
+.app-data ol { padding-left:22px; }
+.app-data .b { margin-right:8px; }
