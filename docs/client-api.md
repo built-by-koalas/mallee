@@ -285,3 +285,19 @@ New layout includes the optional `origin_thread` in browser `factory_runs` resul
 For a local API connection opened in that folder use `note` and `design` with an `action`. Both accept `{"op":"revert","slug":"search","version":1,"base":3}` to copy revision 1 forward while revision 3 is current. A stale base fails. Read again and let the writer decide which content to keep.
 
 The web desk also requires `checkout` on these calls. It returns the selected revision with history on read. A design preview requested with `preview: true` gets a separate one-use address per frame, valid for 60 seconds. Load each in a same-origin iframe sandboxed with only `allow-same-origin`. Request fresh addresses for a new view. The address does not grant access to other versions or to the API.
+
+### Reading an app run with New layout
+
+The client command and the browser method are both called `graph`. The browser sends just the parameters after removing `op`. Each request below reads state. Opening a graph does not start, resume or approve anything.
+
+```json
+{"op":"graph","of":{"draft":{"app":"repair","factory":"work"}}}
+{"op":"graph","of":{"before":{"app":"repair","factory":"work","project":"/path/to/project","record":"a","words":"Fix"}}}
+{"op":"graph","of":{"run":"app-0123456789abcdef"}}
+```
+
+- `draft` reads the current shared draft and checks its app ID. Supply `factory` when the manifest has several workflows.
+- `before` accepts a registered project or checkout. An installed app can use an existing record by ID. Its revision is the stamp for `act.start`. With a record, leave `words` empty or pass its title. Without a record the card describes a new task. A repository workflow uses its workflow ID as `app`. Check `gaps` before offering Start.
+- `run` reads the saved definition and attempts. Draw each group in `rows` together. Use each step's `id` for selection and its `can` list for controls. The attempt's `thread` is a ThreadKey only when a conversation exists. A retry adds history to the same step. `back` describes the return paths.
+- `waits` is null or a question. Keep its `key` and `seen` together. A selection is local until the person sends the answer. `ends` is the saved outcome when the run is over.
+- When New layout is enabled, subscribing to `workflows` also supplies `graph_revisions`, a map of run ID to revision. Replace that map on receipt. Reread open runs whose revision changed. After a stream reset, the installed-app list and the revision map are both present.

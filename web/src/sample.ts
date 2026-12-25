@@ -897,6 +897,18 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "graph") {
+      const result:Calls["graph"]["result"]={
+        id:"sample-run",app:"repair",factory:"work",record:"a",title:"Repair",icon:"▦",revision:"3",
+        state:"working",done:1,total:3,rows:[
+          [{id:"fix",name:"Fix",kind:"agent",by:"claude",line:"Trim the query.",state:"done",attempts:[],can:[]}],
+          [{id:"test",name:"Run tests",kind:"command",by:"$",line:"npm test",state:"working",attempts:[],can:[]},
+           {id:"review",name:"Review",kind:"agent",by:"codex",line:"Read the change",state:"working",attempts:[],can:["stop"]}],
+        ],back:[{from:"test",to:"fix",why:"If it fails",taken:false}],
+        waits:null,ends:null,about:[["Where","shop"],["Runs","npm test"]],gaps:[],
+      };
+      return {result} as Told<M>;
+    }
     if (method === "documents") {
       const result:Calls["documents"]["result"]=[
         {kind:"design",name:"empty-results",title:"Empty results",by:"claude",at:1,version:1,here:true},

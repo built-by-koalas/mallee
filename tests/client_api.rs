@@ -1824,3 +1824,66 @@ fn document_tabs_keep_versions_and_conflicts_in_a_plain_folder() {
     assert_eq!(a.call(json!({"op":"design","action":{"op":"read","slug":"empty"}}))["design"]["html"],html);
     b.call(json!({"op":"desk","action":{"op":"close"}}));
 }
+
+#[test]
+fn graph_keeps_frozen_rows_and_attempts_across_clients() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    let mut a = Client::at(&root, root.parent().unwrap());
+    let mut b = Client::at(&root, root.parent().unwrap());
+    let source = r#"version=2
+id="repair"
+name="Repair"
+entry="tasks"
+permissions=["records","factories"]
+pages=[{id="tasks",title="Tasks",fields=["goal"],actions=["work"]}]
+[[factories]]
+id="work"
+title="Repair"
+retries=2
+steps=[
+{id="fix",title="Fix",owner="Writer",action="worker",text="Make a change",route={after=[]}},
+{id="tests",title="Tests",owner="Tester",action="worker",text="Test",route={after=["fix"],input="fix"}},
+{id="review",title="Review",owner="Reviewer",action="worker",text="Inspect",route={after=["fix"],input="fix"}},
+{id="approve",title="Approve",owner="You",action="review",text="Keep?",back="fix",route={after=["tests","review"],input="fix"}}
+]"#;
+    let save = |revision,source:&str| json!({"op":"edit","revision":revision,"edit":{"op":"save","source":source}});
+    let install = |revision| json!({"op":"edit","revision":revision,"edit":{"op":"install"}});
+    a.call(save(0,source));
+    let draft = a.call(json!({"op":"graph","of":{"draft":{"app":"repair"}}}));
+    assert_eq!(draft["rows"][1].as_array().unwrap().len(),2);
+    a.call(install(1));
+    let act = |action:Value|json!({"op":"act","app":"repair","action":action});
+    a.call(act(json!({"op":"create","id":"a","title":"Fix","fields":{}})));
+    let before = a.call(json!({"op":"graph","of":{"before":{"app":"repair","project":root,"words":"Fix","record":"a"}}}));
+    assert_eq!(before["rows"],draft["rows"]);
+    assert!(a.call(json!({"op":"sync"}))["apps"][0]["state"]["records"][0]["runs"].as_array().unwrap().is_empty());
+    let state=a.call(act(json!({"op":"start","id":"a","factory":"work","request":"one","stamp":before["revision"]})));
+    let id=&state["records"][0]["runs"][0]["run"]["id"];
+    let read=json!({"op":"graph","of":{"run":id}});
+    let worker=|step:&str,command:Value|act(json!({"op":"worker","id":"a","run":id,"step":step,"attempt":1,"command":command}));
+    a.call(worker("fix",json!({"complete":{"output":"Fixed"}})));
+    let running=b.call(read.clone());
+    assert_eq!(running["done"],1);
+    assert!(running["rows"][1].as_array().unwrap().iter().all(|s|s["state"]=="working"));
+    a.call(worker("review",json!("pause")));
+    let paused=b.call(read.clone());
+    assert_eq!(paused["rows"][1][1]["state"],"stopped");
+    assert_eq!(paused["rows"][1][0],running["rows"][1][0]);
+    a.call(worker("review",json!("resume")));
+    for step in ["tests","review"] {
+        a.call(worker(step,json!({"complete":{"output":"OK"}})));
+    }
+    let waiting=b.call(read.clone());
+    assert_eq!(waiting["waits"]["step"],"approve");
+    assert_eq!(waiting["rows"][2][0]["state"],"asks");
+    assert_eq!(waiting["back"][0]["to"],"fix");
+    a.call(save(2,&source.replace("title=\"Review\"","title=\"New review\"")));
+    a.call(install(3));
+    assert_eq!(b.call(read.clone()),waiting);
+    b.call(json!({"op":"desk","action":{"op":"connect"}}));
+    let browser=b.call(json!({"op":"desk","action":{"op":"request","method":"graph","params":{"of":{"run":id}}}}));
+    assert_eq!(browser["result"],waiting);
+}

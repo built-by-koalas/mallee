@@ -524,6 +524,25 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
 
 type Revision = {version:number;by:string;at:number};
+export type GraphOf = {run:string} | {draft:{app:string;factory?:string}}
+  | {before:{app:string;project:string;words:string;factory?:string;record?:string}};
+export type AttemptView = {
+  number:number;state:SideState;line:string;started:number;ended:number|null;
+  added:number;removed:number;thread:ThreadKey|null;
+};
+export type StepView = {
+  id:string;name:string;kind:"agent"|"question"|"command"|"transform";by:string;
+  line:string;state:SideState;attempts:AttemptView[];
+  can:("message"|"stop"|"go_on"|"start_over"|"terminal")[];
+};
+export type Graph = {
+  id:string;app:string;factory:string;record:string|null;title:string;icon:string;revision:string;
+  state:SideState;done:number;total:number;rows:StepView[][];
+  back:{from:string;to:string;why:string;taken:boolean}[];
+  waits:{key:string;step:string;words:string;seen:string;about:string[];
+    choices:{id:string;name:string;note:string;needs_words:boolean}[]}|null;
+  ends:string|null;about:[string,string][];gaps:string[];
+};
 export type DocumentSummary = Revision & {kind:"note"|"design";name:string;title:string;here:boolean};
 export type DesignFrame = {name:string;width:number;height:number;x:number;y:number;src?:string};
 export type DesignRevision = Revision & {slug:string;frames:DesignFrame[];history?:[number,string,number][]};
@@ -533,6 +552,7 @@ type ReadRevision = {op:"read";slug:string} | {op:"version";slug:string;version:
 export type TextEdit = {op:"text";slug:string;base:number;frame:string;path:number[];tags:string[];seen:string;text:string};
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  graph: {params:{of:GraphOf};result:Graph};
   documents: {params:{checkout:string;thread?:ThreadKey};result:DocumentSummary[]};
   note: {params:{checkout:string;action:ReadRevision|{op:"write";slug:string;base:number;body:string}};result:NoteRevision};
   design: {params:{checkout:string;action:ReadRevision|TextEdit;preview?:boolean};result:DesignRevision};

@@ -1,0 +1,424 @@
+//! Project a saved run or a read-only start card into the same dependency rows.
+use super::{Backend, State, ThreadKey, side, stamp};
+use crate::{
+    apps,
+    factory::{
+        self, AttemptState, Run, RunState,
+        app::{Action, Factory, Task},
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphOf {
+    Run(String),
+    Draft { app: String, factory: Option<String> },
+    Before { app: String, project: String, words: String, factory: Option<String>, record: Option<String> },
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct Graph {
+    pub id: String,
+    pub app: String,
+    pub title: String,
+    pub icon: String,
+    pub revision: String,
+    pub state: State,
+    pub done: u16,
+    pub total: u16,
+    pub rows: Vec<Vec<StepView>>,
+    pub back: Vec<Back>,
+    pub waits: Option<Question>,
+    pub ends: Option<String>,
+    pub about: Vec<(String, String)>,
+    pub gaps: Vec<String>,
+    pub record: Option<String>,
+    pub factory: String,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct StepView {
+    pub id: String,
+    pub name: String,
+    pub kind: StepKind,
+    pub by: String,
+    pub line: String,
+    pub state: State,
+    pub attempts: Vec<AttemptView>,
+    pub can: Vec<Can>,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    Agent,
+    Question,
+    Command,
+    Transform,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Can {
+    Message,
+    Stop,
+    GoOn,
+    StartOver,
+    Terminal,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct AttemptView {
+    pub number: u32,
+    pub state: State,
+    pub line: String,
+    pub started: i64,
+    pub ended: Option<i64>,
+    pub added: u32,
+    pub removed: u32,
+    pub thread: Option<ThreadKey>,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct Back {
+    pub from: String,
+    pub to: String,
+    pub why: String,
+    pub taken: bool,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct Question {
+    pub key: String,
+    pub step: String,
+    pub words: String,
+    pub choices: Vec<Choice>,
+    pub about: Vec<String>,
+    pub seen: String,
+}
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    pub note: String,
+    pub needs_words: bool,
+}
+
+fn question(a: &factory::Ask) -> Question {
+    let mut about = a.bound.clone();
+    about.extend(a.pieces.iter().map(|piece| piece.text.clone()));
+    about.extend(a.diff.iter().cloned());
+    Question {
+        key: a.key.to_string(),
+        step: a.key.step.clone(),
+        words: a.question.clone(),
+        about,
+        seen: a.key.inputs.clone(),
+        choices: a
+            .options
+            .iter()
+            .map(|o| Choice {
+                id: match o.pick {
+                    factory::Pick::Approve => "approve",
+                    factory::Pick::SendBack => "send_back",
+                    factory::Pick::Yes => "yes",
+                    factory::Pick::No => "no",
+                    factory::Pick::Allow => "allow",
+                    factory::Pick::Again => "again",
+                    factory::Pick::Stop => "stop",
+                }
+                .into(),
+                name: o.label.clone(),
+                note: o.consequence.clone(),
+                needs_words: o.needs_reason,
+            })
+            .collect(),
+    }
+}
+
+fn attempt(a: &factory::Attempt, r: &Run, kind: StepKind) -> AttemptView {
+    let state = match a.state {
+        AttemptState::Waiting if kind == StepKind::Question => State::Asks,
+        AttemptState::Asking => State::Asks,
+        AttemptState::Passed => State::Done,
+        AttemptState::Failed | AttemptState::Inconclusive => State::Failed,
+        AttemptState::Stopped => State::Stopped,
+        _ => State::Working,
+    };
+    let thread = a.sub.as_ref().and_then(|s| {
+        Some(ThreadKey {
+            agent: s.choice.agent.clone(),
+            id: s.conversation.clone()?,
+            cwd: r.worktree.as_ref().unwrap_or(&r.root).clone(),
+        })
+    });
+    AttemptView {
+        number: a.number,
+        state,
+        line: a.line.lines().next().unwrap_or_default().into(),
+        started: a.started,
+        ended: a.ended,
+        added: a.added.try_into().unwrap_or(u32::MAX),
+        removed: a.removed.try_into().unwrap_or(u32::MAX),
+        thread,
+    }
+}
+fn actor(step: &factory::Step, task: Option<&Task>, setup: Option<&factory::Preview>) -> (StepKind, String) {
+    if step.owner == factory::STARTER {
+        return (StepKind::Question, "You".into());
+    }
+    if let Some(t) = task {
+        let kind = if t.action.assignable() { StepKind::Agent } else { StepKind::Transform };
+        return (kind, t.action.provider().unwrap_or(&t.owner).into());
+    }
+    let agent = setup.and_then(|p| p.steps.iter().find(|s| s.step.id == step.id)).and_then(|p| match &p.by {
+        factory::By::Agent { choice: Some(c), .. } => Some(c.agent.clone()),
+        _ => None,
+    });
+    if let Some(agent) = agent {
+        return (StepKind::Agent, agent);
+    }
+    if matches!(step.gate, Some(factory::Gate::Tests { .. })) {
+        return (StepKind::Command, "$".into());
+    }
+    (StepKind::Agent, step.owner.clone())
+}
+fn available(task: Option<&Task>, run: Option<&Run>, step: &factory::RunStep) -> Vec<Can> {
+    let mut can = vec![];
+    let Some(a) = step.attempts.last() else { return can };
+    let Some(run) = run.filter(|r| r.state == RunState::Working) else { return can };
+    if a.sub.as_ref().is_some_and(|s| s.pane.is_some()) && a.ended.is_none() {
+        can.push(Can::Terminal)
+    }
+    let Some(t) = task else { return can };
+    let provider = t.action.provider().is_some() && run.at.as_ref() == Some(&step.id);
+    if provider || t.action == Action::Worker {
+        match a.state {
+            AttemptState::Waiting if a.ended.is_none() => can.push(Can::Stop),
+            AttemptState::Stopped if a.ended.is_none() => can.push(Can::GoOn),
+            AttemptState::Passed if t.action == Action::Worker && step.passed => can.push(Can::StartOver),
+            _ => {}
+        }
+        if provider && a.ended.is_none() {
+            can.extend([Can::Message, Can::StartOver])
+        }
+    }
+    can
+}
+
+impl Graph {
+    fn draw(
+        workflow: &factory::Workflow,
+        flow: Option<&Factory>,
+        setup: Option<&factory::Preview>,
+        run: Option<&Run>,
+    ) -> Result<Self, String> {
+        let total = workflow.steps.len().try_into().map_err(|_| "Too many steps")?;
+        let mut levels = BTreeMap::new();
+        let mut rows: Vec<Vec<StepView>> = vec![];
+        let mut back = vec![];
+        let mut done = 0;
+        for (i, s) in workflow.steps.iter().enumerate() {
+            let task = flow.and_then(|f| f.steps.iter().find(|t| t.id == s.id));
+            let depth = match task.and_then(|t| t.route.as_ref()) {
+                Some(route) => route.after.iter().try_fold(0usize, |depth, id| -> Result<usize, String> {
+                    let parent = levels.get(id.as_str()).ok_or_else(|| format!("Unknown dependency {id}"))?;
+                    Ok(depth.max(*parent + 1))
+                })?,
+                None => i,
+            };
+            if levels.insert(s.id.as_str(), depth).is_some() {
+                return Err("Duplicate step".into());
+            }
+            rows.resize_with(rows.len().max(depth + 1), Vec::new);
+            let (kind, by) = actor(s, task, setup);
+            let mut view = StepView {
+                id: s.id.clone(),
+                name: s.title.clone(),
+                kind,
+                by,
+                line: s.done.lines().next().unwrap_or_default().into(),
+                state: State::Idle,
+                attempts: vec![],
+                can: vec![],
+            };
+            if let Some(r) = run
+                && let Some(step) = r.steps.iter().find(|x| x.id == s.id)
+            {
+                view.attempts = step.attempts.iter().map(|a| attempt(a, r, kind)).collect();
+                if let Some(last) = view.attempts.last() {
+                    view.state = last.state;
+                    if !last.line.is_empty() {
+                        view.line = last.line.clone()
+                    }
+                }
+                if step.passed || step.skipped.is_some() {
+                    done += 1;
+                    view.state = State::Done;
+                    if let Some(reason) = &step.skipped {
+                        view.line = reason.clone()
+                    }
+                } else if r.ask.as_ref().is_some_and(|a| a.key.step == s.id) {
+                    view.state = State::Asks
+                } else if view.state == State::Done {
+                    view.state = State::Idle
+                }
+                view.can = available(task, run, step);
+            }
+            if let Some(to) = &s.on_fail {
+                let taken = run.is_some_and(|r| {
+                    r.answered.iter().any(|a| a.key.step == s.id && a.pick == factory::Pick::SendBack)
+                        || r.steps.iter().find(|step| step.id == *to).is_some_and(|target| {
+                            target.attempts.iter().skip(1).any(|next| {
+                                view.attempts
+                                    .iter()
+                                    .any(|prev| prev.state == State::Failed && prev.ended.is_some_and(|end| end <= next.started))
+                            })
+                        })
+                });
+                back.push(Back {
+                    from: s.id.clone(),
+                    to: to.clone(),
+                    why: if kind == StepKind::Question { "Send back" } else { "If it fails" }.into(),
+                    taken,
+                });
+            }
+            rows[depth].push(view);
+        }
+        let state = match run.map(|r| &r.state) {
+            None => State::Idle,
+            Some(RunState::Finished { .. }) => State::Done,
+            Some(RunState::Stopped { .. }) => State::Stopped,
+            Some(RunState::NeedsYou) => State::Asks,
+            Some(RunState::Unknown { .. }) => State::Failed,
+            _ => State::Working,
+        };
+        let ends = run.and_then(|r| match &r.state {
+            RunState::Finished { ends } => Some(format!("Finished. {}. Nothing was pushed.", ends.trim_end_matches('.'))),
+            RunState::Stopped { why } => Some(format!("Stopped. Its work is kept. {why}")),
+            _ => None,
+        });
+        let agents = rows
+            .iter()
+            .flatten()
+            .filter(|s| s.kind == StepKind::Agent)
+            .map(|s| format!("{} · {}", s.by, s.name))
+            .collect::<Vec<_>>();
+        let asks = rows.iter().flatten().filter(|s| s.kind == StepKind::Question).map(|s| s.name.as_str()).collect::<Vec<_>>();
+        let commands = setup.iter().flat_map(|p| &p.commands).map(|c| c.argv.join(" ")).collect::<Vec<_>>();
+        let place = if let Some(p) = setup.filter(|p| p.branch.is_some()) {
+            format!("In a new worktree from {}", p.base.name)
+        } else {
+            "In this project".into()
+        };
+        let about = vec![
+            ("Where".into(), place),
+            ("Agents".into(), agents.join(", ")),
+            ("Runs".into(), commands.join(", ")),
+            ("Asks you".into(), asks.join(", ")),
+        ];
+        let gaps = setup.iter().flat_map(|p| &p.gaps).map(|g| format!("{} · {}", g.what, g.why)).collect();
+        Ok(Self {
+            id: run.map(|r| r.id.clone()).unwrap_or_default(),
+            app: workflow.id.clone(),
+            title: workflow.title.clone(),
+            icon: "▦".into(),
+            revision: run.map(|r| r.revision.to_string()).unwrap_or_default(),
+            state,
+            done,
+            total,
+            rows,
+            back,
+            waits: run.and_then(|r| r.ask.as_ref().map(question)),
+            ends,
+            about,
+            gaps,
+            record: None,
+            factory: workflow.id.clone(),
+        })
+    }
+}
+fn select<'a>(m: &'a apps::Manifest, id: Option<&str>) -> Result<&'a Factory, String> {
+    match (id, m.factories.as_slice()) {
+        (None, [one]) => Ok(one),
+        (None, []) => Err("This app has no steps yet.".into()),
+        (None, _) => Err("Choose which workflow to run.".into()),
+        (Some(id), all) => all.iter().find(|f| f.id == id).ok_or_else(|| "Unknown workflow".into()),
+    }
+}
+impl Backend {
+    pub fn graph(&mut self, of: GraphOf) -> Result<Graph, String> {
+        if !side::enabled() {
+            return Err("Turn on New layout first.".into());
+        }
+        match of {
+            GraphOf::Run(id) => {
+                if id.starts_with("app-") {
+                    for (m, state) in self.registry.installed()? {
+                        for rec in state.records {
+                            if let Some(job) = rec.runs.into_iter().find(|job| job.run.id == id) {
+                                let mut graph = Graph::draw(&job.run.setup.workflow, Some(&job.factory), None, Some(&job.run))?;
+                                graph.app = m.id;
+                                graph.record = Some(rec.id);
+                                return Ok(graph);
+                            }
+                        }
+                    }
+                    return Err("Unknown app run.".into());
+                }
+                let mut found = None;
+                for root in crate::catalog::Sources::read(&self.root).1.roots {
+                    if let Ok(run) = factory::show(std::path::Path::new(&root), &id) {
+                        if found.as_ref().is_some_and(|other: &Run| other.root != run.root) {
+                            return Err("Ambiguous run id.".into());
+                        }
+                        found = Some(run);
+                    }
+                }
+                let r = found.ok_or("Unknown project run.")?;
+                Graph::draw(&r.setup.workflow, None, Some(&r.setup), Some(&r))
+            }
+            GraphOf::Draft { app, factory } => {
+                let draft = self.registry.draft(None)?;
+                let m = draft.preview()?;
+                if m.id != app {
+                    return Err("The open draft has changed.".into());
+                }
+                let f = select(&m, factory.as_deref())?;
+                let mut graph = Graph::draw(&f.workflow(), Some(f), None, None)?;
+                graph.app = app;
+                graph.revision = draft.revision.to_string();
+                Ok(graph)
+            }
+            GraphOf::Before { app, project, words, factory, record } => {
+                let root = self.checkout_dir(&project)?;
+                let mut graph = if let Some((m, state)) = self.registry.installed()?.into_iter().find(|(m, _)| m.id == app) {
+                    let f = select(&m, factory.as_deref())?;
+                    let mut g = Graph::draw(&f.workflow(), Some(f), None, None)?;
+                    g.app = app;
+                    if let Some(id) = record {
+                        let rec = state.records.iter().find(|r| r.id == id).ok_or("Unknown record.")?;
+                        if !words.is_empty() && words != rec.title {
+                            return Err("The record title has changed.".into());
+                        }
+                        g.revision = rec.preview(f)?;
+                        g.record = Some(id);
+                    } else {
+                        g.revision = stamp(&(&project, &words, &m, f))?;
+                        if words.trim().is_empty() {
+                            g.gaps.push("Describe the task.".into())
+                        }
+                    }
+                    g
+                } else {
+                    if record.is_some() || factory.is_some() {
+                        return Err("Unknown app.".into());
+                    }
+                    let workflow = factory::list(&root)?.workflows.into_iter().find(|w| w.id == app).ok_or("Unknown app.")?;
+                    let input = factory::Input { goal: words, ..Default::default() };
+                    let setup = factory::preview(&root, &workflow, &input)?;
+                    let mut g = Graph::draw(&workflow, None, Some(&setup), None)?;
+                    g.revision = stamp(&(&project, &setup))?;
+                    g
+                };
+                graph.about[0].1 = format!("{project} · {}", graph.about[0].1);
+                Ok(graph)
+            }
+        }
+    }
+}

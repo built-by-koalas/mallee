@@ -14,6 +14,7 @@ fn err(e: impl ToString) -> String {
 pub mod actions;
 pub mod composer;
 pub mod documents;
+pub mod graph;
 pub mod panes;
 pub mod offers;
 pub mod review;
@@ -38,6 +39,7 @@ const METHODS: &[&str] = &[
     "editor",
     "story",
     "documents",
+    "graph",
     "actions",
     "do",
     "panes",
@@ -77,6 +79,7 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Graph { of: graph::GraphOf },
     Documents { checkout: String, thread: Option<ThreadKey> },
     CheckoutDiff { checkout: String },
     ResolveFinding { checkout: String, id: String },
@@ -373,6 +376,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Graph(Box<graph::Graph>),
     Documents(Vec<documents::Summary>),
     CheckoutDiff(remarks::CheckoutDiff),
     Findings(Vec<review::Finding>),
@@ -579,6 +583,7 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Graph { of } => Reply::Graph(Box::new(self.graph(of)?)),
             Command::Documents { checkout, thread } => {
                 if thread.as_ref().is_some_and(|t| t.cwd != checkout) {
                     return Err("Choose a conversation in this checkout.".into());

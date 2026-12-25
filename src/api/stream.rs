@@ -11,6 +11,7 @@ use std::{
 pub enum Topic {
     Workspace,
     Workflows,
+    GraphRevisions,
     Git,
     Files,
     Notifications,
@@ -21,6 +22,7 @@ pub enum Topic {
 pub enum Update {
     Workspace(Box<Workspace>),
     Workflows(Vec<App>),
+    GraphRevisions(BTreeMap<String,u64>),
     Git(Option<Git>),
     Files {
         paths: BTreeSet<String>,
@@ -36,6 +38,7 @@ impl Update {
         Some(match self {
             Self::Workspace(_) => Topic::Workspace,
             Self::Workflows(_) => Topic::Workflows,
+            Self::GraphRevisions(_) => Topic::GraphRevisions,
             Self::Files { .. } => Topic::Files,
             Self::Git(_) => Topic::Git,
             Self::Notifications(_) => Topic::Notifications,
@@ -133,7 +136,7 @@ impl History {
         }
         let accept = |u: &Update| {
             u.topic()
-                .is_none_or(|t| topics.is_empty() || topics.contains(&t))
+                .is_none_or(|t| topics.is_empty() || topics.contains(&t) || (t==Topic::GraphRevisions && topics.contains(&Topic::Workflows)))
         };
         let mut batch = Batch {
             position: Position {
@@ -322,8 +325,10 @@ fn sample(backend: &mut Backend) -> Result<Vec<Update>> {
         workspace, apps, ..
     } = backend.snapshot(Cursor::default(), targets)?;
     let workspace = workspace.ok_or("Missing initial workspace")?;
+    let mut revisions=BTreeMap::new();
     let mut notices = Vec::new();
     let mut check = |app: Option<&str>, run: &factory::Run| {
+        revisions.insert(run.id.clone(),run.revision);
         if let Some(a) = &run.ask {
             notices.push(Notice::Decision {
                 app: app.map(str::to_owned),
@@ -364,12 +369,14 @@ fn sample(backend: &mut Backend) -> Result<Vec<Update>> {
             });
         }
     }
-    Ok(vec![
+    let mut updates=vec![
         Update::Workspace(Box::new(workspace)),
         Update::Workflows(apps),
         Update::Notifications(notices),
         Update::Git(git(&backend.root)?),
-    ])
+    ];
+    if side::enabled() { updates.push(Update::GraphRevisions(revisions)); }
+    Ok(updates)
 }
 
 fn git(root: &std::path::Path) -> Result<Option<Git>> {
@@ -432,6 +439,18 @@ fn git(root: &std::path::Path) -> Result<Option<Git>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workflow_reconnect_keeps_both_the_apps_and_the_run_versions() {
+        let mut h=History::default();
+        let topics=BTreeSet::from([Topic::Workflows]);
+        h.publish(Update::Workflows(vec![])).unwrap();
+        let first=h.next("a",&topics,None).unwrap();
+        h.publish(Update::GraphRevisions(BTreeMap::from([("repair".into(),2)]))).unwrap();
+        let next=h.next("a",&topics,Some(&first.position)).unwrap();
+        assert!(matches!(next.updates[0].as_ref(),Update::GraphRevisions(m) if m["repair"]==2));
+        assert_eq!(h.next("b",&topics,Some(&next.position)).unwrap().updates.len(),2);
+    }
+
     #[test]
     fn lagging_readers_reset_and_filters_never_skip_the_first_snapshot() {
         let mut h = History::default();
