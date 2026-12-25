@@ -2,6 +2,14 @@
 
 Read your threads, write to your agents and answer their questions in a browser on this computer. It's the same work as in the terminal: the same projects, the same threads, the same agents. You can have a thread open in both at once.
 
+### Local and remote tabs
+
+Use **Add to Tools** to open a terminal beside a thread. To work on a [configured machine](remote.md), search for its name. **Terminal** opens its shell, **Editor** starts its configured editor and **Mallee** runs its terminal interface inside the tab. You can mix these tabs with local ones. Check the machine name before typing. In a remote Mallee tab, press **Ctrl+Q** twice to send one **Ctrl+Q** to the peer.
+
+Both machines need Mallee 0.7 and New layout enabled. The selected project must have a Git checkout with shared history on the peer. If the paths differ, set the mapping with `mallee machine map`. After a connection drops, choose **Run again** to reconnect to a surviving process. Changing the destination requires a fresh selection. Closing a local tab disconnects the SSH session. To end the remote process, exit it first.
+
+Switching layouts updates open clients. Finish editing a note, design or workflow to let a pending switch complete.
+
 ## Open it
 
 In a terminal:
@@ -88,9 +96,9 @@ Some questions can't be answered in the browser. The card says so, and nothing i
 
 To get there, open a terminal and run `mallee`. Choose the thread in the list, then **Answer in Terminal**.
 
-## Not in the browser
+## Limits of the default browser layout
 
-These are in the terminal app:
+The default browser layout has fewer controls than the terminal app. New layout adds settings, reviews, documents, workflows and remote tools.
 
 - Changing the mode of codex, pi or a helper
 - Mallee's own commands, such as `/review` or `/fork`. The browser doesn't send these to the agent: it says so, and you keep your words. A skill of your own with the same name can't be called from the browser either. The agent's own commands, such as `/compact`, you can type; there is no menu for all of them.
@@ -102,7 +110,7 @@ These are in the terminal app:
 - Managing jobs and dev servers
 - Notes, designs and factory runs
 - Layout, keys and other settings
-- Threads on [other machines](remote.md)
+- Working directly in a remote workspace. In New layout, open a machine tab as described above.
 
 ## Good to know
 
