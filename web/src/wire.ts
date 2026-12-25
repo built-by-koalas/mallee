@@ -448,6 +448,12 @@ export type AppHistory = {
 export type AppView = { revision: number; rows: AppRow[] };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  terminal: { params: { thread: ThreadId; id: string; op: "start"; rows: number; cols: number }; result: true };
+  terminal_io: { params: { thread: ThreadId; id: string } & (
+    | { op: "resize"; rows: number; cols: number; seq: number }
+    | { op: "write"; data: string; seq: number }
+    | { op: "close" }
+  ); result: true };
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
    *  or loaded again are still on their way there: after a second the page says "Still sending".

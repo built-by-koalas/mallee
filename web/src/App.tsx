@@ -9,6 +9,7 @@ import { useFactories } from "./inbox/Factory.tsx";
 import { Inbox } from "./inbox/Inbox.tsx";
 import { opensHere } from "./inbox/inbox.ts";
 import { Builder } from "./Builder.tsx";
+import { Shell } from "./Shell.tsx";
 import { Apps } from "./Apps.tsx";
 import { Usage } from "./usage/Usage.tsx";
 import type { Link, Status } from "./link.ts";
@@ -136,6 +137,9 @@ export function App({ world, status, route, projects, listed, came, now, does }:
             : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
             : route.at === "list" ? !narrow && (home || head) : null}
+          {(route.at === "thread" || route.at === "changes") && up && open && !open.asked && !open.refused &&
+            open.state?.cwd && open.state.machine === world.host && open.thread === route.thread &&
+            <Shell key={open.thread} thread={open.thread} cwd={open.state.cwd} ask={does.ask} />}
         </main>
         <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
         <Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />

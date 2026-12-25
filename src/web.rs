@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, atomic::{AtomicBool,
 use std::time::{Duration, Instant};
 
 pub(crate) mod added;
+mod terminal;
 pub(crate) use added::BIG as FILE_LIMIT;
 mod folders;
 mod words;
@@ -24,9 +25,10 @@ use folders::Folders;
 use words::Words;
 
 /// The built page: `npm run build` in `web`.
-const PAGE: &[u8] = include_bytes!("../web/dist/index.html");
+const PAGE: &str = include_str!("../web/dist/index.html");
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/app.js")),
+    ("/pty.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/pty.js")),
     // (loaded by app.js when the right side is first opened)
     ("/resizable.js", "text/javascript; charset=utf-8", include_bytes!("../web/dist/resizable.js")),
     // (what tooltips are made of, loaded with the first button that has one)
@@ -128,6 +130,7 @@ struct Stream {
     /// who takes files (`TAKES_FILES`); none while `ADDS` is off
     takes: Option<&'static [&'static str]>,
     /// the open thread, its agent, and its pane, as the child said them last: not as the page says
+    terminal: Mutex<terminal::Panel>,
     runs: Mutex<(Option<String>, String, Option<String>)>,
     /// what a thread asks, as the window was told it last, and which: read as one, for another can be opened between the two
     asks: Mutex<(Option<String>, Value)>,
@@ -447,7 +450,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 /// Every call the page can make, by its name in `wire.ts` (and `find/calls.ts`, a part of it). One that isn't here is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Call { Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
+enum Call { Terminal, TerminalIo, Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
     StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File }
 
@@ -469,9 +472,9 @@ impl Call {
         match self {
             Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
             | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook => Does::Reads,
-            Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
+            Call::TerminalIo | Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
-            Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::AppEdit | Call::AppAct | Call::FactoryAnswer | Call::Answer
+            Call::Terminal | Call::Say | Call::Queue | Call::Interrupt | Call::Start | Call::UsageAsk | Call::AppEdit | Call::AppAct | Call::FactoryAnswer | Call::Answer
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
             | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
             | Call::Mode | Call::PlanStart | Call::PlanComment
@@ -740,10 +743,14 @@ impl Server {
         let api = r.path.starts_with("/api/");
         if !api {
             if r.method != "GET" { return say(405, json!({"error": "Only GET."})); }
-            let page = ("", "text/html; charset=utf-8", PAGE);
-            // a thread's own address is the page's as well
-            let file = FILES.iter().find(|(path, ..)| *path == r.path).unwrap_or(&page);
-            return http::send(&stream, 200, file.1, &format!("{HEADERS}Cache-Control: no-store\r\n"), file.2);
+            if let Some(file) = FILES.iter().find(|(path, ..)| *path == r.path) {
+                return http::send(&stream, 200, file.1, &format!("{HEADERS}Cache-Control: no-store\r\n"), file.2);
+            }
+            // xterm generates its font and colour rules at runtime. Allow those styles for this page only.
+            let nonce = http::key().map_err(std::io::Error::other)?;
+            let headers = HEADERS.replace("style-src 'self'", &format!("style-src 'self' 'nonce-{nonce}'"));
+            let page = PAGE.replace("<script ", &format!("<script nonce=\"{nonce}\" "));
+            return http::send(&stream, 200, "text/html; charset=utf-8", &format!("{headers}Cache-Control: no-store\r\n"), page.as_bytes());
         }
         // the one thing asked for without the key, held to all else that is asked of a request
         let enters = r.path == "/api/enter";
@@ -973,6 +980,14 @@ impl Server {
     fn act(&self, ask: &Ask, key: &str) -> Value {
         let (method, p) = (ask.method.as_str(), &ask.params);
         let thread = p["thread"].as_str().unwrap_or("");
+        // Input is ordered by the PTY's own sequence. Never cache keystrokes in the server's action log.
+        if matches!(method, "terminal" | "terminal_io") {
+            let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
+            return match stream.terminal.lock().unwrap().act(p, key) {
+                Ok(()) => json!({"result": true}),
+                Err(e) => refused(&e, "changed"),
+            };
+        }
         // before it is kept anywhere: it stays the page's draft. (One that waits came through here as it was queued)
         if matches!(method, "say" | "queue" | "start" | "fork") && crate::slash::of_mallee(p["text"].as_str().unwrap_or("")) {
             return refused("That is a command of the terminal app.", "command");
@@ -1365,6 +1380,7 @@ impl Server {
         self.leaves(&mut self.streams.lock().unwrap(), name);
         stream.stdin.lock().unwrap().take();
         stream.asked.lock().unwrap().clear();
+        *stream.terminal.lock().unwrap() = Default::default();
     }
 }
 
@@ -1376,7 +1392,7 @@ fn begin(tab: &str, takes: Option<&'static [&'static str]>) -> Result<(Child, Ar
         // (`mallee web` can be started over ssh itself: its child is this computer's browser's all the same)
         .env_remove("SSH_CONNECTION").env_remove("SSH_ORIGINAL_COMMAND")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
-    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes, runs: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
+    let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes, terminal: Mutex::default(), runs: Mutex::default(), tab: tab.into(), away: Mutex::default(), out: OnceLock::new() };
     Ok((child, Arc::new(stream)))
 }
 
@@ -1486,6 +1502,7 @@ fn layout_told(source: &str, write: &str) -> Value {
 
 /// All the child says, until it ends or nobody takes it.
 fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>) {
+    let send = Arc::new(send);
     let mut out = BufReader::new(out);
     let mut line = String::new();
     let mut first = true;
@@ -1555,6 +1572,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             // (whether files can go to this agent, or why not: the page shows its button by this)
             (Some("state"), _) => {
                 let mut told: Value = serde_json::from_str(&line).unwrap_or_default();
+                stream.terminal.lock().unwrap().state(&told, stream.host.get(), Arc::downgrade(&send));
                 told["adds"] = no_files_for(stream.takes, head.agent.as_deref().unwrap_or(""), head.pane.as_deref()).map_or(json!(true), |why| json!(why));
                 told.to_string()
             }
@@ -1672,7 +1690,7 @@ mod tests {
         let server = server(dir.path());
         let mut streams = HashMap::new();
         let window = |tab: &str, away: Option<u64>| Arc::new(Stream { stdin: Mutex::default(), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(format!("claude:{tab}"))),
-            asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: tab.into(), away: Mutex::new(away.map(|s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap())), out: OnceLock::new() });
+            asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: tab.into(), away: Mutex::new(away.map(|s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap())), out: OnceLock::new() });
         let (seen, busy, old) = (window("seen", None), window("busy", Some(20)), window("old", Some(10)));
         busy.asked.lock().unwrap().insert(1, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: None });
         for s in [&seen, &busy, &old] { streams.insert(s.tab.clone(), s.clone()); }
@@ -1712,7 +1730,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
         let rests = |id: u64, key: &str, thread: Option<&str>| { stream.asked.lock().unwrap().insert(id, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: Some(Rest { key: key.into(), text: "Plan the shop".into(), thread: thread.map(Into::into) }) }); };
         let all = |thread: &str, key: &str| server.words.leaves(thread, &json!({}), key, "Plan the shop", "", &|_| Ok(())).unwrap();
         all("new", "start-one");
@@ -1746,7 +1764,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
         let (answer, answers) = mpsc::channel();
         stream.asked.lock().unwrap().insert(4, Asked { answer, opened: None, acts: false, rest: None });
         let (send, told) = mpsc::sync_channel(20);
@@ -1798,7 +1816,7 @@ mod tests {
     #[test]
     fn an_agent_installed_as_the_page_opens_is_noticed() {
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
         let mut seen = Default::default();
         assert!(stream.looks(&mut seen).is_none(), "no agents told yet");
         // (sh is on every PATH: the child looked just before it was)
@@ -1823,7 +1841,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        let stream = Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
         let own = |method: &str, thread: &str, more: Value| {
             let mut p = json!({"thread": thread});
             p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -1865,7 +1883,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let window = |thread: &str, stdin: Option<ChildStdin>| Arc::new(Stream { stdin: Mutex::new(stdin), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(thread.into())), asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
+        let window = |thread: &str, stdin: Option<ChildStdin>| Arc::new(Stream { stdin: Mutex::new(stdin), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::new(Some(thread.into())), asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
         let (mine, other, third) = (window("claude:c2", None), window("claude:c1", child.stdin.take()), window("claude:c3", None));
         for (name, s) in [("mine", &mine), ("other", &other), ("third", &third)] { server.streams.lock().unwrap().insert(name.into(), s.clone()); }
         server.words.moved("pane:7:%1", "claude:c1").unwrap();
@@ -1900,7 +1918,7 @@ mod tests {
         // in the child's place, one that writes down what it is told
         let mut child = Command::new("cat").stdin(std::process::Stdio::piped()).stdout(std::fs::File::create(&heard).unwrap()).spawn().unwrap();
         let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
-            asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+            asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
         server.streams.lock().unwrap().insert("one".into(), window.clone());
         // hidden and seen at the same moment, over and over
         let seen: Vec<bool> = (0..100).map(|_| {
@@ -1924,7 +1942,7 @@ mod tests {
             let server = server(dir.path());
             let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
             let window = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(),
-                asks: Mutex::default(), agents: Mutex::default(), takes: None, runs: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
+                asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: "one".into(), away: Mutex::default(), out: OnceLock::new() });
             server.streams.lock().unwrap().insert("one".into(), window.clone());
             // it is being told something a page asked, and doesn't take it
             let (act, told) = (server.acts.read().unwrap(), window.stdin.lock().unwrap());
@@ -2147,7 +2165,7 @@ mod tests {
         let server = Server { adds: true, takes: &["claude"], ..server(dir.path()) };
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let out = child.stdout.take().unwrap();
-        let stream = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: server.takes_now(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
+        let stream = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: server.takes_now(), terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
         server.streams.lock().unwrap().insert("one".into(), stream.clone());
         let state = |agent: &str| {
             let (send, told) = mpsc::sync_channel(8);
@@ -2195,7 +2213,7 @@ mod tests {
         assert_eq!(server.takes, &["claude"]);
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let out = child.stdout.take().unwrap();
-        let stream = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: server.takes_now(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
+        let stream = Arc::new(Stream { stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: server.takes_now(), terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() });
         server.streams.lock().unwrap().insert("one".into(), stream.clone());
 
         let (wid_codex, dir_codex) = crate::wired::fresh().unwrap();
@@ -2328,9 +2346,9 @@ mod tests {
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["say", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "app_edit", "app_act", "factory_answer", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
+        assert_eq!(acts, ["terminal", "say", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "app_edit", "app_act", "factory_answer", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
         assert_eq!(those(Does::Reads), ["places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "older", "search", "thread_ends", "stop_look", "back_look"]);
-        assert_eq!(those(Does::Keeps), ["open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
+        assert_eq!(those(Does::Keeps), ["terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));
         let server = Server { off: &["plan_start"], ..server };

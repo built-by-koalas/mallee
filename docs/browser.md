@@ -50,6 +50,14 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 
 If you have no agent or no project yet, the page leads you through it.
 
+## Run a command beside a thread
+
+Select **Terminal** below a local thread or its changes, or press **Ctrl + backtick**. The shell starts in the thread’s folder. Type commands there to run them yourself. The agent receives none of those keystrokes. **Ctrl+C** interrupts the foreground command.
+
+Collapse the panel to keep a build running while you read the thread. **Expand** gives the terminal more space. **×** ends the shell. Leaving the thread, reloading the page or losing the connection also ends it. Use a [managed job](jobs.md) for work that needs to outlive the tab.
+
+Anyone with access to your authenticated browser session can run commands with your user permissions, including through an SSH tunnel. Keep the address and session private.
+
 ## Messages that wait
 
 A message sent with **Send when done** goes out by itself when the agent is done, as long as a browser window has that thread open. Don't want it any more? Take it back with the **×** beside it: its words go back into the message box.
@@ -87,7 +95,7 @@ These are in the terminal app:
 - Memory
 - Commenting on a thread's changes. In the browser you can read them.
 - Pictures and attachments
-- Shells, jobs and dev servers
+- Managing jobs and dev servers
 - Notes, designs and factory runs
 - Layout, keys and other settings
 - Threads on [other machines](remote.md)

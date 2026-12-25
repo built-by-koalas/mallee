@@ -197,7 +197,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           if (method === "draft" || method === "kept") return { error: "The connection was lost on the way.", code: "maybe" };
           if (once === undefined) return { error: "The connection was lost.", code: "stream" };
           // Asked again later, it would stop whatever runs by then.
-          if (method === "interrupt") return { error: "The connection was lost on the way.", code: "maybe" };
+          if (method === "interrupt" || method === "terminal") return { error: "The connection was lost on the way.", code: "maybe" };
         }
         // Whether it arrived isn't known. Under the same key it is done once: asked again, mallee gives the answer there was.
         for (let i = 0; i < AGAIN && (stream === undefined || i === 0 || (needs && opened !== stream)); i++) await new Promise((done) => setTimeout(done, 500));
@@ -212,10 +212,14 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
   };
 }
 
+export const terminals = new Map<string, (data: string) => void>();
+
 function readable(text: string): FromServer | undefined {
   if (text.trim() === "") return undefined;
   try {
-    return read<FromServer>(text);
+    const line = read<FromServer | {event:"terminal"; id:string; data:string}>(text);
+    if (line.event !== "terminal") return line;
+    terminals.get(line.id)?.(line.data);
   } catch {
     return undefined; // one line that can't be read must not end the others
   }
