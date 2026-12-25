@@ -146,6 +146,21 @@ impl Backend {
         }
         Ok(self.catalog(group)?.rows)
     }
+    /// Read both views in the same pass, including threads hidden by collapsed groups.
+    pub fn side_and_machines(&mut self) -> Result<(Vec<Row>, Vec<super::machines::Machine>)> {
+        if !enabled() {
+            return Err("Turn on New layout first.".into());
+        }
+        let mut c = self.catalog(group())?;
+        c.machines.insert(0, super::machines::Machine {
+            name: "local".into(),
+            answers: true,
+            since: None,
+            projects: c.revisions.keys().cloned().collect(),
+            threads: c.threads.iter().map(key).collect(),
+        });
+        Ok((c.rows, c.machines))
+    }
     pub(super) fn catalog(&mut self, group: Group) -> Result<Catalog> {
         let (paths, sources) = Sources::read(&self.root);
         let conversations = if let Some(bg) = &mut self.background {
