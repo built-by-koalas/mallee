@@ -2577,6 +2577,34 @@ fn news_routes_a_run_to_one_window_and_skips_reconnects() {
     assert_eq!(c.call(news),json!([]));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn failed_layout_replacement_keeps_last_undo() {
+    let (home, root) = project();
+    let dir = home.path().join("mallee");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tui.toml");
+    let original = "# keep this\nnew-layout = true\n";
+    std::fs::write(&path, original).unwrap();
+    let mut client = Client::at(&root, home.path());
+    let flags = |flag: &str| assert!(Command::new("chflags").arg(flag).arg(&path).status().unwrap().success());
+    for saved in [false, true] {
+        if saved {
+            client.call(json!({"op":"set","id":"sidebar-width","value":"43"}));
+        }
+        let before = std::fs::read(&path).unwrap();
+        flags("uchg");
+        let failed = client.request(json!({"op":"set","id":"theme","value":"light"}));
+        flags("nouchg");
+        assert!(failed.get("error").is_some(), "{failed}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(dir.join("tui.undo.json").exists(), saved);
+        assert_eq!(client.call(json!({"op":"settings"}))["can_undo"], saved);
+    }
+    client.call(json!({"op":"undo_setting"}));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+}
+
 #[test]
 fn settings_round_trip_and_two_concurrent_clients() {
     let (home, root) = project();
