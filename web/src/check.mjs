@@ -44,6 +44,71 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
+  if(process.env.BUILD_MODE==="around"){
+    const width=Number(process.env.FRAME_RUNS),phone=width===390;
+    const shot=async stage=>{
+      for(const colorScheme of ["light","dark"]){
+        await p.emulateMedia({colorScheme});
+        await p.waitForTimeout(240);
+        assert(await p.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+        await p.screenshot({path:process.env.OUT+"/around-"+stage+"-"+colorScheme+".png"});
+      }
+    };
+    const {execFileSync}=await import("node:child_process");
+    const call=command=>{
+      const input=JSON.stringify({id:1,version:1,command})+"\n";
+      const result=JSON.parse(execFileSync(process.env.BIN,["api"],{cwd:process.env.PROJECT,input,encoding:"utf8"}));
+      assert(!result.error,JSON.stringify(result.error));
+      return result.result.data;
+    };
+    function review(id){
+      const app="repair",act=action=>call({op:"act",app,action});
+      act({op:"create",id,title:"Search "+id,fields:{goal:"Fix search"}});
+      const {stamp}=call({op:"preview",app,record:id,factory:"work"});
+      const started=act({op:"start",id,factory:"work",request:"start-"+id,stamp});
+      const {run}=started.records.find(r=>r.id===id).runs[0];
+      act({op:"worker",id,run:run.id,step:"fix",attempt:1,command:{complete:{output:"Search fixed"}}});
+    }
+    try{
+      await p.setViewportSize({width,height:phone?844:width===1180?760:900});
+      await p.goto(url.href);
+      if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
+      await side.getByRole("button",{name:/Empty search returns everything/}).first().press("Enter");
+      const box=p.locator("main .dock textarea").first();
+      await box.fill("Leave this text here");
+      await box.press("ArrowLeft");
+      const caret=await box.evaluate(b=>b.selectionStart);
+      await p.waitForTimeout(2000);
+      review("one");
+      const notice=p.locator(".frame-news");
+      await notice.waitFor({timeout:12000});
+      assert.equal(await box.inputValue(),"Leave this text here");
+      assert(await box.evaluate((b,n)=>document.activeElement===b&&b.selectionStart===n,caret));
+      const pos=await notice.boundingBox(),dock=await p.locator("main .dock").first().boundingBox();
+      assert(pos.y+pos.height<=dock.y || pos.y>=dock.y+dock.height || pos.x>=dock.x+dock.width);
+      await shot("notice");
+      review("two");
+      await notice.getByText(/1 more/).waitFor({timeout:10000});
+      await chord("Enter");
+      const list=p.locator(".around-sheet");
+      await list.getByText("Keep this change?").nth(1).waitFor();
+      await shot("inbox");
+      await list.locator(".around-row").first().press("Enter");
+      const question=p.locator(".run-step .run-question");
+      await question.locator("[aria-pressed]").first().press("Enter");
+      await question.getByText("Send answer",{exact:true}).click();
+      await question.waitFor({state:"hidden"});
+      await chord("x");
+      await list.getByText("Keep this change?").nth(1).waitFor({state:"detached"});
+      assert.equal(await list.locator(".around-row").count(),1);
+      assert.deepEqual(errors,[]);
+      console.log("Inbox and two notices during typing",width);
+    }catch(e){
+      console.error(errors,await p.locator("body").innerText().then(s=>s.slice(-800)));
+      await shot("failure");throw e;
+    }finally{await browser.close()}
+    process.exit(0);
+  }
   if(process.env.FRAME_BUILDER){
     const width=Number(process.env.FRAME_BUILDER), phone=width===390;
     const shot=stage=>p.screenshot({path:process.env.OUT+"/builder-"+stage+".png"});

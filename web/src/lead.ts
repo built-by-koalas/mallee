@@ -88,7 +88,7 @@ export function useLeader(bindings:Bindings) {
       if(mac&&name==="⌘K"){take();byId("workspace.find");return}
       if(name==="⌃R"&&!shell){take();byId("workspace.review");return}
       if(name==="F1"){take();show("all");return}
-      if(el?.closest(".checkout-diff"))return;
+      if(el?.closest(".checkout-diff,.around-sheet,.frame-news"))return;
       if(name==="Escape"&&el?.closest(".pane-menu,.offers,.app-menu"))return;
       if(name==="Escape"&&b.escape()){take();return}
       if(name==="Tab" && el?.closest("aside") && !field && !el.closest("[role=tablist]")){

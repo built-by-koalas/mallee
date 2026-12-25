@@ -198,6 +198,7 @@ export function StepThread({run,id}:{run:string;id:string}){
     </header>
     {status}{error&&<p role="alert">{error}</p>}
     <div class="story">{!attempt&&<p>{s.line}</p>}{items.map(i=><Message key={i.id} body={i.body} at={i.at} thread={run} latest/>)}</div>
+    {g.waits?.step===id&&<Decision key={g.waits.key} session={session}/>}
     {s.state==="stopped"&&!g.ends&&<p>Stopped. The run waits here.</p>}
     {attempt===latest&&<footer><Controls s={s} session={session}/>
       {s.can.includes("message")&&<>

@@ -43,6 +43,8 @@ if grep -q 'Check spaces too'; then sleep 1; echo 'Spaces handled'; else sleep 1
     pi.chmod(0o755)
     root = ui.HOME/"code/sydney"
     source = REPAIR
+    if os.getenv("BUILD_MODE") == "around":
+        source = REPAIR.replace('action="pi"', 'action="worker"')
     if os.getenv("RUN_LONG"):
         (root/".git").rename(root/".git-fixture")
         ui.SHOP = root

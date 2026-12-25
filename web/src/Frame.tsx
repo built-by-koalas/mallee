@@ -1,3 +1,5 @@
+import {Waiting} from "./inbox/Waiting.tsx";
+import {useNews} from "./tells/News.tsx";
 import {AppList,AppBoard,StepSettings,useAppEditor} from "./AppEditor.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -406,6 +408,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const onRight=right&&showRight;
   const pane=onRight?(drawing.right.length===1?drawing.right[0]:other):(drawing.left.length===1?drawing.left[0]:left);
   const tab=onRight?current:active;
+  const news=useNews(ask,up,tab,!!world.noticesOut,choose);
   const at:ActionWhere={checkout,room,sides:single?1:2,...(tab&&{tab}),
     ...(selected?.thread?.cwd===checkout&&{thread:selected.thread})};
   useEffect(()=>{
@@ -486,6 +489,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         toggleSide(true);
         requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>("nav [aria-current=true],nav .frame-tree button")?.focus());return;
       case "workspace.shell":case "pane.split_terminal":case "pane.new_shell":void shell();return;
+      case "workspace.notice":case "pane.notice":news.visit();return;
       case "workspace.layout":visit("settings");return;
       case "pane.focus":case "workspace.focus":toggleFocus();return;
       case "pane.next_tab":case "pane.previous_tab":case "pane.number":case "pane.last_tab":{
@@ -565,6 +569,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ?
         <TerminalPane key={current.tab} tab={current.tab} checkout={checkout} sockets={does.shells}
           details={shells.find(t=>t.id===current.tab)} back={()=>activate(false,0,true)} restart={()=>void restart(current.tab)}/>
+      : page==="inbox"?<Waiting list={news.waiting} rows={rows} error={news.error} open={choose}/>
       : page==="apps"?<AppList ask={ask} checkout={checkout} open={choose}/>
       : current?.kind==="page"&&typeof current.page==="object"?<AppBoard editor={editor}/>
       : current?.kind==="run"? <RunGraph key={current.run} run={current.run}/>
@@ -628,7 +633,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     });
   }
   return <div ref={root} data-new-layout="" data-doc-mobile={phoneDoc||undefined} data-only={focus||undefined} data-single={single} data-focus={right?"right":"left"}>
-    {visible && <Projects rows={rows} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
+    {visible && <Projects rows={rows} waiting={news.waiting?.length??0} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
       select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
     <main hidden={!showLeft&&!phoneDoc||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
       onKeyDownCapture={e=>{
@@ -657,6 +662,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         </button>)}
       </section>)}
     </div>}
+    {news.notice}
     {notice&&!error&&<div role="status" class="frame-error">{notice}</div>}
     {error&&<div role="alert"><button class="frame-error" onClick={()=>fail("")}>{error}</button></div>}
     <dialog><h2>Settings</h2><p>New layout is on.</p><form method="dialog"><button>Close</button></form></dialog>

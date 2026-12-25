@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Row, RowState } from "../wire.ts";
-import { chosen, news, Tells, wordsOf, type News } from "./tells.ts";
+import { chosen, news, Tells, wordsOf, type News } from "./legacy.ts";
 
 const row = (thread: string, state: RowState, more: Partial<Row> = {}): Row => ({
   thread, title: `About ${thread}`, name: "", machine: "laptop", project: "shop", worktree: "", branch: "", agent: "codex", model: "", effort: "",

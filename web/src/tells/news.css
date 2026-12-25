@@ -1,0 +1,17 @@
+.around-sheet {padding:24px;min-width:0;overflow:auto;flex:1}
+.around-sheet h2 {margin:8px 0;font-size:var(--title);line-height:26px;color:var(--t1);font-weight:600}
+.around-sheet small,.around-row time,.frame-news small {color:var(--t3);font-size:var(--small);line-height:var(--small-l);font-weight:400}
+.around-empty {padding:48px 0;text-align:center;color:var(--t3)}
+.around-empty p {margin:4px 0}
+.around-row,.frame-news button {cursor:pointer;display:flex;align-items:center;gap:10px;min-width:0;text-align:left;color:inherit}
+.around-row {width:100%;min-height:52px;padding:10px 4px;border-top:1px solid var(--line)}
+.around-row:hover,.frame-news button:hover {background:var(--hov)}
+.around-row>span:nth-child(2),.frame-news button>span:nth-child(2){min-width:0;flex:1}
+.around-row strong,.frame-news strong {font-weight:600;color:var(--t1)}
+.around-row small,.frame-news small,.frame-news strong {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.around-row strong {overflow-wrap:anywhere}
+.frame-news {position:fixed;z-index:35;right:16px;bottom:16px;width:min(320px,100% - 32px);height:54px;display:flex;align-items:center;padding-right:8px;border-radius:var(--menu-radius);background:var(--pop);box-shadow:var(--float);animation:news-in 150ms ease-out}
+.frame-news button:first-child {padding:8px 12px;border-radius:inherit;flex:1;height:100%;line-height:19px}
+.frame-news button:last-child {width:32px;height:32px;justify-content:center;border-radius:var(--button-radius)}
+@keyframes news-in {from{opacity:0}}
+@media (prefers-reduced-motion:reduce){.frame-news{animation:none}}

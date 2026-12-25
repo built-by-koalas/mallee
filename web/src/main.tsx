@@ -236,7 +236,7 @@ class Page implements Does {
   /** The inbox shows the first question at once, where there is one as it is come to. One that comes later waits to be opened. */
   private first(): void {
     const { threads, host } = this.world;
-    if (!this.arrives || !threads) return;
+    if (this.world.newLayout || !this.arrives || !threads) return;
     this.arrives = false;
     const row = groupInbox(threads).waiting.find((r) => opensHere(r, host));
     if (row) this.go({ at: "inbox", thread: row.thread }, true);
@@ -257,12 +257,12 @@ class Page implements Does {
   }
 
   private hear(line: FromServer): void {
-    if (line.event === "layout") { laid(line.layout); return; }
+    if (line.event === "layout") { laid(line.layout); this.world=apply(this.world,line); this.draw(); return; }
     const was = this.world.open?.thread;
     const had = was !== undefined && find(this.world.threads, was) !== undefined;
     this.world = apply(this.world, line);
     if (line.event === "hello") { this.desk.newLayout = !!line.layout?.new_layout; laid(line.layout); }
-    if (line.event === "home") this.tells.hears(this.world.threads ?? [], this.world.host);
+    if (line.event === "home" && !this.world.newLayout) this.tells.hears(this.world.threads ?? [], this.world.host);
     if (this.listed === "waits" && this.world.threads) {
       this.listed = "soon";
       setTimeout(() => {

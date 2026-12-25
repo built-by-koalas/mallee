@@ -33,6 +33,7 @@ export interface Open {
 export interface World {
   newLayout?: boolean;
   vimKeys?: boolean;
+  noticesOut?:boolean;
   /** How many times a thread was asked for: only the last one's answer counts. */
   asks?: number;
   host?: string;
@@ -47,9 +48,10 @@ export interface World {
 
 export function apply(world: World, line: FromServer): World {
   switch (line.event) {
+    case "layout": return {...world,noticesOut:!!line.layout.notices?.out};
     case "hello": {
       const { newLayout: _, vimKeys: __, ...rest } = world;
-      return { ...rest, os: line.os, ...(line.layout?.new_layout && { newLayout: true, vimKeys: !!line.layout.vim_keys }) };
+      return { ...rest, os: line.os, ...(line.layout?.new_layout && { newLayout: true, noticesOut:!!line.layout.notices?.out, vimKeys: !!line.layout.vim_keys }) };
     }
     case "home": {
       const { machines: _, stopped: __, ...rest } = world;

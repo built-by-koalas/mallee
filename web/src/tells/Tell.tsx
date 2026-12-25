@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import { Over } from "../find/Over.tsx";
 import { leave, turnOn, want, wants } from "./browser.ts";
-import { NEWS, type News } from "./tells.ts";
+import { NEWS, type News } from "./legacy.ts";
 import "./tells.css";
 
 const SAYS: Record<News, string> = { asks: "Agent needs input", failed: "Agent stopped early", done: "Agent finished" };

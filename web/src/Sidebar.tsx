@@ -201,11 +201,11 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
 import type { SideRow, SideGroup } from "./wire.ts";
 import { Mark } from "./TabRow.tsx";
 
-export function Projects({rows,active,group,groupBy,select,fold,visit,hide}:{
-  rows:SideRow[];active:string|undefined;group:SideGroup;groupBy:(group:SideGroup)=>void;
+export function Projects({rows,waiting,active,group,groupBy,select,fold,visit,hide}:{
+  rows:SideRow[];waiting:number;active:string|undefined;group:SideGroup;groupBy:(group:SideGroup)=>void;
   select:(row:SideRow)=>void;fold:(row:SideRow)=>void;visit:(name:string)=>void;hide:(()=>void)|undefined;
 }) {
-  const waiting=rows.filter(r=>r.kind==="thread"&&r.state==="asks").length;
+
   return <nav class="frame-side" aria-label="Projects" onKeyDown={e=>{
     const buttons=[...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
     const i=buttons.indexOf(e.target as HTMLButtonElement);

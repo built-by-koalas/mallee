@@ -2,7 +2,7 @@
 import icon from "../../../src/icons/mallee.png";
 import { local } from "../store.ts";
 import type { ThreadId } from "../wire.ts";
-import { chosen, Tells, wordsOf, type News } from "./tells.ts";
+import { chosen, Tells, wordsOf, type News } from "./legacy.ts";
 
 const KEPT = "mallee-tells";
 export const wants = (): News[] | undefined => chosen(local.get(KEPT));
@@ -11,7 +11,7 @@ export const want = (all: readonly News[]): void => local.set(KEPT, all.join(" "
 /** "none": this browser has no notifications. */
 export const leave = (): NotificationPermission | "none" => ("Notification" in window ? Notification.permission : "none");
 
-function show(title: string, body: string, tag: string, onPress?: () => void): () => void {
+export function show(title: string, body: string, tag: string, onPress?: () => void): () => void {
   try {
     // (two windows that tell the same: the second takes the place of the first)
     const its = new Notification(title, { body, tag, icon });
