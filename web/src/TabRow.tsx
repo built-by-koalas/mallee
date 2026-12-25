@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { Icon, Logo } from "./Marks.tsx";
 import type { Pane, PaneTab, SideRow, SideState } from "./wire.ts";
@@ -16,6 +16,7 @@ export function owner(tab:PaneTab|undefined, rows:SideRow[]) {
 export function title(tab:PaneTab|undefined, rows:SideRow[]):string {
   switch(tab?.kind){
     case "thread": return owner(tab,rows)?.name || tab.id;
+    case "chooser":return "New tab";
     case "begin": return "New thread";
     case "page": return typeof tab.page==="string" ? tab.page==="new" ? "New tab" : tab.page[0]!.toUpperCase()+tab.page.slice(1) : tab.page.app;
     case "terminal": return "Terminal";
@@ -28,10 +29,19 @@ export function title(tab:PaneTab|undefined, rows:SideRow[]):string {
   }
 }
 
-export function TabRow({pane,rows,first,last,choose,close,add,label}:{
+export function TabRow({pane,rows,first,last,choose,close,add,label,split}:{
   pane:Pane|undefined;rows:SideRow[];first?:ComponentChildren;last?:ComponentChildren;
-  choose:(t:PaneTab)=>void;close:(t:PaneTab)=>void;add:()=>void;label:string;
+  choose:(t:PaneTab)=>void;close:(t:PaneTab)=>void;add:()=>void;label:string;split:(tab:PaneTab,dir:"beside"|"below")=>void;
 }) {
+  const [menu,show]=useState<PaneTab>();
+  const popup=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{
+    if(!menu)return;
+    popup.current?.querySelector("button")?.focus();
+    const out=(e:PointerEvent)=>{if(e.target instanceof Node&&!popup.current?.contains(e.target))show(undefined)};
+    document.addEventListener("pointerdown",out,true);
+    return ()=>document.removeEventListener("pointerdown",out,true);
+  },[menu]);
   const list=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({inline:"nearest",block:"nearest"})},[pane?.current,pane?.tabs.length]);
   return <div class="tab-bar">{first}
@@ -39,7 +49,7 @@ export function TabRow({pane,rows,first,last,choose,close,add,label}:{
       {pane?.tabs.map((tab,i)=>{
         const name=title(tab,rows), active=i===pane.current;
         return <div class="frame-tab" key={JSON.stringify(tab)}>
-          <button role="tab" title={name} aria-selected={active} tabIndex={active?0:-1} onClick={()=>choose(tab)}
+          <button role="tab" title={name} aria-selected={active} tabIndex={active?0:-1} onClick={()=>choose(tab)} onContextMenu={e=>{e.preventDefault();show(tab)}}
             onKeyDown={e=>{
               if(e.key==="Delete"){e.preventDefault();close(tab);return}
               if(e.key!=="ArrowLeft" && e.key!=="ArrowRight")return;
@@ -50,10 +60,16 @@ export function TabRow({pane,rows,first,last,choose,close,add,label}:{
             {tab.kind==="thread"?<Logo agent={tab.agent}/>:<Icon of={tab.kind==="page" && tab.page==="inbox"?"inbox":tab.kind==="page"&&tab.page==="changes"?"changes":tab.kind==="terminal"?"command":"box"}/>}
             <span class="frame-name">{name}</span><Mark state={owner(tab,rows)?.state}/>
           </button>
+          {active&&<button aria-label={"Options for "+name} aria-expanded={!!menu} onClick={()=>show(tab)}>⋯</button>}
           <button aria-label={"Close "+name} tabIndex={-1} onClick={()=>close(tab)}><Icon of="close"/></button>
         </div>
       })}
       <button class="frame-icon" aria-label={"Add to "+label} onClick={add}><Icon of="plus"/></button>
     </div>{last}
+    {menu&&<div ref={popup} class="pane-menu" role="group" aria-label="Split tab" onKeyDown={e=>{
+      if(e.key==="Escape"){e.stopPropagation();show(undefined);list.current?.querySelector<HTMLElement>("[aria-selected=true]")?.focus()}
+    }}>
+      {(["beside","below"] as const).map(dir=><button onClick={()=>{split(menu,dir);show(undefined)}}>Split {dir}</button>)}
+    </div>}
   </div>
 }

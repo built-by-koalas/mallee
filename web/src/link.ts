@@ -13,6 +13,7 @@ export type Status =
   | { at: "key"; why?: string };
 
 export interface Link {
+  pane?(hears:Hears, signal:AbortSignal):Link;
   ask<M extends Method>(method: M, params: Calls[M]["params"], key?: string): Promise<Told<M>>;
   /** Puts a picture or a file into a thread's box: see `Added` in wire.ts. Nothing is sent. */
   add(thread: ThreadId | "new", file: File): Promise<Uploaded>;
@@ -44,7 +45,7 @@ const AGAIN = 20;
 
 /** `keys`: tried in turn until one is taken, which `good` hears. `tab`: its name, the same after a reload, so that what this
  *  tab had open before gives way to it; `anew`: another one. */
-export function connect(keys: string[], tab: (anew: boolean) => string, good: (key: string) => void): Connect {
+export function connect(keys: string[], tab: (anew: boolean) => string, good: (key: string) => void, signal?: AbortSignal): Connect {
   return (hears) => {
     let key = keys.shift() ?? "";
     let stream: string | undefined;
@@ -73,6 +74,8 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
      *  no key that is here helps. */
     async function follow(): Promise<"again" | "key" | "stopped"> {
       const stop = new AbortController();
+      const cancel=()=>stop.abort();
+      signal?.addEventListener("abort",cancel);
       let silent = setTimeout(() => stop.abort(), SILENT);
       let why: string | undefined;
       let from: number | undefined;
@@ -108,17 +111,19 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
         // It went away, or nothing came for too long: the same to the person, and tried again.
       } finally {
         clearTimeout(silent);
+        signal?.removeEventListener("abort",cancel);
         stop.abort();
         if (from !== undefined && Date.now() - from > STOOD) tries = 0;
-        lost(why);
+        if(!signal?.aborted)lost(why);
       }
       return stopped ? "stopped" : "again";
     }
 
     async function run(): Promise<void> {
       hears.status({ at: "connecting" });
-      for (;;) {
+      while(!signal?.aborted) {
         const how = await follow();
+        if(signal?.aborted)return;
         if (how !== "again") {
           if (how === "stopped") keys.length = 0;
           if (keys.length === 0) {
@@ -142,11 +147,14 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
     }
 
     // A computer that wakes, or a window looked at again, need not wait.
-    addEventListener("online", () => rests || wake());
-    document.addEventListener("visibilitychange", () => document.hidden || rests || wake());
+    signal?.addEventListener("abort",()=>wake(),{once:true});
+    const lifetime=signal?{signal}:{};
+    addEventListener("online", () => rests || wake(),lifetime);
+    document.addEventListener("visibilitychange", () => document.hidden || rests || wake(),lifetime);
     void run();
 
     return {
+      pane:(next,until)=>connect([key],()=>crypto.randomUUID(),good,until)(next),
       async picture(id) {
         const got = await fetch(`/api/file/${id}`, { headers: { "x-mallee-key": key }, cache: "no-store" }).catch(() => undefined);
         return got?.ok ? got.blob() : undefined;

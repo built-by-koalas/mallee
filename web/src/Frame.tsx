@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Does } from "./App.tsx";
+import { layout } from "./panes.ts";
 import { useLeader } from "./lead.ts";
 import { move } from "./motion.ts";
 import { Icon } from "./Marks.tsx";
@@ -16,7 +17,7 @@ import "./frame.css";
 type Action = Calls["pane_action"]["params"]["action"];
 type Props = {
   world:World; route:Route; does:Does; up:boolean; narrow:boolean;
-  conversation:(thread:string)=>ComponentChildren;begin:(project:string|undefined)=>ComponentChildren;
+  conversation:(thread:string,second:boolean)=>ComponentChildren;begin:(project:string|undefined)=>ComponentChildren;
   content:(name:string)=>ComponentChildren;
 };
 
@@ -27,7 +28,8 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const [error,fail]=useState("");
   const [state,display]=useState<{checkout:string;panes:Panes}>();
   const [right,focusRight]=useState(false);
-  const [wide,resize]=useState(innerWidth);
+  const [{wide,high},resize]=useState({wide:innerWidth,high:innerHeight});
+  const [zoom,zoomIn]=useState(false);
   const [chooser,choosePage]=useState(false);
   const [reload,refresh]=useState(0);
   const [focus,focusMode]=useState(false);
@@ -39,16 +41,20 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const selected=owner(active,rows);
   const requested=route.at==="thread" || route.at==="changes" ? route.thread : world.open?.thread;
   const address=selected?.address ?? requested;
-  const visible=sidebar&&!focus;
+  const visible=sidebar&&!focus&&!zoom;
+  const room={unit:"pixels" as const,width:Math.max(0,wide-(visible&&!narrow?288:0)),height:high};
   const single=narrow || wide-(visible?288:0)<860;
   const opened=!!panes?.right_open&&!focus;
-  const showRight=opened && (!single || right);
-  const showLeft=!single || !showRight;
+  const showRight=opened && (zoom?right:!single||right);
+  const showLeft=zoom?!right:!single||!showRight;
+  const drawing=layout(panes,room.width,high,!single&&opened,opened);
+  const primary=panes?.left.panes[0];
+  const primaryId=owner(primary?.tabs[primary.current],rows)?.address;
   const root=useRef<HTMLDivElement>(null);
   const ask=does.ask;
 
   useEffect(()=>{
-    const change=()=>resize(innerWidth);
+    const change=()=>resize({wide:innerWidth,high:innerHeight});
     addEventListener("resize",change);
     return ()=>removeEventListener("resize",change);
   },[]);
@@ -86,7 +92,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     state?.checkout ?? rows.find(r=>r.thread?.cwd===local.get("frame-checkout"))?.thread?.cwd ??
     rows.find(r=>r.project)?.project ?? "koala";
   const restore=(p:Panes)=>{
-    const pane=p.left.panes[p.left.front];
+    const pane=p.left.panes[0];
     const id=owner(pane?.tabs[pane.current],rows)?.address;
     if(id && id!==world.open?.thread)does.open(id,false);
   };
@@ -110,34 +116,66 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     }
   },[route,up,loaded,route.at==="thread"||route.at==="changes"?key?.id:undefined]);
   function toggleSide(value:boolean){
-    focusMode(false);
+    zoomIn(false);focusMode(false);
     show(value);
     if(!narrow)local.set("frame-side",value?"shown":"hidden");
   }
   function toggleRight(value:boolean){
-    focusMode(false);
+    zoomIn(false);focusMode(false);
     focusRight(value);
     change(checkout,{action:"right",open:value});
   }
+  function activate(toRight:boolean,index:number,takeFocus=false){
+    if(!panes)return;
+    const side=toRight?panes.right:panes.left;
+    const p=side.panes[index];
+    const t=p?.tabs[p.current];
+    if(right!==toRight||side.front!==index)zoomIn(false);
+    focusRight(toRight);
+    const land=()=>requestAnimationFrame(()=>{
+      const side=toRight?"aside":"main";
+      root.current?.querySelector<HTMLElement>(side+' section[data-pane="'+index+'"] [aria-selected=true]')?.focus();
+    });
+    if(t&&side.front!==index){
+      // The next key belongs to this pane even while the server saves the selection.
+      display({checkout,panes:{...panes,[toRight?"right":"left"]:{...side,front:index}}});
+      change(checkout,{action:"open",tab:t});
+    }
+    if(takeFocus)land();
+  }
+  function split(tab:PaneTab,split:"beside"|"below"){
+    zoomIn(false);
+    change(checkout,{action:"split",split,tab,room},p=>{
+      focusRight(p.right.panes.length===2 && p.right.panes.some(p=>p.tabs.some(t=>JSON.stringify(t)===JSON.stringify(tab))));
+      choosePage(false);
+    });
+  }
   function choose(tab:PaneTab){
+    zoomIn(false);
     choosePage(false);
     const id=owner(tab,rows)?.address;
-    if(id){does.go({at:"thread",thread:id});return}
+    if(id){
+      if(panes?.left.panes.length===2 && (active?.kind==="chooser" || panes.left.panes[1]?.tabs.some(t=>owner(t,rows)?.address===id))){
+        change(checkout,{action:"open",tab});focusRight(false);return;
+      }
+      does.go({at:"thread",thread:id});return;
+    }
     if(tab.kind==="page"){
       const at=tab.page;
       if(at==="changes" && address){does.go({at,thread:address});return}
       if(at==="usage"||at==="apps"||at==="inbox"||at==="machines"){does.go({at});return}
     }
     change(checkout,{action:"open",tab});
-    focusRight(tab.kind!=="begin" && tab.kind!=="thread" && tab.kind!=="step" && tab.kind!=="setup");
+    focusRight(tab.kind!=="chooser" && tab.kind!=="begin" && tab.kind!=="thread" && tab.kind!=="step" && tab.kind!=="setup");
   }
   function close(tab:PaneTab){
+    zoomIn(false);
     change(checkout,{action:"close",tab},p=>{
       const side=p.right_open && right?p.right:p.left;
       const pane=side.panes[side.front];
       const next=pane?.tabs[pane.current];
       const id=owner(next,rows)?.address;
-      if(id)does.go({at:"thread",thread:id},true);
+      if(id)restore(p);
       else if(next?.kind==="page" && (next.page==="usage"||next.page==="inbox"||next.page==="apps"||next.page==="machines"))does.go({at:next.page},true);
       else if(!p.right_open && address)does.go({at:"thread",thread:address},true);
       requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>((side===p.right?"aside":"main")+" [aria-selected=true]")?.focus());
@@ -164,7 +202,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   function select(r:SideRow){
     if(narrow)show(false);
     if(r.kind==="new")does.go({at:"new",project:rows.find(p=>p.kind==="project"&&p.project===r.project)?.name??r.project});
-    else if(r.kind==="thread"&&r.address)does.go({at:"thread",thread:r.address});
+    else if(r.kind==="thread"&&r.thread)choose({kind:"thread",...r.thread});
     else if(r.kind==="run")choose({kind:"run",run:r.id.slice(4)});
     else if(r.kind==="note"||r.kind==="design")choose({kind:r.kind,name:r.name});
   }
@@ -174,9 +212,9 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   },[selected?.address,group,visible]);
   const pointer=useRef(false);
   const onRight=right&&showRight;
-  const pane=onRight?other:left;
+  const pane=onRight?(drawing.right.length===1?drawing.right[0]:other):(drawing.left.length===1?drawing.left[0]:left);
   const tab=onRight?current:active;
-  const at:ActionWhere={checkout,sides:single?1:2,...(tab&&{tab}),
+  const at:ActionWhere={checkout,room,sides:single?1:2,...(tab&&{tab}),
     ...(selected?.thread?.cwd===checkout&&{thread:selected.thread})};
   useEffect(()=>{
     if(!up||!loaded)return;
@@ -186,17 +224,18 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       if("error" in reply)fail(reply.error);else list(reply.result);
     });
     return ()=>{done=true};
-  },[up,catalog,checkout,tab,active,single,opened]);
+  },[up,catalog,checkout,tab,active,single,opened,room.width,high]);
   function escape(){
-    if(narrow&&visible)show(false);
+    if(zoom)zoomIn(false);
+    else if(narrow&&visible)show(false);
     else if(focus)focusMode(false);
     else if(document.activeElement?.closest(".frame-side"))root.current?.querySelector<HTMLElement>("main textarea, main [role=tab]")?.focus();
     else if(single&&showRight)focusRight(false);
     else return false;
     return true;
   }
-  const localThread=up && world.open?.state?.machine===world.host && world.open?.state?.cwd && selected?.thread?.cwd===checkout &&
-    world.open?.thread===address && !world.open?.asked && !world.open?.refused ? address : undefined;
+  const localThread=up && world.open?.state?.machine===world.host && world.open?.state?.cwd && state?.checkout===checkout &&
+    world.open?.thread===primaryId && !world.open?.asked && !world.open?.refused ? primaryId : undefined;
   async function shell(){
     if(!localThread){fail("Open a local conversation first.");return}
     const id=crypto.randomUUID();
@@ -209,18 +248,29 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     fail("");
     const action=actions.find(a=>a.id===id);
     if(!action)return;
+    if(id==="pane.zoom"||id==="workspace.zoom"){zoomIn(!zoom);return}
     if(id==="workspace.right_sidebar"){
       if(single&&opened)focusRight(!showRight);else toggleRight(!opened);
       return;
     }
     if(!action.screen){
       order.current=order.current.then(async()=>{
-        const result=await ask("do",{at,id,...(action.target&&{target:action.target})});
+        // The binding may have been drawn before a rapid switch of panes.
+        let target=action.target;
+        if(id==="pane.close_document" || id==="pane.split_right" || id==="pane.split_down"){
+          const fresh=await ask("actions",{at});
+          if("error" in fresh){fail(fresh.error);return}
+          target=fresh.result.find(a=>a.id===id)?.target??null;
+        }
+        const result=await ask("do",{at,id,...(target&&{target})});
         if("error" in result){fail(result.error);return}
         if(Array.isArray(result.result)){toggleSide(true);setRows(result.result);return}
         const p=result.result.panes;
         display({checkout,panes:p});
-        if(id==="pane.close_document"){
+        zoomIn(false);
+        if(id==="pane.split_right"||id==="pane.split_down"){
+          choosePage(false);focusRight(onRight);
+        }else if(id==="pane.close_document"){
           if(!onRight)restore(p);
           if(!p.right_open)focusRight(false);
         }else{
@@ -245,11 +295,19 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
         if(next)choose(next);else fail("There’s no tab there.");
         return;
       }
-      case "pane.left":case "pane.right":case "pane.next_pane":{
-        const to=id==="pane.next_pane"?!onRight:id==="pane.right";
-        if(!opened||to===onRight){fail("There’s no pane there.");return}
-        focusRight(to);
-        requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>((to?"aside":"main")+" [aria-selected=true]")?.focus());return;
+      case "pane.left":case "pane.up":case "pane.down":case "pane.right":case "pane.next_pane":{
+        if(!panes)return;
+        const side=onRight?panes.right:panes.left;
+        const vertical=id==="pane.up"||id==="pane.down";
+        const next=id==="pane.next_pane";
+        const forward=id==="pane.right"||id==="pane.down"||next;
+        const index=side.front+(forward?1:-1);
+        if((next||vertical===(side.split==="below"))&&side.panes[index])activate(onRight,index,true);
+        else if(next)activate(opened&&!onRight,0,true);
+        else if(!vertical && forward&&!onRight&&opened)activate(true,0,true);
+        else if(!vertical&&!forward&&onRight)activate(false,panes.left.panes.length-1,true);
+        else if(id==="pane.left"&&!onRight)run("pane.enter_sidebar");
+        return;
       }
       case "pane.all_documents":choosePage(true);toggleRight(true);return;
       case "pane.new_tab":
@@ -259,7 +317,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
         if(!visible)toggleSide(true);
         requestAnimationFrame(()=>root.current?.querySelector<HTMLButtonElement>(".frame-search .row")?.click());return;
       case "workspace.agent":{
-        const button=root.current?.querySelector<HTMLButtonElement>("main .dock [data-switch]");
+        const button=root.current?.querySelector<HTMLButtonElement>("main [data-current=true] .dock [data-switch]");
         if(button){button.click();return}
         fail("Open an agent with a model picker first.");return;
       }
@@ -282,29 +340,73 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   useLayoutEffect(()=>{
     if(pointer.current && showRight)move(root.current?.querySelector("aside"),{transform:single?"translateX(24px)":"translateX(100%)",opacity:0},single?200:220,single?undefined:"cubic-bezier(0.32,0.72,0,1)",true);
   },[showRight]);
+  useLayoutEffect(()=>{
+    if(!pointer.current)return;
+    for(const el of root.current?.querySelectorAll(".frame-pane:nth-child(2)")??[]){
+      const below=el.parentElement?.dataset["split"]==="below";
+      move(el,{clipPath:below?"inset(0 0 100% 0)":"inset(0 100% 0 0)"},200,undefined,true);
+    }
+  },[drawing.left.length,drawing.right.length]);
   const sideButton=<button class="frame-icon" aria-label={visible?"Hide sidebar":"Show sidebar"} onClick={()=>toggleSide(!visible)}><Icon of="sidebar"/></button>;
   const end=<button class="frame-icon" aria-label={showRight?"Close the right side":"Open the right side"} onClick={()=>toggleRight(!showRight)}><Icon of="work"/></button>;
-  const page=route.at==="build"||route.at==="start"?route.at:current?.kind==="page"&&typeof current.page==="string"?current.page:current?.kind;
-  return <div ref={root} data-new-layout="" data-single={single} data-focus={right?"right":"left"}>
-    {visible && <Projects rows={rows} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
-      select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
-    <main hidden={!showLeft||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"} onFocusIn={()=>focusRight(false)}>
-      <TabRow label="Conversations" first={sideButton} pane={left} rows={rows} choose={choose} close={close}
-        add={()=>does.go({at:"new",...(selected?.project&&{project:selected.project})})}
-        last={<>{!onRight&&normalLabel}<button class="frame-icon" aria-label="Focus" aria-pressed={focus} onClick={()=>focusMode(!focus)}><Icon of="expand"/></button>{!showRight&&end}</>}/>
-      {active?.kind==="begin" ? begin(active.project??undefined) : address && world.open?.thread===address ? conversation(address) : !address && <button class="frame-new" onClick={()=>does.go({at:"new"})}>New thread</button>}
-    </main>
-    {opened && <aside hidden={!showRight||narrow&&visible} class="main" aria-label={title(current,rows)} onFocusIn={()=>focusRight(true)}>
-      <TabRow label="Tools" first={single&&<><button class="frame-icon" aria-label="Back to the agent" onClick={()=>focusRight(false)}><Icon of="back"/></button>{sideButton}</>}
-        pane={other} rows={rows} choose={choose} close={close} add={()=>choosePage(true)} last={<>{onRight&&normalLabel}{end}</>}/>
-      {chooser||!page ? <div class="frame-pages">
+  function tools(current:PaneTab|undefined,front:boolean){
+    const page=front&&(route.at==="build"||route.at==="start")?route.at:current?.kind==="page"&&typeof current.page==="string"?current.page:current?.kind;
+    return (front&&chooser)||!page||page==="new" ? <div class="frame-pages">
         {localThread&&<button onClick={()=>void shell()}>Shell</button>}
         {address&&<button onClick={()=>does.go({at:"changes",thread:address})}>Changes</button>}
         {["Inbox","Apps","Usage","Machines","Notes","Designs"].map(name=><button key={name} onClick={()=>visit(name.toLowerCase())}>{name}</button>)}
       </div> : current?.kind==="terminal" ? localThread
         ? <TerminalPane key={current.tab} tab={current.tab} thread={localThread} ask={ask}/>
         : <p class="frame-new">Open a local conversation to use this terminal.</p>
-      : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>}
+      : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>;
+  }
+  function chat(t:PaneTab|undefined){
+    const id=owner(t,rows)?.address;
+    if(t?.kind==="chooser")return <div class="frame-pages">
+      <button onClick={()=>does.go({at:"new",...(selected?.project&&{project:selected.project})})}>New thread</button>
+      {rows.filter(r=>r.thread?.cwd===checkout&&r.address!==primaryId).map(r=>
+        <button key={r.id} onClick={()=>select(r)}>{r.name}</button>)}
+    </div>;
+    if(t?.kind==="begin")return begin(t.project??undefined);
+    if(id&&id!==primaryId)return conversation(id,true);
+    if(id&&id===world.open?.thread)return conversation(id,false);
+    return !t&&<button class="frame-new" onClick={()=>does.go({at:"new"})}>New thread</button>;
+  }
+  function sections(toRight:boolean){
+    const side=toRight?panes?.right:panes?.left;
+    const items=toRight?drawing.right:drawing.left;
+    return items.map((p,i)=>{
+      const front=items.length===1||i===side?.front;
+      const target=items.length===1?side?.front??0:i;
+      const t=p.tabs[p.current];
+      const focused=front&&toRight===onRight;
+      const first=i===0||zoom, last=i===items.length-1||zoom;
+      const back=single&&toRight&&<button class="frame-icon" aria-label="Back to the agent" onClick={()=>{zoomIn(false);focusRight(false)}}><Icon of="back"/></button>;
+      return <section key={i} data-pane={target} data-current={focused} hidden={zoom&&!front}
+        class="main frame-pane" aria-label={title(t,rows)}
+        onFocusIn={()=>activate(toRight,target)} onPointerDown={()=>activate(toRight,target)}>
+        <TabRow label={toRight?"Tools":"Conversations"} first={first&&!zoom&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
+          pane={p} rows={rows} choose={choose} close={close} split={split}
+          add={()=>toRight?choosePage(true):does.go({at:"new",...(selected?.project&&{project:selected.project})})}
+          last={<>{focused&&normalLabel}
+            {zoom?focused&&<button class="frame-unzoom" onClick={()=>zoomIn(false)}>Zoomed</button>:last&&<>
+              {!toRight&&<button class="frame-icon" aria-label="Focus" aria-pressed={focus} onClick={()=>focusMode(!focus)}><Icon of="expand"/></button>}
+              {(toRight||!showRight)&&end}
+            </>}
+          </>}/>
+        {toRight?tools(t,front):chat(t)}
+      </section>
+    });
+  }
+  return <div ref={root} data-new-layout="" data-single={single} data-focus={right?"right":"left"}>
+    {visible && <Projects rows={rows} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
+      select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
+    <main hidden={!showLeft||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
+      style={drawing.across!==undefined&&!zoom?{flex:"0 0 "+drawing.across+"px"}:{}} data-split={panes?.left.split}>
+      {sections(false)}
+    </main>
+    {opened&&<aside hidden={!showRight||narrow&&visible} class="main" aria-label={title(current,rows)} data-split={panes?.right.split}>
+      {sections(true)}
     </aside>}
     {menu&&<div class="leader" role="dialog" aria-label={menuTitle} onMouseDown={e=>e.preventDefault()}>
       <span class="hidden" role="status">{menuTitle} {groups.keys().next().value}</span>

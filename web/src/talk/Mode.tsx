@@ -50,8 +50,12 @@ export function turnTo(on: boolean): void {
 }
 
 /** The writing line, where it has the keyboard of itself: in Canvas, and not on a touch screen. */
-export function toLine(): void {
-  if (canvas() && !matchMedia("(pointer: coarse)").matches) document.querySelector<HTMLElement>(".dock textarea")?.focus({ preventScroll: true });
+function reading(target:EventTarget|null) {
+  return (target instanceof Element && target.closest(".frame-pane")) || document.querySelector("main .frame-pane[data-current=true]") || document;
+}
+
+export function toLine(target:EventTarget|null=document.activeElement): void {
+  if (canvas() && !matchMedia("(pointer: coarse)").matches) reading(target).querySelector<HTMLElement>(".dock textarea")?.focus({ preventScroll: true });
 }
 
 export const mac = /Mac|iP(hone|ad)/.test(navigator.platform);
@@ -64,15 +68,15 @@ addEventListener("keydown", (e) => {
     turnTo(!canvas());
   } else if (canvas() && goesToLine(pressed(e)) && (e.target === document.body || (e.target instanceof Element && e.target.matches(".log .scroll")))) {
     e.preventDefault();
-    document.querySelector<HTMLElement>(".dock textarea")?.focus();
+    reading(e.target).querySelector<HTMLElement>(".dock textarea")?.focus();
   }
 });
 addEventListener("click", (e) => {
-  if (e.target instanceof Element && e.target.matches(".log .scroll, .log .column, .dock, .dock .box") && getSelection()?.isCollapsed) toLine();
+  if (e.target instanceof Element && e.target.matches(".log .scroll, .log .column, .dock, .dock .box") && getSelection()?.isCollapsed) toLine(e.target);
 });
 // Words written while reading further up bring you to the line.
 addEventListener("input", (e) => {
-  if (canvas() && e.target instanceof Element && e.target.matches(".dock textarea")) document.querySelector<HTMLElement>(".log .end")?.click();
+  if (canvas() && e.target instanceof Element && e.target.matches(".dock textarea")) reading(e.target).querySelector<HTMLElement>(".log .end")?.click();
 });
 
 /** Draws again at a change of layout, or of what tui.toml says of it. */

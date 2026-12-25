@@ -81,6 +81,10 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
   // The button that had the keyboard is gone, or can't be pressed any more: it goes on in the box. A finger's keyboard
   // would only cover the page.
   const dock = useRef<HTMLDivElement>(null);
+  const owns = (e: KeyboardEvent) => {
+    const pane=dock.current?.closest(".frame-pane");
+    return !pane || (e.target===document.body ? pane.matches("[data-current=true]") : e.target instanceof Node && pane.contains(e.target));
+  };
   const had = useRef<Element | undefined>(undefined);
   useEffect(() => {
     // (pressed elsewhere, also on nothing that takes the focus: the person has gone on)
@@ -107,7 +111,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     if (!can) return;
     // The same in the terminal, also on a Mac. Print stays in the browser's menu.
     const key = (e: KeyboardEvent): void => {
-      if (e.key.toLowerCase() !== "p" || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || document.querySelector("dialog[open]")) return;
+      if (!owns(e) || e.key.toLowerCase() !== "p" || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || document.querySelector("dialog[open]")) return;
       e.preventDefault();
       if (!e.repeat) setSwitches((was) => !was);
     };
@@ -127,7 +131,7 @@ export function Composer({ open, desk, ask, up, name, failed, switcher: made, ..
     escaped.current = -Infinity;
     const key = (e: KeyboardEvent): void => {
       if (e.key !== "Escape" || e.repeat || e.isComposing) return;
-      const here = e.target === document.body || (e.target instanceof Element && e.target.closest(".dock, .log") !== null);
+      const here = owns(e) && (e.target === document.body || (e.target instanceof Element && e.target.closest(".dock, .log") !== null));
       const now = performance.now();
       const twice = here && !e.defaultPrevented && !document.querySelector("dialog[open]") && now - escaped.current < 1000;
       escaped.current = !here || e.defaultPrevented ? -Infinity : twice ? -Infinity : now;

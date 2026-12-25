@@ -37,13 +37,14 @@ export function useLeader(bindings:Bindings) {
   useLayoutEffect(()=>{
     const mac=resolveOs(undefined)==="mac";
     let g=0, escape=-Infinity;
-    let caret:[number,number]|undefined;
+    const carets=new WeakMap<HTMLTextAreaElement,[number,number]>();
     function key(e:KeyboardEvent){
       const b=latest.current;
       b.pointer.current=false;
       if(e.isComposing||e.keyCode===229||["Dead","Process","Alt","Shift","Control","Meta","AltGraph"].includes(e.key))return;
       if(document.querySelector("dialog[open]"))return;
       const el=e.target instanceof HTMLElement?e.target:undefined;
+      const pane=el?.closest(".frame-pane")??document.querySelector("main .frame-pane[data-current=true]")??document;
       const field=el?.closest("textarea,input,select,[contenteditable]");
       const shell=el?.closest(".xterm");
       const name=keyName(e);
@@ -87,23 +88,25 @@ export function useLeader(bindings:Bindings) {
       if(mac&&name==="⌘K"){take();byId("workspace.find");return}
       if(mac&&name==="⌃R"){take();byId("workspace.review");return}
       if(name==="F1"){take();show("all");return}
+      if(name==="Escape"&&el?.closest(".pane-menu"))return;
       if(name==="Escape"&&b.escape()){take();return}
       if(name==="Tab" && el?.closest("aside") && !field && !el.closest("[role=tablist]")){
         take();byId(e.shiftKey?"pane.previous_tab":"pane.next_tab");return
       }
       if(!b.vim||!lettersOn())return;
       if(name==="Escape" && !e.repeat && el instanceof HTMLTextAreaElement && el.closest("main .dock")){
-        caret=[el.selectionStart,el.selectionEnd];
+        carets.set(el,[el.selectionStart,el.selectionEnd]);
         escape=e.timeStamp;
         read(true);
-        const log=el.closest("main")?.querySelector<HTMLElement>(".log,.scroll");
+        const log=pane.querySelector<HTMLElement>(".log,.scroll");
         if(log){log.tabIndex=-1;log.focus({preventScroll:true})}else el.blur();
         // Composer must still see the first Escape for its double-Escape stop.
         return;
       }
       if(!reading.current||field||el?.closest("aside,nav"))return;
       if(name==="Escape" && e.timeStamp-escape<1000)return;
-      const box=document.querySelector<HTMLTextAreaElement>("main .dock textarea");
+      const box=pane.querySelector<HTMLTextAreaElement>(".dock textarea");
+      const caret=box&&carets.get(box);
       if(name==="i"||name==="a"){
         take();read(false);box?.focus({preventScroll:true});if(caret)box?.setSelectionRange(...caret);return;
       }
@@ -115,13 +118,13 @@ export function useLeader(bindings:Bindings) {
       g=name==="g"&&!twice?e.timeStamp:0;
       if(twice&&(name==="t"||name==="T")){take();byId(name==="t"?"pane.next_tab":"pane.previous_tab");return}
       if(name==="⌃D"||name==="⌃U"){
-        take();const log=document.querySelector<HTMLElement>("main .scroll");
+        take();const log=pane.querySelector<HTMLElement>(".scroll");
         if(log)log.scrollBy(0,log.clientHeight*(name==="⌃D"?0.5:-0.5));return
       }
       if(!["j","k","g","G","h","l","Enter"].includes(name))return;
       take();
       if(name==="g"&&!twice)return;
-      const parts=[...document.querySelectorAll<HTMLElement>("main .column .person,main .column .prose:not(.person .prose)")].filter(p=>p.checkVisibility());
+      const parts=[...pane.querySelectorAll<HTMLElement>(".column .person,.column .prose:not(.person .prose)")].filter(p=>p.checkVisibility());
       const i=parts.findIndex(p=>p===el);
       if(name==="Enter"||name==="l"||name==="h"){
         parts[i]?.querySelector<HTMLButtonElement>(name==="h"?"button[aria-expanded=true]":"button")?.click();return;

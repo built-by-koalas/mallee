@@ -13,8 +13,8 @@ import { Frame } from "./Frame.tsx";
 import { Shell } from "./Shell.tsx";
 import { Apps } from "./Apps.tsx";
 import { Usage } from "./usage/Usage.tsx";
-import type { Link, Status } from "./link.ts";
-import { mayWrite, NEW, type Desk, type Held, type Start as Params } from "./desk.ts";
+import type { Hears, Link, Status } from "./link.ts";
+import { mayWrite, NEW, Desk, type Held, type Start as Params } from "./desk.ts";
 import { nameOf, type Came } from "./list.ts";
 import { Glyph, Icon, Live, Logo } from "./Marks.tsx";
 import { New } from "./New.tsx";
@@ -38,7 +38,8 @@ import { Copy, Unsaid } from "./Unsaid.tsx";
 import { offered } from "./switch/logic.ts";
 import type { Switcher } from "./switch/Panel.tsx";
 import type { Row, ThreadId } from "./wire.ts";
-import { endedEarly, find, type Open, type World, unasked } from "./world.ts";
+import { session } from "./store.ts";
+import { apply, ask, refuse, endedEarly, find, type Open, type World, unasked } from "./world.ts";
 
 export interface Shown {
   world: World;
@@ -53,6 +54,7 @@ export interface Shown {
 }
 
 export interface Does {
+  pane?(hears:Hears,signal:AbortSignal):Link|undefined;
   /** `instead`: Back doesn't come to the page that is left. */
   go(to: Route, instead?: boolean): void;
   /** "Go on" for one that ended early, from the inbox. */
@@ -122,7 +124,9 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       <Live.Provider value={up}>
       <Day frame={!!world.newLayout} ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       {world.newLayout ? <>
-        <Frame {...{world, route, does, up, narrow}} conversation={id => <Page {...{world,now,does,up}} thread={id} />}
+        <Frame {...{world, route, does, up, narrow}} conversation={(id,second) => second
+          ? <SecondConversation key={id} parent={does} thread={id} now={now}/>
+          : <Page {...{world,now,does,up}} thread={id} />}
           begin={project => <New project={project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />}
           content={page => page === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.at === "inbox" ? route.thread : undefined} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : page === "changes" && open ? <Work {...(onSay && {onSay})} thread={open.thread} title={row ? nameOf(row) : (open.state?.title ?? "")} ask={does.ask} up={up && !open.asked} mark={JSON.stringify(open.state?.files ?? [])} {...(route.at==="changes" && route.file !== undefined && {file:route.file})} />
@@ -206,6 +210,53 @@ function Beside({ talk, files }: { /** undefined: a narrow window, where the wor
       )}
       right={files && <div class="beside-in" ref={right}>{files}</div>} />
   );
+}
+
+// Each stream can have one open conversation. Never send from pane two on pane one's link.
+function SecondConversation({parent,thread,now}:{parent:Does;thread:string;now:number}){
+  const [view,set]=useState<{world:World;does:Does;up:boolean}>();
+  const [error,fail]=useState("");
+  useEffect(()=>{
+    const controller=new AbortController();
+    let world:World={}, up=false, ready=false;
+    const draw=()=>{if(ready&&!controller.signal.aborted)set({world,does,up})};
+    const open=(id:string,take:boolean)=>{
+      if(controller.signal.aborted || !link)return;
+      world=ask(world,id);
+      const ticket=world.asks;
+      draw();
+      void link.ask("open",{thread:id,...(take&&{take:true})}).then(result=>{
+        if("error" in result){world=refuse(world,ticket,result);draw()}
+      });
+    };
+    const link=parent.pane?.({
+      status(status){
+        if(controller.signal.aborted)return;
+        up=status.at==="up";
+        if(up)open(thread,false);
+        draw();
+      },
+      line(line){
+        if(controller.signal.aborted)return;
+        world=apply(world,line);
+        const current=world.open;
+        if(line.event==="opened"&&current&&!current.asked)void desk.load(current.thread);
+        if(line.event==="send_failed")desk.failed(line.thread??thread,line.error,line.key,line.typed);
+        if(current)desk.look(current,endedEarly(current,find(world.threads,current.thread)));
+        draw();
+      }
+    },controller.signal);
+    if(!link){fail("A second conversation needs a live connection.");return}
+    const key="mallee-pane-"+thread;
+    const desk=new Desk(link.ask,draw,{read:()=>session.get(key),write:text=>session.set(key,text)},link.add);
+    const does:Does={ask:link.ask,desk,open,retry:()=>link.retry(),go:parent.go,goOn:parent.goOn,start:parent.start,glance:parent.glance};
+    ready=true;
+    draw();
+    return ()=>{desk.flush();controller.abort()};
+  },[parent,thread]);
+  if(error)return <p role="alert">{error}</p>;
+  if(!view?.world.open)return <p role="status">Opening conversation…</p>;
+  return <Page {...view} now={now} thread={thread}/>;
 }
 
 function Page({ world, now, does, thread, up, works }: { world: World; now: number; does: Does; thread: ThreadId; up: boolean; works?: { open: boolean; turn(): void } }) {
