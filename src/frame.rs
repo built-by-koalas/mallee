@@ -2,6 +2,7 @@
 mod begin;
 mod picker;
 mod focus;
+mod decision;
 use mallee::api::{actions::Focus, offers::PaneSide as OfferSide};
 use mallee::api::offers::{Offer, Opens};
 use crate::{App, Overlay, pages, view};
@@ -23,6 +24,7 @@ use std::{sync::mpsc, time::Duration};
 
 enum Request {
     Refresh,
+    Answer(Box<Command>),
     Mode(String),
     Place(bool, u16, u16),
     Shell,
@@ -35,6 +37,7 @@ enum Request {
     Fold(String, bool),
 }
 struct Snapshot {
+    question: Option<decision::Question>,
     mode: crate::tui::Mode,
     rows: Vec<Row>,
     panes: Panes,
@@ -86,6 +89,10 @@ impl Worker {
                     let mut mode = None;
                     let mut busy = None;
                     let panes = match request {
+                        Request::Answer(command) => {
+                            backend.execute(*command)?;
+                            backend.panes(&root, None)?.0
+                        }
                         Request::Launch(opens) => {
                             let tab = backend.open_offer(&root, opens)?;
                             backend.pane_action(&root, Action::Open { tab })?
@@ -185,7 +192,12 @@ impl Worker {
                             }
                         }
                     }
-                    Ok(Snapshot { mode, rows, panes, actions, shells, conversations, editors, busy, launched })
+                    let question = if !shells.is_empty() && let Some(t) = &at.thread
+                        && rows.iter().any(|r| r.kind == Kind::Thread && r.thread.as_ref() == Some(t) && r.state == Some(State::Asks))
+                    {
+                        decision::waiting(&mut backend, t)?
+                    } else { None };
+                    Ok(Snapshot { question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
                 let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty()) {
                     Duration::from_millis(500)
@@ -212,6 +224,8 @@ enum Target {
     ChooseFocus(Focus),
     File(usize),
     Strip(bool),
+    Answer(usize),
+    SendAnswer,
     Search,
     Inbox,
     Koala,
@@ -232,6 +246,7 @@ pub(super) struct Window {
     worker: Option<Worker>,
     data: Option<Snapshot>,
     focus: focus::State,
+    decision: decision::Draft,
     hidden: bool,
     opening: Option<String>,
     begun: Option<(String, mallee::api::ThreadKey)>,
@@ -357,6 +372,7 @@ impl App {
             let data = match reply {
                 Ok(d) => d,
                 Err(e) => {
+                    self.decision_failed(&e);
                     if self.frame.pending_shell { self.frame.focus.mode = None; }
                     self.frame.pending_shell = false;
                     self.frame.opening = None;
@@ -502,6 +518,7 @@ impl App {
             self.frame.data = Some(data);
         }
         self.poll_review();
+        self.update_decision();
         self.poll_tabs();
         self.begin_tick();
     }
@@ -599,6 +616,8 @@ impl App {
             Target::ChooseFocus(mode) => self.set_frame_focus(mode),
             Target::File(i) => self.review_file(i),
             Target::Strip(strip) => self.focus_strip(strip),
+            Target::Answer(i) => self.choose_answer(i),
+            Target::SendAnswer => self.submit_decision(),
             Target::Model(id, i) => {
                 if let Some(d) = self.frame.drafts.get_mut(&id) {
                     d.pick(i)

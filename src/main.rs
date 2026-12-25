@@ -9744,7 +9744,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
                 Term::Key(key) if key.kind == KeyEventKind::Press && app.shell_key(key) => {}
-                Term::Paste(text) if app.picker_paste(&text) || app.shell_paste(&text) || app.begin_paste(&text) || app.frame_waiting() => {}
+                Term::Paste(text) if app.picker_paste(&text) || app.decision_paste(&text) || app.shell_paste(&text) || app.begin_paste(&text) || app.frame_waiting() => {}
                 Term::Key(key) if key.kind == KeyEventKind::Press => {
                     if app.selection.take().is_some() && key.code == KeyCode::Esc { break; }
                     if app.prefix || app.leader {

@@ -181,6 +181,9 @@ impl App {
             }
             return true;
         }
+        if self.decision_key(key) {
+            return true;
+        }
         if self.frame.focus.mode == Some(Focus::Review) && !self.frame.right && self.input.text.is_empty() {
             let i = self.frame.focus.index;
             match key.code {
@@ -244,28 +247,39 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
         line(f, 2, 0, w - 16, if review { "Review" } else { "Code" }, view::home_key());
         line(f, 0, 1, w, &"─".repeat(w as usize), RULE);
         tools(app, f, Rect::new(x, 0, w - x, h - 4), right.as_ref(), true);
-        line(f, 2, h - 4, w - 4, &status, view::HOME_TEXT);
-        let note = &app.frame.focus.note;
-        line(f, 2, h - 3, w - 4, if !note.is_empty() { note } else { place.as_deref().unwrap_or("") }, view::HOME_META);
-        if !app.frame.right {
-            app.input.draw_field(f, Rect::new(2, h - 2, w - 4, 1));
-        } else {
-            let hint = if app.input.text.is_empty() {
-                format!("❯ Ask {}", app.session.agent)
-            } else {
-                format!("❯ {}", app.input.text)
-            };
-            line(f, 2, h - 2, w - 4, &hint, view::HOME_META);
-        }
-        line(
-            f,
-            2,
-            h - 1,
-            w - 4,
-            if app.frame.right { "⌃Q J  Write to the agent" } else { "⌃Q K  Back to the terminal" },
-            view::HOME_META,
-        );
         app.frame.targets.push((Rect::new(0, h - 4, w, 4), Target::Strip(true)));
+        if app.decision().is_some() {
+            decision::draw(app, f);
+        } else {
+            line(f, 2, h - 4, w - 4, &status, view::HOME_TEXT);
+            let note = &app.frame.focus.note;
+            line(
+                f,
+                2,
+                h - 3,
+                w - 4,
+                if !note.is_empty() { note } else { place.as_deref().unwrap_or("") },
+                view::HOME_META,
+            );
+            if !app.frame.right {
+                app.input.draw_field(f, Rect::new(2, h - 2, w - 4, 1));
+            } else {
+                let hint = if app.input.text.is_empty() {
+                    format!("❯ Ask {}", app.session.agent)
+                } else {
+                    format!("❯ {}", app.input.text)
+                };
+                line(f, 2, h - 2, w - 4, &hint, view::HOME_META);
+            }
+            line(
+                f,
+                2,
+                h - 1,
+                w - 4,
+                if app.frame.right { "⌃Q J  Write to the agent" } else { "⌃Q K  Back to the terminal" },
+                view::HOME_META,
+            );
+        }
     }
     line(f, w - 13, 0, 12, "Everything", view::HOME_META);
     app.frame.targets.push((Rect::new(w - 13, 0, 12, 1), Target::Focus));
