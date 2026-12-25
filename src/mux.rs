@@ -2391,6 +2391,8 @@ mod tests {
             ("src/sidebar/worktrees.rs", 1),
             ("src/sub/back.rs", 1),
             ("src/subs.rs", 1),
+            // Workspace server and PTY client both pass an explicit private socket.
+            ("src/terminal.rs", 2),
             ("src/terminal_link.rs", 1),
             ("src/tmux.rs", 2),
         ].map(|(path, n)| (path.to_string(), n)).into();

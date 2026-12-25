@@ -312,7 +312,7 @@ pub struct Answered {
 /// The person's own screen an answer was given on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Screen { Terminal, Browser }
+pub enum Screen { Terminal, Browser, Api }
 
 /// Why an answer was not taken. Nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq)]

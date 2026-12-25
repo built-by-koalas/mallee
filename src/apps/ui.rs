@@ -84,29 +84,7 @@ impl View {
                 .into_iter()
                 .rev()
                 .map(|job| {
-                    // The exclusive driver lock doubles as a revision-scoped, transient preview.
-                    // An unlocked file after a crash must never look like a running agent.
-                    let live = job.agent().and_then(|task| {
-                        if !matches!(
-                            task.action,
-                            crate::factory::app::Action::Claude
-                                | crate::factory::app::Action::Codex
-                        ) {
-                            return None;
-                        }
-                        let path = crate::config_file(&format!(
-                            "{}.{}.lock",
-                            job.run.id, job.run.revision
-                        ));
-                        let file = fs::File::open(path).ok()?;
-                        if !matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)) {
-                            return None;
-                        }
-                        use std::io::Read;
-                        let mut text = String::new();
-                        file.take(65536).read_to_string(&mut text).ok()?;
-                        Some(text)
-                    });
+                    let live = job.live();
                     let run = job.run;
                     let stages = job
                         .factory

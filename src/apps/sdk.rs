@@ -293,6 +293,51 @@ impl Snapshot {
 }
 
 impl Registry {
+    fn load(db: &Connection, id: &str) -> Result<(Manifest, Snapshot)> {
+        let (source,data):(String,Option<String>)=db.query_row("SELECT source,data FROM apps LEFT JOIN app_data USING (id) WHERE id=?1 AND installed",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?.ok_or("App unavailable")?;
+        let m = Manifest::parse(&source)?;
+        if !m.permissions.contains(&Permission::Records) {
+            return Ok((m, Snapshot::default()));
+        }
+        let snap: Snapshot = data
+            .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(err)?
+            .unwrap_or_default();
+
+        Ok((m, snap))
+    }
+    pub(crate) fn installed(&mut self) -> Result<Vec<(Manifest, Snapshot)>> {
+        let tx = self.0.transaction().map_err(err)?;
+        let mut q = tx
+            .prepare("SELECT id FROM apps WHERE installed ORDER BY id")
+            .map_err(err)?;
+        q.query_map([], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .map(|id| {
+                let (m, mut s) = Self::load(&tx, &id.map_err(err)?)?;
+                if !m.permissions.contains(&Permission::Engineering) {
+                    for r in &mut s.records {
+                        r.linked.clear()
+                    }
+                }
+                Ok((m, s))
+            })
+            .collect()
+    }
+    pub fn preview(&mut self, app: &str, record: &str, factory: &str) -> Result<String> {
+        let (m, s) = self.access(app, None)?;
+        let f = m
+            .factories
+            .iter()
+            .find(|f| f.id == factory)
+            .ok_or("Unknown factory")?;
+        s.records
+            .iter()
+            .find(|r| r.id == record)
+            .ok_or("Unknown record")?
+            .preview(f)
+    }
     fn access(&mut self, id: &str, change: Option<Change>) -> Result<(Manifest, Snapshot)> {
         let tx = self
             .0
@@ -302,16 +347,10 @@ impl Registry {
                 rusqlite::TransactionBehavior::Deferred
             })
             .map_err(err)?;
-        let (source,data):(String,Option<String>)=tx.query_row("SELECT source,data FROM apps LEFT JOIN app_data USING (id) WHERE id=?1 AND installed",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?.ok_or("App unavailable")?;
-        let m = Manifest::parse(&source)?;
+        let (m, mut snap) = Self::load(&tx, id)?;
         if !m.permissions.contains(&Permission::Records) {
             return Err("Records permission required".into());
         }
-        let mut snap: Snapshot = data
-            .map(|s| serde_json::from_str(&s))
-            .transpose()
-            .map_err(err)?
-            .unwrap_or_default();
         if let Some(change) = change {
             let before: std::collections::HashSet<_> = snap
                 .jobs()

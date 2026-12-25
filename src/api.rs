@@ -1,0 +1,622 @@
+//! Local client API. One connection per working directory, no rendering or socket listener.
+//! A cursor describes the last snapshot a caller actually applied, not a server-side subscription.
+use crate::{apps, artifacts, board, factory, readers, session, terminal};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, Write},
+    path::PathBuf,
+};
+type Result<T> = std::result::Result<T, String>;
+fn err(e: impl ToString) -> String {
+    e.to_string()
+}
+pub const VERSION: u32 = 1;
+const METHODS: &[&str] = &[
+    "hello",
+    "sync",
+    "thread",
+    "draft",
+    "edit",
+    "simulate",
+    "preview",
+    "act",
+    "decide",
+    "artifact",
+    "link",
+    "terminal",
+    "agent",
+    "repository",
+    "message",
+];
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub version: u32,
+    pub id: u64,
+    pub command: Command,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Hello,
+    Repository {
+        action: Repository,
+    },
+    Message {
+        target: PaneTarget,
+        text: String,
+    },
+    Sync {
+        #[serde(default)]
+        cursor: Cursor,
+    },
+    Thread {
+        agent: String,
+        id: String,
+        cwd: String,
+    },
+    Draft,
+    Edit {
+        revision: u64,
+        edit: apps::Edit,
+    },
+    Simulate {
+        revision: u64,
+        #[serde(default)]
+        fields: BTreeMap<String, String>,
+        #[serde(default)]
+        fail: bool,
+    },
+    Preview {
+        app: String,
+        record: String,
+        factory: String,
+    },
+    Act {
+        app: String,
+        action: apps::Action,
+    },
+    Decide {
+        app: Option<String>,
+        key: factory::AskKey,
+        pick: factory::Pick,
+        #[serde(default)]
+        reason: String,
+    },
+    Artifact {
+        link: artifacts::Link,
+    },
+    Link {
+        link: artifacts::Link,
+        picture: Option<String>,
+    },
+    Agent {
+        provider: String,
+        model: Option<String>,
+        resume: Option<String>,
+    },
+    Terminal {
+        action: Terminal,
+    },
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Repository {
+    List,
+    Preview {
+        workflow: String,
+        origin: factory::Origin,
+        #[serde(default)]
+        input: factory::Input,
+    },
+    Start {
+        preview: Box<factory::Preview>,
+    },
+    Stop {
+        run: String,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PaneTarget {
+    pub pane: String,
+    pub pid: u32,
+    pub provider: String,
+    pub thread: String,
+    pub cwd: String,
+}
+fn recipients(root: &str) -> Vec<(PaneTarget, crate::mux::Pane)> {
+    let mut panes: Vec<_> = crate::mux::panes(root)
+        .into_iter()
+        .filter(|p| {
+            p.in_directory(root)
+                && p.factory.is_empty()
+                && p.managed
+                && !p.conversation().is_empty()
+                && p.alive != Some(false)
+        })
+        .map(|p| {
+            (
+                PaneTarget {
+                    pane: p.id.clone(),
+                    pid: p.pid,
+                    provider: p.agent.clone(),
+                    thread: p.conversation().to_owned(),
+                    cwd: p.folder().to_owned(),
+                },
+                p,
+            )
+        })
+        .collect();
+    panes.sort_by(|a, b| a.0.pane.cmp(&b.0.pane));
+    panes
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Terminal {
+    Screen {
+        tab: String,
+    },
+    Create,
+    Launch {
+        argv: Vec<String>,
+    },
+    Attach {
+        tab: String,
+        cols: u16,
+        rows: u16,
+    },
+    Read {
+        connection: String,
+        #[serde(default)]
+        wait_ms: u64,
+    },
+    Write {
+        connection: String,
+        seq: u64,
+        data: String,
+    },
+    Resize {
+        connection: String,
+        seq: u64,
+        cols: u16,
+        rows: u16,
+    },
+    Detach {
+        connection: String,
+    },
+    Interrupt {
+        tab: String,
+    },
+    Terminate {
+        tab: String,
+    },
+}
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cursor {
+    #[serde(default)]
+    pub apps: BTreeMap<String, String>,
+    pub workspace: Option<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct App {
+    pub manifest: apps::Manifest,
+    pub state: apps::Snapshot,
+    pub streams: BTreeMap<String, String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Workspace {
+    pub root: String,
+    pub projects: Vec<String>,
+    pub checkouts: Vec<(String, String)>,
+    pub threads: Vec<Thread>,
+    pub recipients: Vec<PaneTarget>,
+    pub tasks: Vec<board::Task>,
+    pub runs: Vec<factory::Run>,
+    pub links: Vec<artifacts::Link>,
+    pub terminals: Vec<terminal::Shared>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Thread {
+    pub agent: String,
+    pub id: String,
+    pub cwd: String,
+    pub model: String,
+    pub running: bool,
+    pub title: String,
+    pub latest: String,
+    pub active: String,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Changes {
+    pub cursor: Cursor,
+    pub workspace: Option<Workspace>,
+    pub apps: Vec<App>,
+    pub removed: Vec<String>,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum Reply {
+    Hello { methods: Vec<String>, version: u32 },
+    Changes(Box<Changes>),
+    Turns(Vec<readers::Turn>),
+    Screen(String),
+    Workflows(factory::Listing),
+    Setup(Box<factory::Preview>),
+    Run(Box<factory::Run>),
+    Draft(apps::Draft),
+    Simulation(apps::Snapshot),
+    Preview { stamp: String },
+    State(apps::Snapshot),
+    Decision(Box<factory::Run>),
+    Artifact(String),
+    Linked,
+    Terminal(terminal::Shared),
+    Attached { connection: String },
+    Output { data: String, closed: bool },
+    Accepted,
+    Terminals(Vec<terminal::Shared>),
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Response {
+    pub version: u32,
+    pub id: Option<u64>,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Result(Reply),
+    Error { code: String, message: String },
+}
+pub struct Backend {
+    root: PathBuf,
+    registry: apps::Registry,
+    panes: BTreeMap<String, terminal::Attachment>,
+}
+fn stamp(value: &impl Serialize) -> Result<String> {
+    Ok(crate::notes::hash(&serde_json::to_vec(value).map_err(err)?))
+}
+impl Backend {
+    pub fn open(root: &std::path::Path) -> Result<Self> {
+        let root = root.canonicalize().map_err(err)?;
+        if !root.is_dir() {
+            return Err("Expected a workspace directory".into());
+        }
+        Ok(Self {
+            root,
+            registry: apps::Registry::open()?,
+            panes: BTreeMap::new(),
+        })
+    }
+    fn sync(&mut self, old: Cursor) -> Result<Changes> {
+        let mut cursor = Cursor::default();
+        let mut apps = vec![];
+        for (manifest, state) in self.registry.installed()? {
+            let streams = state
+                .records
+                .iter()
+                .flat_map(|r| &r.runs)
+                .filter_map(|j| Some((j.run.id.clone(), j.live()?)))
+                .collect();
+            let app = App {
+                manifest,
+                state,
+                streams,
+            };
+            let key = app.manifest.id.clone();
+            let digest = stamp(&app)?;
+            if old.apps.get(&key) != Some(&digest) {
+                apps.push(app)
+            }
+            cursor.apps.insert(key, digest);
+        }
+        let removed = old
+            .apps
+            .into_keys()
+            .filter(|k| !cursor.apps.contains_key(k))
+            .collect();
+        let root = self
+            .root
+            .to_str()
+            .ok_or("Invalid workspace path")?
+            .to_owned();
+        let checkouts = session::project_checkouts(&root);
+        let mut heads = session::project_heads(&root);
+        heads.sort_by(|a, b| (&a.cwd, &a.agent, &a.id).cmp(&(&b.cwd, &b.agent, &b.id)));
+        let threads = heads
+            .into_iter()
+            .map(|h| Thread {
+                agent: h.agent,
+                id: h.id,
+                cwd: h.cwd,
+                model: h.model,
+                running: h.running,
+                title: h.asked,
+                latest: h.said,
+                active: h.active,
+            })
+            .collect();
+        let mut projects = crate::alone::projects(&crate::config_file("projects"));
+        if !projects.contains(&root) {
+            projects.push(root.clone())
+        }
+        let runs = if crate::notes::repo_dir_in(&self.root).is_some() {
+            factory::runs(&self.root)?
+        } else {
+            vec![]
+        };
+        let workspace = Workspace {
+            recipients: recipients(&root).into_iter().map(|(t, _)| t).collect(),
+            tasks: board::read(&board::file(&root)),
+            projects,
+            root,
+            checkouts,
+            threads,
+            runs,
+            links: artifacts::Store::open(&self.root)?.list()?,
+            terminals: terminal::list(&self.root)?,
+        };
+        cursor.workspace = Some(stamp(&workspace)?);
+        let workspace = (old.workspace != cursor.workspace).then_some(workspace);
+        Ok(Changes {
+            cursor,
+            apps,
+            removed,
+            workspace,
+        })
+    }
+    pub fn execute(&mut self, command: Command) -> Result<Reply> {
+        Ok(match command {
+            Command::Hello => Reply::Hello {
+                methods: METHODS.iter().map(|s| s.to_string()).collect(),
+                version: VERSION,
+            },
+            Command::Message { target, text } => {
+                if text.trim().is_empty()
+                    || text.len() > 65536
+                    || text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\t'))
+                {
+                    return Err("Expected a plain text message".into());
+                }
+                let (_, pane) = recipients(self.root.to_str().ok_or("Invalid root")?)
+                    .into_iter()
+                    .find(|(p, _)| p == &target)
+                    .ok_or("Agent target changed")?;
+                crate::sub::tell(&pane, &text)?;
+                Reply::Accepted
+            }
+            Command::Repository { action } => match action {
+                Repository::List => Reply::Workflows(factory::list(&self.root)?),
+                Repository::Preview {
+                    workflow,
+                    origin,
+                    input,
+                } => {
+                    let w = factory::list(&self.root)?
+                        .workflows
+                        .into_iter()
+                        .find(|w| w.id == workflow && w.origin == origin)
+                        .ok_or("Unknown workflow")?;
+                    Reply::Setup(Box::new(factory::preview(&self.root, &w, &input)?))
+                }
+                Repository::Start { preview } => {
+                    Reply::Run(Box::new(factory::start(&self.root, &preview)?))
+                }
+                Repository::Stop { run } => Reply::Run(Box::new(factory::stop(&self.root, &run)?)),
+            },
+            Command::Sync { cursor } => Reply::Changes(Box::new(self.sync(cursor)?)),
+            Command::Thread { agent, id, cwd } => {
+                if !session::project_checkouts(self.root.to_str().ok_or("Invalid root")?)
+                    .iter()
+                    .any(|(p, _)| p == &cwd)
+                {
+                    return Err("Unknown checkout".into());
+                }
+                let c = readers::list_all(&[cwd.clone()])
+                    .into_iter()
+                    .find(|c| c.id == id && c.agent == agent && c.cwd == cwd)
+                    .ok_or("Unknown thread")?;
+                Reply::Turns(readers::read(&c))
+            }
+            Command::Draft => Reply::Draft(self.registry.draft(None)?),
+            Command::Edit { revision, edit } => {
+                Reply::Draft(self.registry.draft(Some((revision, edit)))?)
+            }
+            Command::Simulate {
+                revision,
+                fields,
+                fail,
+            } => {
+                let d = self.registry.draft(None)?;
+                if d.revision != revision {
+                    return Err("Draft changed".into());
+                }
+                Reply::Simulation(d.simulation(fail, fields)?)
+            }
+            Command::Preview {
+                app,
+                record,
+                factory,
+            } => Reply::Preview {
+                stamp: self.registry.preview(&app, &record, &factory)?,
+            },
+            Command::Act { app, action } => Reply::State(self.registry.act(&app, action)?),
+            Command::Decide {
+                app,
+                key,
+                pick,
+                reason,
+            } => Reply::Decision(Box::new(match app {
+                Some(id) => self
+                    .registry
+                    .answer(&id, &key, pick, &reason, factory::Screen::Api)?,
+                None => factory::answer(&self.root, &key, pick, &reason, factory::Screen::Api)
+                    .map_err(err)?,
+            })),
+            Command::Link { link, picture } => {
+                artifacts::Store::open(&self.root)?.link(&link, picture.as_deref())?;
+                Reply::Linked
+            }
+            Command::Artifact { link } => {
+                Reply::Artifact(artifacts::Store::open(&self.root)?.read(&link)?)
+            }
+            Command::Agent {
+                provider,
+                model,
+                resume,
+            } => {
+                if !matches!(provider.as_str(), "claude" | "codex" | "pi") {
+                    return Err("Unsupported standalone provider".into());
+                }
+                let mut argv = if let Some(id) = resume {
+                    let cwd = self.root.to_str().ok_or("Invalid directory")?;
+                    let c = readers::list_all(&[cwd.into()])
+                        .into_iter()
+                        .find(|c| c.agent == provider && c.id == id && c.cwd == cwd)
+                        .ok_or("Unknown local conversation")?;
+                    crate::mux::can_resume(&c, &crate::mux::panes(cwd))?;
+                    readers::resume(&c)
+                } else {
+                    vec![provider]
+                };
+                if let Some(model) = model {
+                    if model.is_empty()
+                        || model.starts_with('-')
+                        || model.len() > 128
+                        || model.contains(char::is_whitespace)
+                    {
+                        return Err("Invalid model".into());
+                    }
+                    argv.extend(["--model".to_owned(), model]);
+                }
+                Reply::Terminal(terminal::launch(&self.root, &argv)?)
+            }
+            Command::Terminal { action } => match action {
+                Terminal::Screen { tab } => Reply::Screen(terminal::screen(&self.root, &tab)?),
+                Terminal::Create => Reply::Terminal(terminal::new_tab(&self.root)?),
+                Terminal::Launch { argv } => Reply::Terminal(terminal::launch(&self.root, &argv)?),
+                Terminal::Attach { tab, cols, rows } => {
+                    let connection = crate::local_http::key()?;
+                    let pane = terminal::Attachment::open(&self.root, &tab, cols, rows)?;
+                    self.panes.insert(connection.clone(), pane);
+                    Reply::Attached { connection }
+                }
+                Terminal::Read {
+                    connection,
+                    wait_ms,
+                } => {
+                    let (data, closed) = self
+                        .panes
+                        .get(&connection)
+                        .ok_or("Unknown connection")?
+                        .read(wait_ms)?;
+                    if closed {
+                        self.panes.remove(&connection);
+                    }
+                    Reply::Output { data, closed }
+                }
+                Terminal::Write {
+                    connection,
+                    seq,
+                    data,
+                } => {
+                    self.panes
+                        .get_mut(&connection)
+                        .ok_or("Unknown connection")?
+                        .write(seq, &data)?;
+                    Reply::Accepted
+                }
+                Terminal::Resize {
+                    connection,
+                    seq,
+                    cols,
+                    rows,
+                } => {
+                    self.panes
+                        .get_mut(&connection)
+                        .ok_or("Unknown connection")?
+                        .resize(seq, cols, rows)?;
+                    Reply::Accepted
+                }
+                Terminal::Detach { connection } => {
+                    self.panes.remove(&connection).ok_or("Unknown connection")?;
+                    Reply::Accepted
+                }
+                Terminal::Interrupt { tab } => {
+                    terminal::interrupt(&self.root, &tab)?;
+                    Reply::Terminals(terminal::list(&self.root)?)
+                }
+                Terminal::Terminate { tab } => {
+                    terminal::terminate(&self.root, &tab)?;
+                    Reply::Terminals(terminal::list(&self.root)?)
+                }
+            },
+        })
+    }
+    pub fn handle(&mut self, req: Request) -> Response {
+        let outcome = if req.version != VERSION {
+            Outcome::Error {
+                code: "unsupported_version".into(),
+                message: format!("Expected version {VERSION}"),
+            }
+        } else {
+            match self.execute(req.command) {
+                Ok(reply) => Outcome::Result(reply),
+                Err(message) => Outcome::Error {
+                    code: "rejected".into(),
+                    message,
+                },
+            }
+        };
+        Response {
+            version: VERSION,
+            id: Some(req.id),
+            outcome,
+        }
+    }
+}
+pub fn stdio() -> Result<()> {
+    let mut backend = Backend::open(&std::env::current_dir().map_err(err)?)?;
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    let mut bytes = vec![];
+    use std::io::Read;
+    loop {
+        bytes.clear();
+        if input
+            .by_ref()
+            .take(12 * 1024 * 1024 + 1)
+            .read_until(b'\n', &mut bytes)
+            .map_err(err)?
+            == 0
+        {
+            break;
+        }
+        if bytes.len() > 12 * 1024 * 1024 {
+            return Err("API request exceeds 12 MiB".into());
+        }
+        let response = match serde_json::from_slice::<Request>(&bytes) {
+            Ok(req) => backend.handle(req),
+            Err(e) => Response {
+                version: VERSION,
+                id: serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .and_then(|v| v["id"].as_u64()),
+                outcome: Outcome::Error {
+                    code: "invalid_request".into(),
+                    message: e.to_string(),
+                },
+            },
+        };
+        serde_json::to_writer(&mut output, &response).map_err(err)?;
+        output
+            .write_all(b"\n")
+            .and_then(|_| output.flush())
+            .map_err(err)?;
+    }
+    Ok(())
+}

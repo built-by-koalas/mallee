@@ -236,3 +236,27 @@ pub(super) fn drive(app: String, run: String, revision: u64) -> Result<()> {
     let _ = fs::remove_file(path);
     saved
 }
+
+impl crate::factory::app::Job {
+    pub fn live(&self) -> Option<String> {
+        // The exclusive driver lock doubles as a revision-scoped, transient preview.
+        // An unlocked file after a crash must never look like a running agent.
+        self.agent().and_then(|task| {
+            if !matches!(
+                task.action,
+                crate::factory::app::Action::Claude | crate::factory::app::Action::Codex
+            ) {
+                return None;
+            }
+            let path = crate::config_file(&format!("{}.{}.lock", self.run.id, self.run.revision));
+            let file = fs::File::open(path).ok()?;
+            if !matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)) {
+                return None;
+            }
+            use std::io::Read;
+            let mut text = String::new();
+            file.take(65536).read_to_string(&mut text).ok()?;
+            Some(text)
+        })
+    }
+}

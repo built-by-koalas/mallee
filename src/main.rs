@@ -8844,6 +8844,7 @@ fn run() -> Result<(), String> {
     if all.first().is_some_and(|a| a == "sub") {
         return sub::run(&all[1..]);
     }
+    if all.as_slice() == ["api"] { return mallee::api::stdio(); }
     if all.first().is_some_and(|a| a == "apps") { return mallee::apps::run(&all); }
     if all.first().is_some_and(|a| a == "factory") {
         return factory_cli::run(&all);

@@ -1,6 +1,6 @@
 //! A window owns only the tmux client. The worktree's private server owns the shells.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{MasterPty, PtySize, native_pty_system};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -110,14 +110,7 @@ impl Panel {
             let pair = native_pty_system()
                 .openpty(size(cols, rows))
                 .map_err(|e| e.to_string())?;
-            let mut command = CommandBuilder::new("tmux");
-            command.args(attach(cwd, &tab)?);
-            command.cwd(cwd);
-            command.env("TERM", "xterm-256color");
-            command.env("PWD", cwd);
-            for var in ["TMUX", "TMUX_PANE"] {
-                command.env_remove(var);
-            }
+            let command = crate::terminal::attach_command(cwd, &tab)?;
             let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
             let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
             let child = pair

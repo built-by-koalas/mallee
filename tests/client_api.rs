@@ -1,0 +1,265 @@
+#[path = "../src/no_tmux.rs"]
+mod no_tmux;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Child, ChildStdout, Command, Stdio},
+};
+struct Client(Child, BufReader<ChildStdout>);
+impl Drop for Client {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+impl Client {
+    fn new(root: &Path) -> Self {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_mallee"))
+            .arg("api")
+            .current_dir(root)
+            .env("HOME", root)
+            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
+            .env("CODEX_HOME", root.join(".codex"))
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(root.to_owned())
+                        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+                )
+                .unwrap(),
+            )
+            .env("SHELL", "/bin/sh")
+            .env("XDG_CONFIG_HOME", root)
+            .env("XDG_DATA_HOME", root)
+            .env("MALLEE_MUX_TMUX_SOCKET", root.join("private"))
+            .env("TMUX_TMPDIR", root)
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdout(Stdio::piped())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = BufReader::new(c.stdout.take().unwrap());
+        Self(c, out)
+    }
+    fn request(&mut self, command: Value) -> Value {
+        writeln!(
+            self.0.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"version":1,"id":17,"command":command})
+        )
+        .unwrap();
+        let mut line = String::new();
+        self.1.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{line}"));
+        assert_eq!(v["id"], 17);
+        v
+    }
+    fn call(&mut self, c: Value) -> Value {
+        let v = self.request(c);
+        assert!(v.get("result").is_some(), "{v}");
+        serde_json::from_value::<mallee::api::Response>(v.clone()).unwrap();
+        v["result"]["data"].clone()
+    }
+    fn term(&mut self, a: Value) -> Value {
+        self.call(json!({"op":"terminal","action":a}))
+    }
+    fn wait(&mut self, conn: &Value, word: &str) {
+        let mut bytes = vec![];
+        for _ in 0..60 {
+            let data = self.term(json!({"op":"read","connection":conn,"wait_ms":100}));
+            bytes.extend(STANDARD.decode(data["data"].as_str().unwrap()).unwrap());
+            if String::from_utf8_lossy(&bytes).contains(word) {
+                return;
+            }
+            if data["closed"] == true {
+                break;
+            }
+        }
+        panic!("missing {word}: {}", String::from_utf8_lossy(&bytes));
+    }
+}
+#[test]
+fn two_clients_reconnect_and_drive_one_agent() {
+    let dir = tempfile::Builder::new()
+        .prefix("ma-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut a = Client::new(&root);
+    let mut b = Client::new(&root);
+    assert_eq!(a.call(json!({"op":"hello"}))["version"], 1);
+    assert_eq!(
+        b.request(json!({"op":"unknown"}))["error"]["code"],
+        "invalid_request"
+    );
+    let first = a.call(json!({"op":"sync"}));
+    let before = b.call(json!({"op":"sync"}));
+    assert_eq!(first["cursor"], before["cursor"]);
+    let edit = json!({"op":"edit","revision":0,"edit":{"op":"save","source":include_str!("../examples/apps/brief/mallee.toml")}});
+    a.call(edit.clone());
+    assert_eq!(b.request(edit)["error"]["code"], "rejected");
+    let sim = b.call(json!({"op":"simulate","revision":1}));
+    assert_eq!(sim["records"][0]["id"], "sample");
+    a.call(json!({"op":"edit","revision":1,"edit":{"op":"install"}}));
+    let delta = b.call(json!({"op":"sync","cursor":first["cursor"]}));
+    assert_eq!(delta["apps"][0]["manifest"]["id"], "brief");
+    assert!(delta["workspace"].is_null());
+    let act = |action: Value| json!({"op":"act","app":"brief","action":action});
+    a.call(act(
+        json!({"op":"create","id":"topic","title":"Test","fields":{}}),
+    ));
+    let stamp =
+        b.call(json!({"op":"preview","app":"brief","record":"topic","factory":"summarize"}));
+    let s=a.call(act(json!({"op":"start","id":"topic","factory":"summarize","request":"start","stamp":stamp["stamp"]})));
+    let r = &s["records"][0]["runs"][0]["run"];
+    let s=b.call(act(json!({"op":"submit","id":"topic","run":r["id"],"revision":r["revision"],"output":"Source: here"})));
+    let key = &s["records"][0]["runs"][0]["run"]["ask"]["key"];
+    let accept = json!({"op":"decide","app":"brief","key":key,"pick":"approve"});
+    a.call(accept.clone());
+    assert!(b.request(accept).get("error").is_some());
+    let tab=a.term(json!({"op":"launch","argv":["/bin/sh","-c","echo READY; while read -r msg; do echo reply-$msg; done"]}))["id"].clone();
+    struct Guard(Client, Value);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self
+                .0
+                .request(json!({"op":"terminal","action":{"op":"terminate","tab":self.1}}));
+        }
+    }
+    let _guard = Guard(Client::new(&root), tab.clone());
+    let attach = json!({"op":"attach","tab":tab,"cols":100,"rows":30});
+    let conn = a.term(attach.clone())["connection"].clone();
+    a.wait(&conn, "READY");
+    a.term(json!({"op":"write","connection":conn,"seq":0,"data":STANDARD.encode("one\r")}));
+    a.wait(&conn, "reply-one");
+    assert!(
+        b.term(json!({"op":"screen","tab":tab}))
+            .as_str()
+            .unwrap()
+            .contains("reply-one")
+    );
+    drop(a);
+    let changed = b.call(json!({"op":"sync","cursor":delta["cursor"]}));
+    assert_eq!(changed["workspace"]["terminals"][0]["id"], tab);
+    let mut c = Client::new(&root);
+    let fresh = c.call(json!({"op":"sync"}));
+    assert_eq!(fresh["cursor"], changed["cursor"]);
+    let conn = c.term(attach)["connection"].clone();
+    c.wait(&conn, "reply-one");
+    c.term(json!({"op":"resize","connection":conn,"seq":0,"cols":80,"rows":30}));
+    let write = json!({"op":"write","connection":conn,"seq":1,"data":STANDARD.encode("two\r")});
+    c.term(write.clone());
+    c.wait(&conn, "reply-two");
+    assert!(
+        c.request(json!({"op":"terminal","action":write}))
+            .get("error")
+            .is_some()
+    );
+    c.term(json!({"op":"detach","connection":conn}));
+}
+
+#[test]
+fn repository_workflows_are_discoverable_without_starting_them() {
+    let dir = tempfile::Builder::new()
+        .prefix("ma-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec![
+            "-c",
+            "user.email=fixture@example.org",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "initial",
+            "--allow-empty",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let mut client = Client::new(&root);
+    let listing = client.call(json!({"op":"repository","action":{"op":"list"}}));
+    let w = &listing["workflows"][0];
+    let preview=client.call(json!({"op":"repository","action":{"op":"preview","workflow":w["id"],"origin":w["origin"]}}));
+    assert_eq!(preview["workflow"]["id"], w["id"]);
+    assert!(
+        client.call(json!({"op":"sync"}))["workspace"]["runs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let bad=client.request(json!({"op":"message","target":{"pane":"stale","pid":1,"provider":"claude","thread":"missing","cwd":root},"text":"hello"}));
+    assert_eq!(bad["error"]["code"], "rejected");
+}
+
+#[test]
+fn standalone_transcript_and_provider_resume() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .prefix("ma-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let slug: String = root
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let log = root.join(".claude/projects").join(slug);
+    std::fs::create_dir_all(&log).unwrap();
+    let id = "917280ba-a850-45d3-950b-5943e1436548";
+    let turn = json!({"sessionId":id,"type":"user","timestamp":"2026-12-10T10:00:00Z","cwd":root,"message":{"role":"user","content":"outside the app"}});
+    std::fs::write(log.join(format!("{id}.jsonl")), format!("{turn}\n")).unwrap();
+    let script = root.join("claude");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho \"fixture $*\"\nexec /bin/sleep 15\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut c = Client::new(&root);
+    let snap = c.call(json!({"op":"sync"}));
+    assert!(
+        snap["workspace"]["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["id"] == id)
+    );
+    let turns = c.call(json!({"op":"thread","agent":"claude","id":id,"cwd":root}));
+    assert_eq!(turns[0]["text"], "outside the app");
+    let tab = c.call(json!({"op":"agent","provider":"claude","model":"sample","resume":id}))["id"]
+        .clone();
+    let mut screen = Value::Null;
+    for _ in 0..30 {
+        screen = c.term(json!({"op":"screen","tab":tab}));
+        if screen.as_str().unwrap().contains("fixture") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    c.term(json!({"op":"terminate","tab":tab}));
+    assert!(
+        screen
+            .as_str()
+            .unwrap()
+            .contains(&format!("fixture --resume {id} --model sample")),
+        "{screen}"
+    );
+}

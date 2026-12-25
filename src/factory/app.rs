@@ -49,7 +49,7 @@ pub struct Job {
     pub source: String,
     pub artifacts: Vec<String>,
     /// Output index to producing step. Older runs have no attribution.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "producers")]
     pub producers: BTreeMap<usize, String>,
     pub events: Vec<String>,
     #[serde(default)]
@@ -748,4 +748,12 @@ pub enum Control {
 pub struct Instruction {
     pub target: Target,
     pub text: String,
+}
+
+// JSON object keys stay strings when a tagged client reply is buffered by serde.
+fn producers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<usize, String>, D::Error> {
+    BTreeMap::<String, String>::deserialize(d)?
+        .into_iter()
+        .map(|(k, v)| Ok((k.parse().map_err(serde::de::Error::custom)?, v)))
+        .collect()
 }
