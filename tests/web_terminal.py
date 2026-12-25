@@ -189,5 +189,61 @@ def tui_first(browser: Browser, m: Mallee) -> None:
         expect(p.locator(".xterm-rows")).to_contain_text("plant-mango")
 
 
+def two_windows(browser: Browser, m: Mallee) -> None:
+    pane = m.agent("Sort the fruit")
+    second = m.agent("Pack the fruit")
+    with window(browser, m) as a, window(browser, m, size=(960, 720)) as b:
+        initial = m.words(pane)
+        other_initial = m.words(second)
+        for w, title in ((a, "Sort the fruit"), (b, "Pack the fruit")):
+            w.open(title)
+            w.page.get_by_role("button", name="Terminal", exact=True).click()
+            expect(w.page.locator(".xterm-helper-textarea")).to_be_focused()
+        p = a.page
+        p.keyboard.insert_text("export PICK=pear; echo first-$((9+3))")
+        p.keyboard.press("Enter")
+        expect(b.page.locator(".xterm-rows")).to_contain_text("first-12")
+        p.get_by_role("button", name="New terminal").click()
+        tabs = p.get_by_role("group", name="Terminal tabs").get_by_role("button")
+        expect(tabs).to_have_count(2)
+        expect(p.locator(".xterm-helper-textarea")).to_be_focused()
+        p.keyboard.insert_text("export PICK=apple; echo second-$((9+4))")
+        p.keyboard.press("Enter")
+        expect(p.locator(".xterm-rows")).to_contain_text("second-13")
+        for i in range(8):
+            p.keyboard.insert_text(f"echo {i}-$PICK >> picked")
+            p.keyboard.press("Enter")
+            tabs.nth(i % 2).click()
+            expect(p.locator(".xterm-helper-textarea")).to_be_focused()
+        picked = m.repo / "picked"
+        a.until("each command arrived", lambda: picked.exists() and len(picked.read_text().splitlines()) == 8)
+        assert sorted(picked.read_text().splitlines()) == [f"{i}-" + ("pear" if i % 2 else "apple") for i in range(8)]
+        # Ending a shell elsewhere must not redirect the other typist into a different shell.
+        tabs.first.click()
+        expect(p.locator(".xterm-rows")).to_contain_text("first-12")
+        p.get_by_role("button", name="End terminal").click()
+        p.get_by_role("button", name="End shell", exact=True).click()
+        other = b.page.get_by_role("group", name="Terminal tabs").get_by_role("button")
+        expect(other).to_have_count(1)
+        expect(other).to_have_attribute("aria-pressed", "false")
+        expect(b.page.locator(".xterm-helper-textarea")).to_have_count(0)
+        other.click()
+        expect(b.page.locator(".xterm-rows")).to_contain_text("second-13")
+        b.page.set_viewport_size({"width": 820, "height": 660})
+        b.page.keyboard.insert_text("echo resumed-$PICK")
+        b.page.keyboard.press("Enter")
+        expect(b.page.locator(".xterm-rows")).to_contain_text("resumed-apple")
+        assert m.words(pane) == initial and m.words(second) == other_initial
+
+        cart = m.repo.with_suffix(".cart")
+        m.agent("Check the cart", cwd=cart)
+        a.open("Check the cart")
+        p.get_by_role("button", name="Terminal", exact=True).click()
+        expect(p.locator(".xterm-helper-textarea")).to_be_focused()
+        p.keyboard.insert_text('echo "basket-${PICK:-empty} $PWD"')
+        p.keyboard.press("Enter")
+        expect(p.locator(".xterm-rows")).to_contain_text(f"basket-empty {cart}")
+
+
 if __name__ == "__main__":
-    main({"local_shell": with_mallee(local_shell), "shared_shell": with_mallee(shared_shell), "tui_first": with_mallee(tui_first)})
+    main({"two_windows": with_mallee(two_windows), "local_shell": with_mallee(local_shell), "shared_shell": with_mallee(shared_shell), "tui_first": with_mallee(tui_first)})

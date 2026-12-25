@@ -42,12 +42,18 @@ export function Shell({thread, cwd, ask}: Props) {
     const next = result.result;
     list(next);
     if (open && !next.length && op === "list") return change("create", true);
-    if (open || op !== "list" || (tab && !next.some(t => t.id === tab))) {
+    if (open) {
       const current = op === "create" ? key : next.find(t => t.id === tab)?.id ?? next.at(-1)?.id ?? "";
       select(current);
       confirm("");
       note("");
-      if (open || !current) show(!!current);
+      show(!!current);
+    } else if (!next.length || (tab && !next.some(t => t.id === tab))) {
+      // A different client can end this shell. Never redirect typing to another one.
+      select("");
+      confirm("");
+      note(next.length ? "Shell ended. Select a terminal to continue." : "");
+      if (!next.length) show(false);
     }
   };
   useEffect(() => {
@@ -74,7 +80,6 @@ export function Shell({thread, cwd, ask}: Props) {
           term.options.disableStdin = true;
           note("Terminal detached");
           void change("list");
-          void ask("terminal_io", {...target, op:"close"});
         }
       });
       let queue = ask("terminal", {...target, tab, op:"start", cols:term.cols, rows:term.rows}, id);
@@ -115,12 +120,13 @@ export function Shell({thread, cwd, ask}: Props) {
         <span aria-hidden="true">❯_ </span>Terminal{!visible && tabs.length > 0 && " · " + tabs.length}
       </button>
       <span title={cwd} dir="ltr">{cwd}</span>
-      {visible && <button onClick={() => { expand(!large); active.current?.term.focus(); }}>{large ? "Restore" : "Expand"}</button>}
+      {visible && tab && <button onClick={() => { expand(!large); active.current?.term.focus(); }}>{large ? "Restore" : "Expand"}</button>}
     </div>
     {visible && <div class="shell-tabs">
       <div role="group" aria-label="Terminal tabs">
         {tabs.map(t => <button key={t.id} disabled={busy} aria-pressed={tab === t.id}
           onClick={() => {
+            ++generation.current;
             confirm(""); note(""); select(t.id);
             if (t.id === tab && status) reconnect(attempt + 1);
             else if (t.id === tab) active.current?.term.focus();
@@ -129,12 +135,12 @@ export function Shell({thread, cwd, ask}: Props) {
         </button>)}
       </div>
       <button disabled={busy} aria-label="New terminal" title="New terminal" onClick={() => void change("create", true)}>+</button>
-      {ending === tab ? <>
+      {tab && (ending === tab ? <>
         <button disabled={busy} class="shell-end" onClick={() => void change("end")}>End shell</button>
         <button onClick={() => confirm("")}>Cancel</button>
-      </> : <button aria-label="End terminal" title="End active terminal and its work" onClick={() => confirm(tab)}>×</button>}
+      </> : <button aria-label="End terminal" title="End active terminal and its work" onClick={() => confirm(tab)}>×</button>)}
     </div>}
     {status && <p role="status">{status}</p>}
-    <div ref={host} hidden={!visible} class="shell-screen" onKeyDown={e => e.stopPropagation()} />
+    <div ref={host} hidden={!visible || !tab} class="shell-screen" onKeyDown={e => e.stopPropagation()} />
   </section>;
 }
