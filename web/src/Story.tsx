@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import {InlineRun} from "./Runs.tsx";
 import { DocumentCard } from "./docs/Documents.tsx";
 import { Go } from "./Go.tsx";
 import { Added } from "./Added.tsx";
@@ -49,9 +50,11 @@ export function useStory(open:Open,ask:Link["ask"],enabled:boolean,up:boolean) {
         if(older||dirty)schedule(older);
       },data?60:0);
     };
+    const started=()=>schedule();
+    window.addEventListener("mallee-run-started",started);
     refresh.current=schedule;
     schedule();
-    return ()=>{done=true;clearTimeout(timer);refresh.current=()=>{}};
+    return ()=>{window.removeEventListener("mallee-run-started",started);done=true;clearTimeout(timer);refresh.current=()=>{}};
   },[id,up]);
   useEffect(()=>refresh.current(),[open.entries,open.state?.busy,open.state?.asks]);
   return {page:page?.id===id?page?.data:undefined,error,earlier:()=>refresh.current(true)};
@@ -68,7 +71,7 @@ function Detail({part}:{part:StoryPart}) {
 }
 
 const time = new Intl.DateTimeFormat(undefined,{hour:"numeric",minute:"2-digit",hourCycle:"h23"});
-function Message({body:b,at,thread,latest}:{latest:boolean;thread:string;body:StoryBody;at:number}) {
+export function Message({body:b,at,thread,latest}:{latest:boolean;thread:string;body:StoryBody;at:number}) {
   switch(b.kind) {
     case "you":return <div class="person">
       <span class="avatar" aria-hidden="true"><Icon of="person"/></span>
@@ -86,7 +89,7 @@ function Message({body:b,at,thread,latest}:{latest:boolean;thread:string;body:St
     case "note":return <p class="story-note">{b.text}</p>;
     case "app":return <div><strong>{b.name}</strong><Markdown text={b.text}/></div>;
     case "doc":case "design":return <DocumentCard {...b} latest={latest}/>;
-    case "run":return <p>Run · {b.run}</p>;
+    case "run":return <InlineRun key={b.run} run={b.run}/>;
   }
 }
 

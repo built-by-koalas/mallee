@@ -9,6 +9,7 @@ import type { Route } from "./route.ts";
 import { TerminalPane } from "./Shell.tsx";
 import { FocusMenu, FocusQuestion, EditorContext } from "./Focus.tsx";
 import { Documents, DocumentTab, type Selection, type Place } from "./docs/Documents.tsx";
+import {Runs,RunGraph,StepThread} from "./Runs.tsx";
 import { Diff } from "./changes/Diff.tsx";
 import { Offers } from "./Offers.tsx";
 import { Projects } from "./Sidebar.tsx";
@@ -561,6 +562,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ?
         <TerminalPane key={current.tab} tab={current.tab} checkout={checkout} sockets={does.shells}
           details={shells.find(t=>t.id===current.tab)} back={()=>activate(false,0,true)} restart={()=>void restart(current.tab)}/>
+      : current?.kind==="run"? <RunGraph key={current.run} run={current.run}/>
       : current?.kind==="design"||current?.kind==="note"? <DocumentTab key={JSON.stringify([checkout,current])} tab={current}/>
       : page==="notes"||page==="designs"||page==="docs"? <DocumentTab key={checkout} tab={page}/>
       : page==="changes"?<Diff key={JSON.stringify([checkout,at.thread])} ask={ask} checkout={checkout} thread={at.thread}
@@ -572,6 +574,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   }
   function chat(t:PaneTab|undefined){
     const id=owner(t,rows)?.address;
+    if(t?.kind==="step")return <StepThread key={JSON.stringify(t)} run={t.run} id={t.step}/>;
     if(t?.kind==="chooser")return <div class="frame-pages">
       <button onClick={()=>does.go({at:"new",...(selected?.project&&{project:selected.project})})}>New thread</button>
       {rows.filter(r=>r.thread?.cwd===checkout&&r.address!==primaryId).map(r=>
@@ -611,9 +614,10 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
           <strong>{selected?.name}</strong><span>{selected?.state}</span>
           {place&&<span>About {place.file}, line {place.line}</span>}
         </div>)}
+        <Runs.Provider value={{ask,open:choose,single,back:()=>focusRight(false)}}>
         <Documents.Provider value={front||toRight?docs:undefined}>
         {toRight?tools(t,front):<EditorContext.Provider value={front&&place?{kind:"line",file:place.file,line:place.line}:undefined}>{chat(t)}</EditorContext.Provider>}
-        </Documents.Provider>
+        </Documents.Provider></Runs.Provider>
       </section>
     });
   }

@@ -100,6 +100,7 @@ export interface Box {
   /** Those the person takes back, until mallee has said what became of each: they may still go. */
   takes: readonly Take[];
   /** What became of one of them, where it isn't in the box: until the person has seen it. */
+  before?: {card:NonNullable<Calls["say"]["result"]["before"]>;key:string;text:string} | undefined;
   told?: string | undefined;
 }
 
@@ -1210,7 +1211,8 @@ export class Desk {
     if("result" in told && told.result.before){
       const card=told.result.before;
       this.back(thread,sent.key);
-      this.set(thread,{told:[card.title,...card.steps].join(" · ")});
+      if(this.newLayout)this.set(thread,{before:{card,key:sent.key,text:sent.text}});
+      else this.set(thread,{told:[card.title,...card.steps].join(" · ")});
       this.out.delete(sent.key);
       return;
     }
@@ -1351,6 +1353,13 @@ export class Desk {
   }
 
   /** Words that did not go, back in the box, before what is written there. */
+  closePreview(thread:ThreadId,key:string,started:boolean){
+    const box=this.kept(thread);
+    if(box.before?.key!==key)return;
+    this.set(thread,{before:undefined});
+    if(started&&box.text===box.before.text)this.type(thread,"");
+  }
+
   back(thread: ThreadId, key: string): void {
     const box = this.kept(thread);
     const sent = box.sent.find((s) => s.key === key);

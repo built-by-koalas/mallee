@@ -44,6 +44,90 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
+  if(process.env.FRAME_RUNS){
+    const width=Number(process.env.FRAME_RUNS),phone=width===390;
+    const shot=stage=>p.screenshot({path:process.env.OUT+"/run-"+width+"-"+(process.env.RUN_LONG?"long-":"")+stage+".png"});
+    try {
+      await p.setViewportSize({width,height:phone?844:width===1180?760:900});
+      await p.goto(url.href);
+      if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
+      await side.getByRole("button",{name:/Empty search returns everything/}).first().press("Enter");
+      const box=p.locator("main .dock textarea").first();
+      await box.fill("/repair Empty search returns every product");
+      await box.press("Enter");
+      const card=p.getByRole("region",{name:"Start Repair"});
+      await card.getByText("Where").waitFor();
+      await shot("before");
+      await card.getByRole("button",{name:"See the steps"}).press("Enter");
+      await card.getByRole("button",{name:"Start",exact:true}).press("Enter");
+      const graph=p.locator(".run-graph");
+      const node=graph.locator(".run-node").first();
+      await node.waitFor();
+      await shot("graph");
+      await p.emulateMedia({colorScheme:"dark"});
+      await p.waitForTimeout(300);
+      await shot("graph-dark");
+      await p.emulateMedia({colorScheme:"light"});
+      if(process.env.RUN_LONG){
+        assert.equal(await graph.locator(".run-node").count(),30);
+        const active=graph.locator(".run-node[data-state=working]");
+        assert.equal(await active.count(),4);
+        await active.first().press("ArrowRight");
+        await p.keyboard.press("x");
+        await graph.getByText("Continue",{exact:true}).click();
+        await graph.getByText("Stop",{exact:true}).waitFor();
+        await graph.getByRole("button",{name:/^Part 1,/}).press("x");
+        await graph.getByText("Start over",{exact:true}).click();
+        await graph.getByRole("button",{name:/^Part 1, Writer, 2nd try/}).waitFor();
+        assert.equal(await active.count(),4);
+        await p.reload();
+        if(phone)await button("Open graph").first().click();
+        await graph.getByRole("button",{name:/^Part 1, Writer, 2nd try/}).waitFor();
+        await graph.getByRole("button",{name:/^Part 1,/}).press("S");
+        await graph.getByText("Keep running").click();
+        await graph.getByText("Stop run",{exact:true}).click();
+        await graph.getByRole("alertdialog").getByText("Stop run").click();
+        await graph.getByText(/Stopped. Its work is kept/).waitFor();
+        assert.deepEqual(errors,[]);
+      }else{
+      await node.press("ArrowDown");
+      await graph.getByText("Follow").click();
+      await node.press("x");
+      await graph.getByText("Continue",{exact:true}).waitFor();
+      await node.press("c");
+      await graph.getByText("Stop",{exact:true}).waitFor();
+      await node.press("Enter");
+      const message=p.locator(".run-step textarea");
+      await message.fill("Check spaces too");
+      await message.press("Enter");
+      if(phone)await p.locator(".run-step header button").click();
+      const question=graph.locator(".run-question");
+      await question.waitFor({timeout:11000});
+      await question.locator("[aria-pressed]").nth(1).press("Enter");
+      const answer=question.getByText("Send answer",{exact:true});
+      assert(await answer.isDisabled());
+      await question.locator("textarea").fill("Check spaces too");
+      await shot("answer");
+      await p.emulateMedia({colorScheme:"dark"});
+      await p.waitForTimeout(300);
+      await shot("answer-dark");
+      await p.emulateMedia({colorScheme:"light"});
+      await answer.press("Enter");
+      await graph.getByRole("button",{name:/Fix, pi, 3rd try/}).waitFor();
+      await question.locator("[aria-pressed]").first().click();
+      await answer.click();
+      await graph.getByText(/Finished\./).waitFor();
+      await shot("done");
+      }
+      assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      assert.deepEqual(errors,[]);
+    } catch(e) {
+      await shot("failure");
+      console.error((await p.locator("body").innerText()).slice(-650),errors);
+      throw e;
+    } finally {await browser.close()}
+    process.exit(0);
+  }
   if(process.env.FRAME_DOCS){
     try {
       const {execFileSync}=await import("node:child_process");

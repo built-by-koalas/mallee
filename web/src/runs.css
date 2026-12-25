@@ -1,0 +1,76 @@
+.run-graph,.run-step { display:flex; flex-direction:column; min-height:0; flex:1; font-size:13.5px; line-height:20px }
+:is(.run-graph,.run-step,.run-card) {
+  & > header, & footer, & .run-confirm {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 14px}
+  & > header {min-height:48px;background:var(--bg);border-bottom:1px solid var(--line)}
+  & > header > strong {font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%}
+  & > header > span {color:var(--t3);font-size:12px;margin-right:auto}
+  & > header > div {background:var(--sel);padding:3px;border-radius:7px}
+  & > header [aria-pressed=true] {background:var(--bg);color:inherit}
+  & button:not(.b,.run-node) {padding:4px 8px;border-radius:6px;color:inherit}
+  & button:not(.b,.run-node):hover {background:var(--sel)}
+  & textarea {display:block;min-width:0;flex:1;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:6px;font:inherit;padding:8px}
+  & [role=alert] {color:var(--fail);padding:8px 12px}
+}
+.run-ground {
+  flex:1;min-height:120px;overflow:auto;overscroll-behavior:contain;cursor:grab;
+  background:radial-gradient(circle,var(--line) .8px,transparent 1px) 0 0 / 16px 16px var(--side);
+  &:active {cursor:grabbing}
+  & > div {position:relative;margin:auto}
+  & svg {pointer-events:none}
+}
+.run-node {
+  display:flex;align-items:center;gap:10px;position:absolute;height:56px;padding:7px 10px;
+  background:var(--bg);border:1px solid var(--line);border-radius:10px;text-align:left;
+  &[data-state=asks] {border:1.5px solid var(--wait)}
+  &[data-state=failed] {border:1.5px solid var(--fail)}
+  &[data-state=stopped] {border:1.5px solid var(--t3)}
+  &[aria-current=step] {border:2px solid var(--tint)}
+  &:hover {border-color:var(--tint)}
+  & > span {display:grid;place-items:center;background:var(--side);height:30px;width:30px;border-radius:7px;flex:none}
+  & > span svg {width:18px;height:18px}
+  & div {min-width:0;flex:1}
+  & strong,& small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  & strong {font-size:13.5px;line-height:20px;font-weight:600}
+  & small {font-size:12px;line-height:20px;color:var(--t3)}
+  & i {font-style:normal;color:var(--t3)}
+}
+:is(.run-node i,.run-line span) {font-size:12px}
+:is(.run-node,.run-pair > div)[data-state=working] :is(i,.run-line span),
+:is(.run-node,.run-pair > div)[data-state=done] :is(i,.run-line span) {color:var(--tint-t)}
+:is(.run-node,.run-pair > div)[data-state=asks] :is(i,.run-line span) {color:var(--wait)}
+:is(.run-node,.run-pair > div)[data-state=failed] :is(i,.run-line span) {color:var(--fail)}
+.run-step > .story {padding:18px;overflow:auto;flex:1;min-height:0;overflow-wrap:anywhere}
+.run-step > header select {margin-left:auto}
+.run-card {
+  margin:14px 0;padding-inline:12px;border-left:1px solid var(--line);container:card/inline-size;overflow-wrap:anywhere;
+  & > header,& footer {padding-inline:0;border:0}
+  & dl > div {display:grid;grid-template-columns:88px 1fr;margin:6px 0}
+  & dt {color:var(--t3)}
+  & dd {margin:0}
+}
+.run-pair {display:grid;gap:6px}
+.run-pair > div {min-width:0}
+.run-pair > [data-state=working] {min-height:96px}
+.run-pair > [data-state=idle] {color:var(--t3)}
+.run-line {line-height:28px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.run-line b {margin:0 6px;font-weight:600}
+@container card (min-width:560px) {.run-pair:has(> :nth-child(2)){grid-template-columns:repeat(2,minmax(0,1fr))}}
+.run-question {
+  display:grid;gap:6px;padding:12px;min-height:0;overflow:auto;max-height:55vh;overflow-wrap:anywhere;
+  & p {margin:0;white-space:pre-wrap}
+  & button[aria-pressed] {display:grid;grid-template-columns:28px 1fr;align-content:center;text-align:left;min-height:58px}
+  & button[aria-pressed=true] {background:var(--sel)}
+  & span {color:var(--tint-t);grid-row:span 2}
+  & small {font-size:12px;color:var(--t3)}
+  & .pri {justify-self:end}
+}
+.run-decision,.run-graph > p {margin:0;padding:8px 14px;color:var(--t3);overflow-wrap:anywhere}
+.run-step .story-agent header {display:flex;align-items:center;gap:8px}
+.run-step .story-agent header svg {width:18px;height:18px}
+.run-step .story-agent header time {font-size:12px;color:var(--t3)}
+@container pane (max-width:450px) {
+  .run-graph > header {padding:6px 8px;gap:4px}
+  .run-graph > header .run-count {display:none}
+  .run-graph > header > strong {max-width:20%}
+  .run-graph > header button:not(.b,.run-node) {padding-inline:5px}
+}

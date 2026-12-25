@@ -1,4 +1,6 @@
 import type { ComponentChildren } from "preact";
+import {Before} from "./Runs.tsx";
+import {storyKey as runSource} from "./world.ts";
 import { Story, type useStory } from "./Story.tsx";
 import { Added } from "./Added.tsx";
 import { memo } from "preact/compat";
@@ -42,7 +44,8 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
   const { entries, state } = open;
   const rules = useRules();
   const told = useMemo(() => gathered(blocks(entries ?? []), rules), [entries, rules?.tools, rules?.thoughts]);
-  const { sent, goes } = desk.box(open.thread);
+  const { sent, goes, before } = desk.box(open.thread);
+  const origin=before&&runSource(open);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
   /** The plan that the question's card shows whole. */
@@ -82,6 +85,7 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
   const hidden = rules ? folded(all, shut) : undefined;
   const writing = state && !open.asked && !open.refused ? writingOf(state, entries ?? [], sent.map((s) => s.text).join(" ")) : undefined;
   const tail=<>
+    {before&&origin&&story&&<Before key={before.key} card={before.card} thread={origin} close={started=>desk.closePreview(open.thread,before.key,started)}/>}
       {story?.error && <p role="alert" class="story-note">{story.error}</p>}
       {(story?.page?.items.length ?? all.length) === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
       {going}

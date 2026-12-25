@@ -1,0 +1,78 @@
+"""Run with PW=/path/to/playwright-core python3 tests/runs_web.py target/debug/mallee."""
+import json
+import os
+import re
+import subprocess
+from frame_terminal import ui
+from words_terminal import CLAUDE
+
+REPAIR = """version=2
+id="repair"
+name="Repair"
+entry="tasks"
+permissions=["records","factories","pi"]
+pages=[{id="tasks",title="Tasks",fields=["goal"],actions=["work"]}]
+[[factories]]
+id="work"
+title="Repair"
+retries=2
+steps=[
+{id="fix",title="Fix",owner="Writer",action="pi",text="Repair empty search",route={after=[]}},
+{id="approve",title="Approve the change",owner="You",action="review",text="Keep this change?",back="fix",route={after=["fix"],input="fix"}}
+]"""
+
+
+def long_run():
+    steps = []
+    for n in range(30):
+        after = [] if not n else [0] if n <= 4 else [1,2,3,4] if n == 5 else [n-1]
+        deps = json.dumps([f"part{i}" for i in after])
+        action = "compose" if not n else "worker"
+        steps.append(f'{{id="part{n}",title="Part {n}",owner="Writer",action="{action}",text="Read the plan",route={{after={deps}}}}}')
+    return REPAIR.split("steps=")[0]+"steps=["+",\n".join(steps)+"]"
+
+
+def prepare():
+    ui.make_home()
+    (ui.HOME/"bin/claude").write_text(CLAUDE)
+    pi = ui.HOME/"bin/pi"
+    pi.write_text("""#!/bin/sh
+[ "$1" = "-p" ] || exit 1
+if grep -q 'Check spaces too'; then sleep 1; echo 'Spaces handled'; else sleep 12; echo 'First result'; fi
+""")
+    pi.chmod(0o755)
+    root = ui.HOME/"code/sydney"
+    source = REPAIR
+    if os.getenv("RUN_LONG"):
+        (root/".git").rename(root/".git-fixture")
+        ui.SHOP = root
+        source = long_run()
+    for n, edit in enumerate([dict(op="save",source=source),dict(op="install")]):
+        command=dict(op="edit",revision=n,edit=edit)
+        request=json.dumps(dict(id=1,version=1,command=command))+"\n"
+        result=subprocess.run([ui.BIN,"api"],env=ui.env(),cwd=root,input=request,text=True,check=True,capture_output=True)
+        assert "result" in json.loads(result.stdout),result.stdout
+    return root
+
+
+def play():
+    root = prepare()
+    screen = None
+    try:
+        screen=ui.new_frame()
+        url=re.search(r'https?://\S+',ui.mallee("web","--no-open")).group()
+        env={**ui.env(),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
+             "PW":os.environ.get("PW","playwright-core"),"OUT":str(ui.OUT),"BIN":ui.BIN,"PROJECT":str(root)}
+        subprocess.run(["node","web/src/check.mjs"],env=env,timeout=165,check=True)
+    finally:
+        ui.mallee("web","stop",check=False)
+        if screen:
+            screen.close()
+        for so in [*ui.ROOT.glob("tmux-*/mallee-ui-*"), *ui.ROOT.rglob("pty-*"), ui.SOCK, ui.HOME/"private.sock"]:
+            if so.is_socket():
+                ui.sh("tmux","-S",str(so),"kill-server",env=ui.env(),check=False)
+
+
+if __name__ == "__main__":
+    with ui.TEMP:
+        play()
