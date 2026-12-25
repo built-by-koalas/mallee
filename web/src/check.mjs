@@ -195,8 +195,13 @@ if (process.env.FRAME_URL) {
     // Only when launched against a disposable local checkout with a private shell.
     if(process.env.FRAME_SHELL){
       await p.setViewportSize({width:1440,height:900});
-      await p.keyboard.press("Control+q");
-      await p.keyboard.press("Shift+T");
+      await button("Add to Tools").click();
+      const offers=tools.getByRole("combobox",{name:"Open something, or run a command"});
+      await tools.getByRole("option",{selected:true}).first().waitFor();
+      assert(await offers.evaluate(el=>el===document.activeElement));
+      await offers.fill("printf 'from%s\\n' 'offer'");
+      await tools.getByRole("option").filter({hasText:"Run it in a terminal"}).click();
+      await p.waitForFunction(()=>document.querySelector("aside .xterm-rows")?.textContent.includes("fromoffer"));
       const term=tools.locator(".xterm textarea");
       await term.waitFor({state:"attached"});
       await term.focus();
@@ -249,6 +254,14 @@ if (process.env.FRAME_URL) {
       const last=p.locator('main [role=tab][aria-selected=true]').first();
       const original=await last.getAttribute("title");
       await button("Add to Conversations").click();
+      const finder=p.getByRole("dialog",{name:"New tab"});
+      const query=finder.getByRole("combobox");
+      await finder.getByRole("option").first().waitFor();
+      await query.press("ArrowDown");
+      assert((await finder.getByRole("option",{selected:true}).innerText()).includes("codex"));
+      await query.fill("claude");
+      await finder.getByRole("listbox").and(p.locator('[aria-busy="false"]')).waitFor();
+      await query.press("Enter");
       const field=p.locator("main .first textarea");
       await field.waitFor();
       await p.waitForFunction(()=>document.querySelector('select[aria-label="Where it works"]')?.value==="folder");

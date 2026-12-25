@@ -1,0 +1,20 @@
+.offer-dialog {
+  width:min(560px,calc(100% - 24px)); margin:min(126px,14dvh) auto 0; padding:0; border:0;
+  border-radius:var(--dialog-radius); background:var(--pop); color:var(--t1); box-shadow:var(--float);
+}
+.offer-dialog::backdrop {background:rgb(0 0 0 / 30%)}
+.offers {display:flex;flex-direction:column;min-height:0;padding:16px 24px;color:var(--t1)}
+.offer-dialog .offers {padding:8px;max-height:78dvh}
+.offers input {height:40px;flex:none;width:100%;font:inherit;font-size:16px;color:inherit;background:none;border:0;border-bottom:1px solid var(--line)}
+.offer-dialog input {padding:0 12px;border:0}
+.offers [role=listbox] {overflow:auto}
+.offers h2,.offers small {font:400 var(--small)/var(--small-l) var(--sans);color:var(--t3)}
+.offers h2 {margin:20px 8px 4px}
+.offers button {width:100%;height:38px;display:flex;gap:8px;align-items:center;padding:0 12px;border-radius:var(--row-radius);color:inherit;cursor:pointer}
+.offers button:hover {background:var(--hov)}
+.offers [aria-selected=true] {background:var(--sel)}
+.offers :is(.icon,.logo) {width:16px;height:16px;flex:none}
+.offers :is(span,small) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.offers small {margin-left:auto;max-width:50%}
+.offers [role=alert] {color:var(--fail)}
+@media(max-width:720px){.offers button {height:44px}}

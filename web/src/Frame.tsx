@@ -7,6 +7,7 @@ import { move } from "./motion.ts";
 import { Icon } from "./Marks.tsx";
 import type { Route } from "./route.ts";
 import { TerminalPane } from "./Shell.tsx";
+import { Offers } from "./Offers.tsx";
 import { Projects } from "./Sidebar.tsx";
 import { local } from "./store.ts";
 import { owner, TabRow, title } from "./TabRow.tsx";
@@ -19,7 +20,7 @@ import "./conversation.css";
 type Action = Calls["pane_action"]["params"]["action"];
 type Props = {
   world:World; route:Route; does:Does; up:boolean; narrow:boolean;
-  conversation:(thread:string,second:boolean,source:Extract<PaneTab,{kind:"thread"}>)=>ComponentChildren;begin:(project:string|undefined,began:(thread:string)=>void)=>ComponentChildren;
+  conversation:(thread:string,second:boolean,source:Extract<PaneTab,{kind:"thread"}>)=>ComponentChildren;begin:(draft:Extract<PaneTab,{kind:"begin"}>,began:(thread:string)=>void)=>ComponentChildren;
   content:(name:string)=>ComponentChildren;
 };
 
@@ -43,6 +44,8 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const [right,focusRight]=useState(false);
   const [{wide,high},resize]=useState({wide:innerWidth,high:innerHeight});
   const [zoom,zoomIn]=useState(false);
+  const [finder,find]=useState(false);
+  const offered=useRef<Extract<PaneTab,{kind:"begin"}>|undefined>(undefined);
   const [chooser,choosePage]=useState(false);
   const [reload,refresh]=useState(0);
   const [focus,focusMode]=useState(false);
@@ -133,7 +136,9 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     if(!up || !loaded)return;
     if(narrow)show(false);
     if(route.at==="new"){
-      change(checkout,{action:"open",tab:{kind:"begin",id:draftId,project:route.project??null}});
+      const draft=offered.current;
+      offered.current=undefined;
+      change(checkout,{action:"open",tab:{...draft,kind:"begin",id:draft?.id??draftId,project:route.project??null}});
       focusRight(false);
       return;
     }
@@ -208,6 +213,17 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     }
     change(checkout,{action:"open",tab});
     focusRight(tab.kind!=="chooser" && tab.kind!=="begin" && tab.kind!=="thread" && tab.kind!=="step" && tab.kind!=="setup");
+  }
+  function addTab(toRight:boolean){
+    if(toRight)choose({kind:"page",page:"new"});
+    else find(true);
+  }
+  function openOffer(tab:PaneTab){
+    find(false);
+    if(tab.kind==="begin"){
+      offered.current=tab;
+      does.go({at:"new",...(selected?.project&&{project:selected.project})});
+    }else choose(tab);
   }
   function close(tab:PaneTab){
     zoomIn(false);
@@ -359,7 +375,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       case "workspace.new_worktree":
         does.go({at:"new",...(selected?.project&&{project:selected.project})});return;
       case "pane.new_tab":
-        if(onRight)choosePage(true);else does.go({at:"new",...(selected?.project&&{project:selected.project})});
+        addTab(onRight);
         return;
       case "workspace.find":case "pane.commands":case "workspace.commands":
         if(!visible)toggleSide(true);
@@ -399,11 +415,8 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const end=<button class="frame-icon" aria-label={showRight?"Close the right side":"Open the right side"} onClick={()=>toggleRight(!showRight)}><Icon of="work"/></button>;
   function tools(current:PaneTab|undefined,front:boolean,second:boolean){
     const page=front&&(route.at==="build"||route.at==="start")?route.at:current?.kind==="page"&&typeof current.page==="string"?current.page:current?.kind;
-    return (front&&chooser)||!page||page==="new" ? <div class="frame-pages">
-        {localThread&&<button onClick={()=>void shell()}>Shell</button>}
-        {address&&<button onClick={()=>does.go({at:"changes",thread:address})}>Changes</button>}
-        {["Inbox","Apps","Usage","Machines","Notes","Designs"].map(name=><button key={name} onClick={()=>visit(name.toLowerCase())}>{name}</button>)}
-      </div> : current?.kind==="terminal" ? localThread
+    return (front&&chooser)||!page||page==="new" ? <Offers key={checkout} side="right" ask={ask} checkout={checkout} thread={at.thread}
+      open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ? localThread
         ? <TerminalPane second={second} key={current.tab} tab={current.tab} thread={localThread} ask={ask}/>
         : <p class="frame-new">Open a local conversation to use this terminal.</p>
       : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>;
@@ -415,7 +428,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
       {rows.filter(r=>r.thread?.cwd===checkout&&r.address!==primaryId).map(r=>
         <button key={r.id} onClick={()=>select(r)}>{r.name}</button>)}
     </div>;
-    if(t?.kind==="begin")return begin(t.project??undefined,thread=>{pending.current={draft:t,checkout,thread};refresh(n=>n+1)});
+    if(t?.kind==="begin")return begin(t,thread=>{pending.current={draft:t,checkout,thread};refresh(n=>n+1)});
     if(t?.kind==="thread"&&id&&id!==primaryId)return conversation(id,true,t);
     if(t?.kind==="thread"&&id&&id===world.open?.thread)return conversation(id,false,t);
     return !t&&<button class="frame-new" onClick={()=>does.go({at:"new"})}>New thread</button>;
@@ -435,7 +448,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
         onFocusIn={()=>activate(toRight,target)} onPointerDown={()=>activate(toRight,target)}>
         <TabRow label={toRight?"Tools":"Conversations"} first={first&&!zoom&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
           pane={p} rows={rows} choose={choose} close={close} split={split}
-          add={()=>toRight?choosePage(true):does.go({at:"new",...(selected?.project&&{project:selected.project})})}
+          add={()=>addTab(toRight)}
           last={<>{focused&&normalLabel}
             {zoom?focused&&<button class="frame-unzoom" onClick={()=>zoomIn(false)}>Zoomed</button>:last&&<>
               {!toRight&&<button class="frame-icon" aria-label="Focus" aria-pressed={focus} onClick={()=>focusMode(!focus)}><Icon of="expand"/></button>}
@@ -456,6 +469,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     {opened&&<aside hidden={!showRight||narrow&&visible} class="main" aria-label={title(current,rows)} data-split={panes?.right.split}>
       {sections(true)}
     </aside>}
+    {finder&&<Offers key={checkout} side="left" ask={ask} checkout={checkout} thread={at.thread} open={openOffer} cancel={()=>find(false)}/>}
     {menu&&<div class="leader" role="dialog" aria-label={menuTitle} onMouseDown={e=>e.preventDefault()}>
       <span class="hidden" role="status">{menuTitle} {groups.keys().next().value}</span>
       {[...groups].map(([name,items])=><section key={name}>

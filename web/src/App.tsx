@@ -128,7 +128,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
         <Frame {...{world, route, does, up, narrow}} conversation={(id,second,source) => second
           ? <SecondConversation source={source} key={id} parent={does} thread={id} now={now}/>
           : <Page {...{world,now,does,up,source}} thread={id} />}
-          begin={(project,began) => <New project={project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={params=>does.start(params,began)} />}
+          begin={(draft,began) => <New key={draft.id} project={draft.project??undefined} {...(draft.provider&&{provider:draft.provider})} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={params=>does.start(params,began)} />}
           content={page => page === "inbox" ? <Inbox runs={runs} threads={world.threads} now={new Date(now)} host={world.host} thread={route.at === "inbox" ? route.thread : undefined} open={open} refused={open?.refused && <Refused open={open} does={does} />} ask={does.ask} up={up} go={does.go} goOn={does.goOn} />
             : page === "changes" && open ? <Work {...(onSay && {onSay})} thread={open.thread} title={row ? nameOf(row) : (open.state?.title ?? "")} ask={does.ask} up={up && !open.asked} mark={JSON.stringify(open.state?.files ?? [])} {...(route.at==="changes" && route.file !== undefined && {file:route.file})} />
             : page === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />

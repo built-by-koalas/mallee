@@ -17,7 +17,7 @@ const IDEAS = ["Explain to me what is in this folder", "Find something that does
 
 const whereOf = (s: Start): Where => ({ project: s.project ?? KOALA, agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
-export function New(props: { project: string | undefined; /** none yet: what fits best can't be told */ rows: readonly Row[] | undefined; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
+export function New(props: { provider?: string; project: string | undefined; /** none yet: what fits best can't be told */ rows: readonly Row[] | undefined; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
   const frame = props.desk.newLayout;
   const home = props.under !== undefined;
   const { ask, up, desk, host } = props;
@@ -25,7 +25,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
   // From another thread: where that one works, and with its agent and model.
   const [beside] = useState(() => desk.startsBeside);
   desk.startsBeside = undefined;
-  const [chosen, choose] = useState<Partial<Where>>(beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
+  const [chosen, choose] = useState<Partial<Where>>(props.provider ? {agent:props.provider} : beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
   // The model the person picked from the list here: one that is let go is said, not swapped in silence.
   const [mine, setMine] = useState<string>();
@@ -69,7 +69,7 @@ export function New(props: { project: string | undefined; /** none yet: what fit
       if(again||beside)return;
       const place=last?.place??choices?.find(c=>!c.blocked)?.place;
       if(place)choose(prev=>({...prev,own:place!=="folder",worktree:typeof place==="object"?place.worktree:"",
-        ...(last&&{agent:last.agent,model:last.model})}));
+        ...(last&&!props.provider&&{agent:last.agent,model:last.model})}));
     });
     return ()=>{current=false};
   },[frame,up,project,looks]);
