@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","states","first","missing-folder","signed-out","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","states","first","ended","missing-folder","signed-out","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -100,7 +100,7 @@ if (process.env.FRAME_URL) {
         await browser.close();
         process.exit(0);
       }
-      if(["first","missing-folder","signed-out"].includes(process.env.BUILD_MODE)){
+      if(["first","ended","missing-folder","signed-out"].includes(process.env.BUILD_MODE)){
         await p.getByText("No projects yet",{exact:true}).waitFor();
         const signedOut=process.env.BUILD_MODE==="signed-out";
         if(!signedOut)await shot("first");
@@ -135,6 +135,33 @@ if (process.env.FRAME_URL) {
         await p.getByText("Done: Describe the library",{exact:true}).first().waitFor({timeout:18000});
         await shot("answered");
         const draft=p.locator("main .dock textarea").first();
+        if(process.env.BUILD_MODE==="ended"){
+          const {writeFileSync,readFileSync,unlinkSync}=await import("node:fs");
+          const home=process.env.PROJECT;
+          await draft.fill("work on the catalogue");
+          await draft.press("Enter");
+          await p.getByText("work on the catalogue",{exact:true}).first().waitFor();
+          await draft.fill("Keep this question");
+          await p.waitForTimeout(1000);
+          writeFileSync(home+"/end-turn","yes");
+          await p.getByText("It said: connection closed",{exact:true}).waitFor({timeout:12000});
+          await shot("ended");
+          await p.locator(".ending summary").press("Enter");
+          await p.locator(".ending pre").filter({hasText:"connection closed"}).waitFor();
+          await shot("ended-terminal");
+          await p.waitForTimeout(2100); // A later observer poll must not replace the crash with a user stop.
+          unlinkSync(home+"/end-turn");
+          await button("Go on").click();
+          await p.getByText("Done: Go on from where you stopped.",{exact:true}).first().waitFor({timeout:18000});
+          assert.equal(await draft.inputValue(),"Keep this question");
+          const told=readFileSync(home+"/told","utf8").trim().split("\n").map(line=>JSON.parse(line));
+          assert.equal(new Set(told.map(([id])=>id)).size,1);
+          assert.deepEqual(told.map(([,words])=>words),["Describe the library","work on the catalogue","Go on from where you stopped."]);
+          assert.deepEqual(errors,[]);
+          console.log("Agent exited and resumed once",width);
+          await browser.close();
+          process.exit(0);
+        }
         if(process.env.BUILD_MODE==="missing-folder"){
           const {renameSync,readFileSync}=await import("node:fs");
           const home=process.env.PROJECT;

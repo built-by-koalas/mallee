@@ -348,6 +348,7 @@ export interface OpenState {
   limit?: { says: string; over: boolean };
   /** its agent ended before it was done, and why, as far as it is known */
   ended?: string;
+  final_screen?: string;
   /** its folder isn't there any more: nothing can be said to it */
   folder_gone?: boolean;
   /** there are changes to read (`review`) */

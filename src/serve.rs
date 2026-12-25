@@ -254,6 +254,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     if let Some(home) = &mut home {
         home.web = args.iter().any(|a| a == "--web") && ["SSH_CONNECTION", "SSH_ORIGINAL_COMMAND"].iter().all(|k| std::env::var_os(k).is_none());
         home.new_layout = home.web && crate::web::current_layout()["new_layout"] == true;
+        s.new_layout_web = home.new_layout;
     }
     let hello = project.as_ref().map(|_| if let Some(home) = &home { with_home(sessions_greeting(key), &home.host) }
         else { greeting(machines, crate::alone::projects(&crate::config_file("projects"))) });
