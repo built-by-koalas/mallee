@@ -1539,6 +1539,11 @@ fn split_checks_room_and_the_original_tab_and_restores_across_clients() {
     };
     let read = json!({"op":"panes","checkout":root});
     let original = a.call(change("open", "usage"));
+    for tab in [json!({"kind":"file","path":"moved.txt"}),json!({"kind":"thread","agent":"claude","id":"gone","cwd":root})] {
+        let missing = a.request(json!({"op":"pane_action","checkout":root,"action":{"action":"open","tab":tab}}));
+        assert_eq!(missing["error"]["kind"],"gone","{missing}");
+        assert_eq!(b.call(read.clone()),original,"missing tab must not move focus or change revision");
+    }
     assert_eq!(original["panes"]["left"]["panes"], json!([]));
     let mut at = json!({"checkout":root,"tab":page("usage"),"sides":2,
         "room":{"unit":"pixels","width":959,"height":519}});
