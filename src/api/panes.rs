@@ -344,6 +344,7 @@ pub enum Room {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Open { tab: Tab },
+    Began { id: String, thread: ThreadKey },
     Close { tab: Tab },
     Split { tab: Tab, split: Split, room: Room },
     Right { open: bool },
@@ -438,6 +439,18 @@ impl Panes {
 
     fn apply(&mut self, action: Action) -> Result<()> {
         let tab = match action {
+            Action::Began { id, thread } => {
+                let draft = Tab::Begin { id, project: None };
+                let tab = Tab::Thread(thread);
+                let existing = self.left.panes.iter().any(|p| p.tabs.iter().any(|t| t.same(&tab)));
+                if existing {
+                    return self.apply(Action::Close { tab: draft });
+                }
+                let slot = self.left.panes.iter_mut().flat_map(|p| &mut p.tabs)
+                    .find(|t| t.same(&draft)).ok_or("The new thread tab was closed. Open the conversation from the list.")?;
+                *slot = tab;
+                return Ok(());
+            }
             Action::Right { open } => {
                 self.right_open = open;
                 return Ok(());
@@ -607,6 +620,11 @@ fn frame_tab_identity_and_close() {
         p.apply(Action::Close { tab: thread("b") }).unwrap_err(),
         "The conversation stays open."
     );
+    let sent = Action::Began { id: "draft".into(), thread: ThreadKey { agent: "codex".into(), cwd: "/shop".into(), id: "c".into() } };
+    p.apply(sent.clone()).unwrap();
+    p.apply(sent).unwrap();
+    assert_eq!(p.left.panes[0].tabs, vec![thread("b"), thread("c")]);
+    assert_eq!(p.left.panes[0].current, 0);
     let tab = Tab::Page { page: Page::Usage };
     p.apply(open(tab.clone())).unwrap();
     p.apply(Action::Right { open: false }).unwrap();

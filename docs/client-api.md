@@ -231,3 +231,5 @@ Use `now` for immediate delivery. Use `steer` or `after_turn` with the live stat
 For an installed app step use `how: "now"` with `step: {app, record, target}`. Use the run's thread ID in the thread key and copy `{thread, run, step, attempt, revision}` into the target. The app checks the active attempt and revision before accepting the instruction. A stale target is refused.
 
 For Canvas and Chat, use the `workspace.mode` action. Its target is the other mode. Send the target unchanged with `do`. On success, apply that mode to all visible threads without replacing the composer. Refresh actions on a stale target. Both clients read the same saved layout on reconnect.
+
+After Begin returns a thread that appears in the same checkout's sidebar, send `pane_action` with `{"action":"began","id":"draft-tab-id","thread":{"agent":"claude","id":"example","cwd":"/work/shop"}}`. This replaces only the submitted Begin tab, even if another tab has focus. A repeat never duplicates the thread. For a different checkout close the draft in the original checkout and open the returned conversation in its own checkout.

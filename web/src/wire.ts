@@ -506,7 +506,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   actions: {params:{at:ActionWhere};result:FrameAction[]};
   do: {params:{at:ActionWhere;id:string;target?:string};result:PaneReply|SideRow[]};
   panes: { params: {checkout:string}; result: PaneReply };
-  pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"split";tab:PaneTab;split:"beside"|"below";room:PaneRoom} | {action:"right"; open:boolean}}; result:PaneReply };
+  pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"began";id:string;thread:ThreadKey} | {action:"split";tab:PaneTab;split:"beside"|"below";room:PaneRoom} | {action:"right"; open:boolean}}; result:PaneReply };
   save_panes: { params: {checkout:string; expect:number; panes:Panes}; result: PaneReply };
   side: { params: { group?: SideGroup }; result: SideRow[] };
   side_set: { params: { group?: SideGroup; fold?: [string, boolean] }; result: true };
