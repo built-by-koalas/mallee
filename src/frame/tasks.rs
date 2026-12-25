@@ -78,6 +78,18 @@ impl App {
         }
         self.session.dirty = true;
         l.note.clear();
+        if let Err(error) = &self.frame.data.as_ref().unwrap().tasks {
+            match key.code {
+                Esc | Char('q') if l.add.is_none() => return false,
+                Esc => l.add = None,
+                Enter => self.request_frame(Request::Refresh),
+                Char('c') if l.add.is_none() => {
+                    l.note = crate::compose::copy(error).map_or_else(|err| err, |_| "Copied.".into());
+                }
+                _ => {}
+            }
+            return true;
+        }
         if let Some(field) = &mut l.add {
             match key.code {
                 Esc => l.add = None,
@@ -153,7 +165,20 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, front: bool) {
     let end = r.bottom() - 3;
     let rows = match &app.frame.data.as_ref().unwrap().tasks {
         Ok(rows) => rows,
-        Err(e) => return line(f, x, y, w, e, view::HOME_META),
+        Err(e) => {
+            f.render_widget(ratatui::widgets::Paragraph::new(e.as_str()).style(view::HOME_TEXT)
+                .wrap(ratatui::widgets::Wrap { trim: true }), Rect::new(x, y, w, end.saturating_sub(y)));
+            if front {
+                line(f, x, end, w, &l.note, view::HOME_META);
+                if let Some(field) = &l.add {
+                    line(f, x, end + 1, w, "Enter Try again   Esc cancel", view::HOME_META);
+                    field.draw_field(f, Rect::new(x, end + 2, w, 1));
+                } else {
+                    line(f, x, end + 1, w, "Enter Try again   c Copy details", view::HOME_META);
+                }
+            }
+            return;
+        }
     };
     let i = l.index(rows);
     if rows.is_empty() {

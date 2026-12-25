@@ -77,6 +77,18 @@ def tasks(s):
     s.wait("A shell in",secs=8)
     s.keys("lit:Tasks","Enter")
     s.wait("No tasks yet",secs=8)
+    from pathlib import Path
+    board=Path(ui.git("rev-parse","--absolute-git-dir",cwd=ui.HOME/"code/sydney").strip())/"mallee-board.json"
+    partial='[{"n":3,"what":"Keep me"},'
+    with board.open("x") as f:
+        f.write(partial)
+    s.wait("Couldn't read tasks",secs=8)
+    s.wait("Enter Try again",secs=5)
+    s.shot("board-error")
+    assert board.read_text()==partial
+    board.unlink()
+    s.keys("Enter")
+    s.wait("No tasks yet",gone="Couldn't read tasks",secs=8)
     s.keys("a","lit:Try the filter","Enter")
     s.wait("· Try the filter",secs=8)
     s.shot("tasks")
