@@ -94,7 +94,14 @@ impl Opened {
             state[key] = json!(value);
         }
         state["cwd"] = json!(tilde(folder));
-        if self.t.head.gone { state["folder_gone"] = json!(true); }
+        if self.t.head.gone {
+            state["folder_gone"] = json!(true);
+            if s.new_layout_web && !self.t.away && self.elsewhere().is_none()
+                && std::fs::read_to_string(crate::config_file("projects")).is_ok_and(|p| p.lines().any(|line| line == folder))
+            {
+                state["missing_project"] = json!(folder);
+            }
+        }
         if s.new_layout_web && self.elsewhere().is_none() && let Some((last, screen)) = s.ended_early() {
             state["ended"] = json!(last);
             state["final_screen"] = json!(screen);
@@ -1360,6 +1367,7 @@ mod tests {
         home.refresh(&mut s);
         let state = crate::serve::state(&s);
         assert!(s.dirty && state["folder_gone"] == true && state["thread"] == "claude:a");
+        assert!(state.get("missing_project").is_none());
         std::fs::rename(root.path().join("moved"), folder).unwrap();
         s.dirty = false;
         home.refresh(&mut s);
