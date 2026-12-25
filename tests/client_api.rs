@@ -468,3 +468,20 @@ fn review_finding_survives_a_second_client() {
             .is_some()
     );
 }
+
+#[test]
+fn team_routing_validates_before_loading_a_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = Client::new(tmp.path());
+    assert_eq!(
+        c.call(json!({"op":"team","action":{"op":"remotes"}})),
+        json!([])
+    );
+    for (log, a) in [
+        ("invalid", json!({"op":"show"})),
+        ("org/thread", json!({"op":"admit","codes":["--remote"]})),
+    ] {
+        let v = c.request(json!({"op":"team","log":log,"action":a}));
+        assert_eq!(v["error"]["code"], "rejected", "{v}");
+    }
+}
