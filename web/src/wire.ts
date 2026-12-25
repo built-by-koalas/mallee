@@ -351,6 +351,7 @@ export interface OpenState {
   final_screen?: string;
   /** its folder isn't there any more: nothing can be said to it */
   folder_gone?: boolean;
+  missing_project?: string;
   /** there are changes to read (`review`) */
   review?: boolean;
   /** false: its conversation is kept on another machine */
