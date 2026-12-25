@@ -48,9 +48,9 @@ def play():
         resize(200, 50)
         assert "Apps" in wait("Both tests pass")
         screen.keys("Escape")
-        wait("Both tests pass", "Esc back to the agent")
+        wait("Both tests pass", "Apps ×")
         screen.keys("C-z", "i")
-        wait("Esc back to the agent")
+        wait("Enter edit  n New app")
         assert "Apps" in screen.text().splitlines()[0], screen.text()
         # A real SGR press and release inside this fixture's private outer pty.
         def click(x, y):
