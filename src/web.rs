@@ -73,6 +73,7 @@ const OFF: &[&str] = &[];
 pub(crate) const EVERYWHERE: &str = "everywhere";
 /// A line at least this often, by which the page knows that it is still connected.
 const STILL: Duration = Duration::from_secs(5);
+const CHECK_LAYOUT: Duration = Duration::from_millis(300);
 /// How often it is looked whether an agent was installed, signed in or out.
 const LOOK: Duration = Duration::from_secs(3);
 const ANSWER: Duration = Duration::from_secs(30);
@@ -1512,13 +1513,18 @@ impl Server {
             let mut stamp = modified();
             let shared = current_layout()["new_layout"] == true;
             let mut checked = Instant::now();
+            let mut sent = checked;
             let mut looked = Instant::now();
             let mut seen = Default::default();
             let write = |line: &str| (&socket).write_all(format!("{line}\n").as_bytes()).is_ok();
             loop {
-                let ok = match lines.recv_timeout(if shared { Duration::from_secs(1) } else { STILL }) {
-                    Ok(line) => write(&line),
-                    Err(mpsc::RecvTimeoutError::Timeout) => write(r#"{"event":"still"}"#),
+                let ok = match lines.recv_timeout(CHECK_LAYOUT) {
+                    Ok(line) => { sent = Instant::now(); write(&line) }
+                    Err(mpsc::RecvTimeoutError::Timeout) if sent.elapsed() < STILL => true,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        sent = Instant::now();
+                        write(r#"{"event":"still"}"#)
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         if let Some(out) = stream.out.get() { write(&out.to_string()); }
                         ended(&mut child);
@@ -1534,13 +1540,13 @@ impl Server {
                     }
                 };
                 if !ok { break; }
-                if shared && checked.elapsed() >= Duration::from_secs(1) {
+                if checked.elapsed() >= CHECK_LAYOUT {
                     checked = Instant::now();
                     let now = modified();
                     if now != stamp {
                         stamp = now;
                         let layout = current_layout();
-                        if layout["new_layout"] == true && !write(&json!({"event":"layout","layout":layout}).to_string()) { break; }
+                        if (shared || layout["new_layout"] == true) && !write(&json!({"event":"layout","layout":layout}).to_string()) { break; }
                     }
                 }
                 // one was installed since, signed in or out
