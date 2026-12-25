@@ -3,6 +3,73 @@ import sys
 from frame_terminal import ui
 
 
+def game(s):
+    def active():
+        return next(row.get("open") for row in ui.run_api(op="popups",checkout=str(ui.HOME/"code/sydney")) if row["name"]=="type")
+    s.keys("C-z","u")
+    s.wait("Built in",secs=8)
+    s.keys("Enter")
+    s.wait("type this line",secs=10)
+    s.keys("lit:testing")
+    s.wait("testing",secs=6)
+    tab=active()
+    assert tab
+    ui.interrupt_repair()
+    s.wait("Repair asks you something",secs=12)
+    s.shot("game-question")
+    s.keys("C-q","a")
+    s.wait("1 Approve",secs=10)
+    s.keys("1")
+    s.wait("Send answer",secs=8)
+    s.keys("Enter")
+    s.wait("Approved by you",secs=10)
+    s.keys("C-z","u")
+    s.wait("Built in · open",secs=8)
+    s.keys("Enter")
+    s.wait("testing",secs=8)
+    assert active()==tab
+    s.keys("Escape")
+    s.wait("Approved by you",gone="type this line",secs=10)
+    assert not active()
+    print("Resumed popup",ui.COLS)
+
+
+def project(s):
+    folder=ui.HOME/"code/sydney/.mallee/popups"
+    folder.mkdir(parents=True,exist_ok=True)
+    exe=folder/"probe"
+    marker=folder.parent/"ran"
+    exe.write_text('#!/bin/sh\necho "$MALLEE_POPUP" > "$MALLEE_ROOT/.mallee/ran"\necho "Project started"\nread line\n')
+    exe.chmod(0o755)
+    def choose():
+        s.keys("C-z","u")
+        s.wait("This project",secs=8)
+        s.keys("Down","Enter")
+        s.wait("probe comes with this project",secs=8)
+    choose()
+    assert not marker.exists()
+    s.keys("n")
+    choose()
+    assert not marker.exists()
+    s.keys("r")
+    s.wait("Project started",secs=10)
+    assert marker.read_text().strip()=="probe"
+    s.keys("C-q","h")
+    s.wait("Both tests pass",gone="Project started",secs=8)
+    s.keys("C-z","u")
+    s.wait("This project · open",secs=8)
+    s.keys("Down","Enter")
+    s.wait("Project started",secs=8)
+    s.keys("Enter")
+    s.wait("Both tests pass",gone="Project started",secs=10)
+    exe.write_text(exe.read_text()+"# changed\n")
+    marker.unlink()
+    choose()
+    assert not marker.exists()
+    s.keys("n")
+    print("Project trust",ui.COLS)
+
+
 def play():
     ui.COLS=int(sys.argv[2])
     ui.ROWS=50 if ui.COLS==200 else 30
@@ -10,6 +77,10 @@ def play():
     ui.install_repair()
     s=ui.new_frame(outside="--outside" in sys.argv)
     try:
+        if "--project" in sys.argv:
+            return project(s)
+        if "--game" in sys.argv:
+            return game(s)
         s.keys("C-z","x")
         s.wait("Nothing waits on you",secs=10)
         s.keys("Escape")

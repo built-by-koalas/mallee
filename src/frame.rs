@@ -1,6 +1,7 @@
 //! The opt-in terminal frame. Only focus, the sidebar cursor and hit targets live here.
 mod begin;
 mod around;
+mod program;
 mod picker;
 mod focus;
 mod decision;
@@ -35,6 +36,7 @@ enum Request {
     Answer(Box<Command>),
     Preview(String, bool, mpsc::Sender<Vec<Line<'static>>>),
     Import(String, u64, mpsc::Sender<Result<Reply, String>>),
+    Cover(bool),
     Execute(Box<Command>, mpsc::Sender<Result<Reply, String>>),
     Mode(String),
     Place(bool, u16, u16),
@@ -85,6 +87,7 @@ impl Worker {
                 }
             };
             let (mut right, mut width, mut height) = (false, 0, 0);
+            let mut covered=false;
             let mut watch=around::Watch::default();
             let mut local: Option<Panes> = None;
             let mut pin = None;
@@ -126,6 +129,7 @@ impl Worker {
                             let _ = tx.send(result);
                             backend.panes(&root, None)?.0
                         }
+                        Request::Cover(on) => { covered=on; backend.panes(&root,None)?.0 }
                         Request::Execute(command, tx) => {
                             let _ = tx.send(backend.execute(*command));
                             backend.panes(&root, None)?.0
@@ -244,7 +248,7 @@ impl Worker {
                     } else { None };
                     let runs = runs::read(&mut backend, &panes, &conversations);
                     let builder = builder::read(&mut backend, &panes);
-                    let around=watch.read(&mut backend, at.tab.as_ref())?;
+                    let around=watch.read(&mut backend, if covered {None} else {at.tab.as_ref()})?;
                     Ok(Snapshot { around, builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
                 let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty() || d.runs.active()) {
@@ -299,6 +303,7 @@ enum Target {
 #[derive(Default)]
 pub(super) struct Window {
     around: around::Local,
+    program: program::Local,
     worker: Option<Worker>,
     data: Option<Snapshot>,
     focus: focus::State,
@@ -491,7 +496,7 @@ impl App {
             if changed && !tools_changed {
                 self.frame.zoom = false;
             }
-            if self.frame.focus.menu.is_none() && (tools_changed
+            if !self.frame.program.show && self.frame.focus.menu.is_none() && (tools_changed
                 || (self.frame.right
                     && self.tabs.typing.is_none()
                     && !self.frame.pending_shell
@@ -570,7 +575,7 @@ impl App {
                 && (!data.panes.right_open || !matches!(current(&data.panes.right), Some(Tab::Terminal { .. }))) {
                 self.frame.focus.mode = None;
             }
-            self.frame.screens.retain(|id, _| data.shells.iter().any(|t| t.id == *id));
+            self.frame.screens.retain(|id, _| self.frame.program.id.as_ref()==Some(id) || data.shells.iter().any(|t| t.id == *id));
             self.frame.changes.update(self.frame.data.as_ref(), &data);
             self.frame.docs.update(&data);
             self.frame.around.update(&mut data.around);
@@ -578,6 +583,7 @@ impl App {
 
         }
         if self.frame.around.expired(){self.session.dirty=true;}
+        self.program_tick();
         self.builder_tick();
         self.run_tick();
         self.document_tick();
@@ -654,7 +660,7 @@ impl App {
         self.request_frame(Request::Shell)
     }
     pub(super) fn frame_terminal_key(&mut self, code: KeyCode) -> bool {
-        if !self.uses_frame() || !self.frame.right || self.prefix {
+        if self.frame.program.show || !self.uses_frame() || !self.frame.right || self.prefix {
             return false;
         }
         if code == KeyCode::F(12) {
@@ -886,7 +892,8 @@ impl App {
         if !self.uses_frame() || self.frame.data.is_none() {
             return false;
         }
-        if self.frame.docs.editing() && self.frame.right {
+        if self.frame.program.show && !self.prefix { return self.program_key(key); }
+        if self.frame.docs.editing() && self.frame.right && !self.frame.program.show {
             self.frame_doc_key(key);
             return true;
         }
@@ -1051,6 +1058,11 @@ impl App {
     fn run_shortcut(&mut self, index: usize, number: Option<usize>) {
         let Some(data) = self.frame.data.as_ref() else { return };
         let Some(a) = data.actions.get(index) else { return };
+        if self.frame.program.show {
+            let open=a.id=="pane.notice";
+            if open || a.id=="pane.left" { self.hide_program(); if open {self.open_notice()} }
+            return;
+        }
         // A resize may be newer than the menu. Split checks the current room atomically.
         if let Some(reason) = &a.blocked
             && !matches!(a.id.as_str(), "pane.split_right" | "pane.split_down")
@@ -1080,6 +1092,7 @@ impl App {
             }
             "workspace.new_worktree" => self.new_conversation(self.checkout().to_string_lossy().into_owned(), true),
             "workspace.mode" => self.frame_mode(),
+            "workspace.popups" => self.frame_popup(""),
             "workspace.notice" | "pane.notice" => self.open_notice(),
             "workspace.inbox" => self.frame_choose(Target::Inbox),
             "workspace.review" => self.frame_choose(Target::Tool(Page::Changes)),
@@ -1183,6 +1196,7 @@ impl App {
         }
     }
     pub(super) fn frame_mouse(&mut self, event: MouseEvent) -> bool {
+        if self.frame.program.show && !self.prefix {self.program_mouse(event);return true;}
         if self.uses_frame() && (self.prefix || self.leader) {
             match event.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
@@ -1840,7 +1854,8 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
     if app.decision().is_some() {
         f.render_widget(ratatui::widgets::Clear, Rect::new(0, h-4, w, 4));
         decision::draw(app, f);
-    }else{around::notice(app,f)}
+    }else if !app.frame.program.show {around::notice(app,f)}
+    if app.frame.program.show {program::draw(app,f)}
 }
 #[test]
 fn frame_sizes() {

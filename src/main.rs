@@ -6421,6 +6421,7 @@ impl App {
 
     /// A popup opened by name: over mallee in tmux, else in mallee's screen until it exits.
     fn popup(&mut self, name: &str) {
+        if self.uses_frame() { return self.frame_popup(name); }
         let all = popups::list(self.checkout());
         if name.is_empty() {
             self.left_at = None;
@@ -6436,6 +6437,7 @@ impl App {
     }
 
     fn launch_popup(&mut self, p: &popups::Popup) {
+        if self.uses_frame() { return self.frame_popup(&p.name); }
         match popups::open(p, self.checkout(), &self.session.agent) {
             Ok(Some(command)) => self.foreground = Some(command),
             Ok(None) => {}
@@ -9751,6 +9753,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
                 Term::Key(key) if key.kind == KeyEventKind::Press && app.shell_key(key) => {}
+                Term::Paste(text) if app.program_paste(&text) => {}
                 Term::Paste(text) if app.builder_paste(&text) || app.run_paste(&text) || app.picker_paste(&text) || app.document_paste(&text) || app.changes_paste(&text) || app.decision_paste(&text) || app.shell_paste(&text) || app.begin_paste(&text) || app.frame_waiting() => {}
                 Term::Key(key) if key.kind == KeyEventKind::Press => {
                     if app.selection.take().is_some() && key.code == KeyCode::Esc { break; }
