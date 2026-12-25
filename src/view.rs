@@ -3266,6 +3266,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         // A persistent notice such as "Keys reloaded" must not displace the home controls.
         put(frame, x, y - 1, w, Line::from(word(&app.session.note)));
         (vec![], vec![])
+    } else if app.uses_frame() && app.session.ended_early().is_some() && app.session.note.contains(" ended · your next message goes on") {
+        (vec![], vec![])
     } else if !app.session.note.is_empty() {
         (vec![word(&app.session.note)], vec![])
     } else if app.canvas_on() || !app.session.home() || app.koala_welcome() || (app.layout.hints && !left_open(app, frame.area().width)) {

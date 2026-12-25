@@ -1,4 +1,4 @@
-"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside | --first | --missing-folder | --signed-out | --no-agents | --peers]
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
 For PNGs set MALLEE_SCREENS_TEXT=0, MALLEE_SCREENS_OUT and MALLEE_SCREENS_THEME (dark, light or mono).
 """
 import os
@@ -24,7 +24,7 @@ def play():
         finally:
             s.close()
         return
-    if any(mode in sys.argv for mode in ("--first","--signed-out","--missing-folder")):
+    if any(mode in sys.argv for mode in ("--ended","--first","--signed-out","--missing-folder")):
         from runs_web import empty_home
         empty_home()
         s=ui.Screen(ui.HOME,start="koala")
@@ -62,6 +62,34 @@ def play():
             import json
             messages=(ui.HOME/"told").read_text().splitlines()
             assert [json.loads(m)[1] for m in messages]==["Describe the library"]
+            def choose(label,key):
+                s.wait(label,secs=6)
+                if "--mouse" not in sys.argv:
+                    s.keys(key)
+                    return
+                y,line=next((n,line) for n,line in enumerate(s.text().splitlines(),1) if label in line)
+                x=line.index(label)+2
+                s.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+            if "--ended" in sys.argv:
+                s.keys("lit:work on the catalogue","Enter")
+                end=ui.HOME/"end-turn"
+                s.wait("work on the catalogue",secs=8)
+                ui.time.sleep(1)
+                end.touch()
+                s.wait("ended before it was done",secs=10)
+                s.wait("connection closed",secs=4)
+                s.shot("ended")
+                choose("Show its terminal","F6")
+                s.wait("Final terminal screen",secs=4)
+                s.shot("ended-terminal")
+                s.keys("Escape")
+                end.unlink()
+                choose("Go on","F5")
+                s.wait("Done: Go on from where you stopped.",secs=18)
+                told=[json.loads(m) for m in (ui.HOME/"told").read_text().splitlines()]
+                assert len({sid for sid,_ in told})==1,told
+                assert [words for _,words in told]==["Describe the library","work on the catalogue","Go on from where you stopped."],told
+                return
             if "--missing-folder" in sys.argv:
                 s.keys("lit:Keep this question")
                 s.wait("Keep this question",secs=5)
@@ -75,14 +103,6 @@ def play():
                 before=recent.read_text()
                 old=str(ui.HOME/"Library demo")
                 assert old in before.splitlines(),before
-                def choose(label,key):
-                    s.wait(label,secs=6)
-                    if "--mouse" not in sys.argv:
-                        s.keys(key)
-                        return
-                    y,line=next((n,line) for n,line in enumerate(s.text().splitlines(),1) if label in line)
-                    x=line.index(label)+2
-                    s.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
                 choose("Forget this project","Tab")
                 choose("Esc Cancel","Escape")
                 s.wait("Forget this project",secs=6)

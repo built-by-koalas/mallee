@@ -287,6 +287,8 @@ impl Worker {
 #[derive(Clone)]
 enum Target {
     OpenFolder,
+    ResumeTurn,
+    FinalScreen,
     ForgetFolder,
     ConfirmForget,
     KeepFolder,
@@ -740,6 +742,19 @@ impl App {
         self.tabs.typing = None;
         match target {
             Target::InstallHelp => self.frame.install_help = !self.frame.install_help,
+            Target::ResumeTurn => {
+                if self.can_resume_turn() {
+                    self.input.set("Go on from where you stopped.");
+                    self.submit();
+                }
+            }
+            Target::FinalScreen => {
+                if let Some((_, screen)) = self.session.ended_early() {
+                    let tail = screen.lines().rev().take(16).collect::<Vec<_>>();
+                    self.session.note = format!("{} · Final terminal screen\n{}", self.session.agent,
+                        tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+                }
+            }
             Target::KeepFolder => self.frame.forget = Forget::Offer,
             Target::ForgetFolder => self.frame.forget = Forget::Confirm,
             Target::ConfirmForget if self.frame.forget == Forget::Confirm && self.frame.missing_folder => {
@@ -956,6 +971,12 @@ impl App {
         self.session.dirty = true;
         true
     }
+    fn can_resume_turn(&self) -> bool {
+        self.session.ended_early().is_some() && self.input.text.is_empty() && self.input.images.is_empty()
+            && self.session.queue.is_empty() && !self.sending() && self.session.pending.is_none()
+            && !self.frame.missing_folder && self.waiting_comments() == 0
+    }
+
     fn first_action(&self) -> Option<Target> {
         let data = self.frame.data.as_ref()?;
         if !data.panes.left.panes.is_empty() || !self.welcome() || !self.input.text.is_empty() {
@@ -982,6 +1003,14 @@ impl App {
             return true;
         }
         if !self.prefix && !self.leader && self.frame.picker.is_none() && self.frame.cursor.is_none() && self.frame.focus.mode.is_none() {
+            if !self.frame.right && self.frame.panel.is_none() && self.session.ended_early().is_some()
+                && self.session.note.lines().count() <= 1 && self.overlay == super::Overlay::None {
+                if let Some((_, target)) = self.frame.targets.iter().find(|(_,t)| matches!((key.code,t),
+                    (F(5),Target::ResumeTurn) | (F(6),Target::FinalScreen))) {
+                    self.frame_choose(target.clone());
+                    return true;
+                }
+            }
             if !self.frame.right && self.frame.missing_folder && self.frame.panel.is_none()
                 && (self.frame.forget == Forget::Confirm || key.code == Tab)
                 && self.frame.targets.iter().any(|(_,t)| matches!(t, Target::ForgetFolder | Target::ConfirmForget)) {
@@ -1657,6 +1686,22 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
             }
         }
         h-rows
+    } else if h >= 9 && w >= 36 && let Some((reason, screen)) = app.session.ended_early() {
+        let width = w-5;
+        line(f,x+3,y+h-3,width,&format!("✕ {} ended before it was done.",app.session.agent),view::HOME_TEXT);
+        let why = if reason.is_empty() { "The files it changed are kept.".into() } else { format!("It said: {reason}") };
+        line(f,x+3,y+h-2,width,&why,view::HOME_META);
+        let mut at = x+3;
+        for (show,key,label,target) in [(app.can_resume_turn(),"f5","Go on",Target::ResumeTurn),
+            (!screen.is_empty(),"f6","Show its terminal",Target::FinalScreen)] {
+            if !show { continue; }
+            let label = app.keys.hint(key,label);
+            let len = (label.len() as u16).min((area.right()-1).saturating_sub(at));
+            line(f,at,y+h-1,len,&label,view::home_key());
+            app.frame.targets.push((Rect::new(at,y+h-1,len,1),target));
+            at += len+2;
+        }
+        h-3
     } else { h };
     let count = app.waiting_comments();
     let h = if count > 0 && h > 6 {
