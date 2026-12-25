@@ -264,6 +264,7 @@ pub(super) struct Window {
     regions: Vec<(Rect, bool, usize)>,
     pending_shell: bool,
     pub(super) input_area: Option<(Rect, bool)>,
+    pub(super) screens: std::collections::HashMap<String, crate::terminals::Screen>,
     warned: Option<(String, String, std::time::Instant)>,
     pending_thread: Option<mallee::api::ThreadKey>,
     held_page: Option<(pages::Kind, Box<dyn pages::Page>)>,
@@ -515,6 +516,7 @@ impl App {
                 && (!data.panes.right_open || !matches!(current(&data.panes.right), Some(Tab::Terminal { .. }))) {
                 self.frame.focus.mode = None;
             }
+            self.frame.screens.retain(|id, _| data.shells.iter().any(|t| t.id == *id));
             self.frame.data = Some(data);
         }
         self.poll_review();
@@ -837,6 +839,12 @@ impl App {
                     self.session.note = format!("Nothing on {name}. Ctrl+Z then ? lists the keys.")
                 }
             }
+        } else if self.frame.right && self.frame.cursor.is_none() && self.tabs.typing.is_none()
+            && matches!(current(&data.panes.right), Some(self::Tab::Terminal { .. }))
+            && !self.keys.starts_panes(key)
+        {
+            if key.code == F(12) { self.frame_choose(Target::Back); }
+            return true;
         } else if self.frame_waiting() && key.modifiers.is_empty() && self.frame.cursor.is_none() {
             return true;
         } else if self.frame.zoom && key.code == Esc {

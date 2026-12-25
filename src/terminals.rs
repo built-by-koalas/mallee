@@ -43,6 +43,17 @@ pub struct Screen {
     of: String,
     at: Option<Instant>,
     lines: Vec<String>,
+    disconnected: bool,
+}
+
+impl Screen {
+    fn refresh(&mut self, output: Result<String, String>, keep: bool) {
+        self.at = Some(Instant::now());
+        self.disconnected = keep && output.is_err();
+        if self.disconnected { return; }
+        self.lines = output.unwrap_or_else(|e| e).lines().map(String::from).collect();
+        while self.lines.last().is_some_and(|l| l.trim().is_empty()) { self.lines.pop(); }
+    }
 }
 
 /// The shell that has the keys, while it is on the screen.
@@ -438,8 +449,10 @@ impl App {
     /// `send` is told the shell's own pane, the one in front of its session.
     fn to_shell(&mut self, send: impl FnOnce(&str) -> Result<(), String>) {
         let Some(typing) = &mut self.tabs.typing else { return };
+        let target = format!("={}:", typing.session);
+        if self.frame.screens.values().any(|s| s.disconnected && s.of == target) { return; }
         typing.at = Instant::now();
-        if let Err(e) = send(&format!("={}:", typing.session)) {
+        if let Err(e) = send(&target) {
             self.tabs.typing = None;
             self.session.note = e;
         }
@@ -510,16 +523,17 @@ impl App {
         self.show_tab(Tab::Job(job.run.id.clone()));
     }
 
-    fn read_screen(&mut self, of: &str, read: impl FnOnce() -> Result<String, String>) -> &[String] {
+    fn read_screen(&mut self, of: &str, id: Option<&str>, read: impl FnOnce() -> Result<String, String>) -> &Screen {
         let every = if self.shell_busy() { 30 } else { 300 };
-        let s = &mut self.tabs.term;
+        let s = match id {
+            Some(id) => self.frame.screens.entry(id.to_owned()).or_default(),
+            None => &mut self.tabs.term,
+        };
         if s.of != of || s.at.is_none_or(|t| t.elapsed() > Duration::from_millis(every)) {
-            s.lines = read().unwrap_or_else(|e| e).lines().map(String::from).collect::<Vec<_>>();
-            while s.lines.last().is_some_and(|l| l.trim().is_empty()) { s.lines.pop(); }
+            s.refresh(read(), id.is_some());
             s.of = of.into();
-            s.at = Some(Instant::now());
         }
-        &s.lines
+        s
     }
 
     /// A terminal, job or preview tab: a header row (what it is, Stop, ×), then its live screen.
@@ -531,6 +545,7 @@ impl App {
         // has the keys: as wide and high as its room, its cursor drawn
         let framed = self.uses_frame() && matches!(tab, Tab::Terminal(_));
         let mut mouse = false;
+        let mut disconnected = false;
         let mut typing = false;
         let mut cursor = None;
         let lines: Vec<String> = match tab {
@@ -544,10 +559,16 @@ impl App {
                     if t.size != size && tmux::run(&["resize-window", "-t", &target, "-x", &size.0.to_string(), "-y", &size.1.to_string()]).is_ok() { t.size = size; }
                 }
                 // its machine, folder and cursor first, one line, then its screen
-                let lines = self.read_screen(&target, || {
+                let id = self.tabs.strip.shared.get(n).filter(|_| framed).map(|t| t.id.clone());
+                let screen = self.read_screen(&target, id.as_deref(), || {
                     tmux::run(&["display-message", "-p", "-t", &target, "host:#{@mallee_host}\t#{@mallee_dir}\t#{cursor_x}\t#{cursor_y}\t#{mouse_any_flag}", ";", "capture-pane", if framed { "-ep" } else { "-p" }, "-t", &target])
-                }).to_vec();
-                let mut lines = lines.into_iter();
+                });
+                disconnected = screen.disconnected;
+                let mut lines = screen.lines.clone().into_iter();
+                if disconnected && typing {
+                    self.tabs.typing = None;
+                    typing = false;
+                }
                 let place = lines.next().and_then(|h| {
                     let mut cols = h.strip_prefix("host:")?.split('\t');
                     let place = (cols.next()?.to_string(), cols.next()?.to_string());
@@ -572,7 +593,7 @@ impl App {
                 };
                 if let Some(a) = agent_of(&job) { head.extend([view::agent_mark(a), Span::raw(" ")]); }
                 head.extend([Span::styled(job.run.name.clone(), view::HOME_TEXT), Span::styled(" · job · ", DIM), state(&job.status)]);
-                let lines = self.read_screen(&job.pane, || mallee::jobs::preview(&job)).to_vec();
+                let lines = self.read_screen(&job.pane, None, || mallee::jobs::preview(&job)).lines.clone();
                 stop = job.status.live();
                 // the port it serves on now: the last it said, read again as its screen is
                 if stop && let Some(p) = mallee::jobs::port_in(&lines.join("\n")) { self.tabs.ports.insert(id.clone(), p); }
@@ -605,7 +626,12 @@ impl App {
         head.retain(|s| { used += s.width(); used <= head_w as usize });
         frame.render_widget(Line::from(head), Rect::new(area.x, area.y, head_w, 1));
         // the tab has no status line of its own: what a key here said goes under its header
-        frame.render_widget(Line::styled(view::cut(&self.session.note, area.width as usize), Style::new().fg(Color::Yellow)), Rect::new(area.x, area.y + 1, area.width, 1));
+        let notice = if disconnected {
+            Line::styled("Not connected. Trying again…", DIM)
+        } else {
+            Line::styled(view::cut(&self.session.note, area.width as usize), Style::new().fg(Color::Yellow))
+        };
+        frame.render_widget(notice, Rect::new(area.x, area.y + 1, area.width, 1));
         // one blank row under the header, not a program's own besides
         let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2);
         let blank = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(0);

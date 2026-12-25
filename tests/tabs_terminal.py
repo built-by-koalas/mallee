@@ -1,6 +1,7 @@
 """Terminal tabs in an isolated New layout checkout with a pretend conversation."""
 import re
 import sys
+import time
 
 from frame_terminal import ui
 
@@ -22,13 +23,35 @@ def play():
         wait("Both tests pass", "Another agent")
         s.keys("C-z", "i")
         wait("A shell in")
-        s.keys("lit:\x1b[200~printf 'ok%s' 'now' && echo done | cat\x1b[201~")
+        s.keys("lit:\x1b[200~true && echo 'ok'nowdone | cat\x1b[201~")
         wait("Run it in a terminal")
         assert "oknowdone" not in s.text()
         row, text = next((i, t) for i, t in enumerate(s.text().splitlines()) if "Run it in a terminal" in t)
         col = text.index("Run it in a terminal") + 1
         s.keys(f"lit:\x1b[<0;{col};{row+1}M\x1b[<0;{col};{row+1}m")
         wait("oknowdone")
+        s.keys("lit:export STILL=original; echo shell''ready", "Enter")
+        wait("shellready")
+
+        # Lose the disposable attachment, keeping the multiplexer and shell alive.
+        def private(*args):
+            return ui.sh("tmux", "-S", str(ui.HOME / "private.sock"), *args, env=ui.env(), check=False)
+
+        def clients():
+            rows = private("list-sessions", "-F", "#{session_id} #{session_name}").splitlines()
+            return [r.split()[0] for r in rows if " mallee-shell-" in r]
+
+        old, = clients()
+        private("kill-session", "-t", old)
+        for _ in range(80):
+            if any(client != old for client in clients()) and "‹ Back" in s.text():
+                break
+            time.sleep(.1)
+        else:
+            raise AssertionError(s.text())
+        wait("shellready", "Not connected")
+        s.keys('lit:echo "still-$STILL"', "Enter")
+        wait("still-original")
         s.keys("C-q", "c")
         wait("A shell in")
         s.keys("1")

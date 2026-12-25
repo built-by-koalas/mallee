@@ -111,3 +111,17 @@ fn captured_colours_follow_cells_across_rows() {
     assert_eq!(next.spans[0].style.bg, Some(Color::Rgb(10, 20, 30)));
     assert_eq!(style, Style::reset());
 }
+
+#[test]
+fn dropped_capture_keeps_the_previous_frame_until_the_next_success() {
+    let mut screen = Screen::default();
+    screen.refresh(Ok("hello\n\n".into()), true);
+    screen.refresh(Err("offline".into()), true);
+    assert!(screen.disconnected);
+    assert_eq!(screen.lines, ["hello"]);
+    screen.refresh(Ok("world".into()), true);
+    assert!(!screen.disconnected);
+    assert_eq!(screen.lines, ["world"]);
+    screen.refresh(Err("ended".into()), false);
+    assert_eq!(screen.lines, ["ended"]);
+}
