@@ -68,6 +68,8 @@
 [data-new-layout] main .story-page .story > .scroll {display:block;height:auto;overflow:visible;overflow-anchor:auto;scrollbar-gutter:auto}
 [data-new-layout] main .story-page .story .column {color:var(--t1)}
 [data-new-layout] main .story-page .story .column .rest {margin:0}
+/* The live region precedes the busy dot. Neither should reserve a message gap. */
+[data-new-layout] main .story-page .story .column .rest > * {margin-bottom:0}
 [data-new-layout] main .story-page .story .rest .person {margin-top:28px}
 [data-new-layout] main .story-page .story .person ~ .person {margin-top:28px}
 [data-new-layout] main .story-page .story .end {position:absolute;bottom:100px}

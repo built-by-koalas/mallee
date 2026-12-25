@@ -254,6 +254,15 @@ if (process.env.FRAME_URL) {
       await answer.first().waitFor({timeout:12000});
       assert(Math.abs((await p.locator("main .story .person").first().boundingBox()).y-first.y)<=3);
       assert.equal(await p.getByRole("tab",{name:"New thread"}).count(),0);
+      // A busy dot after the live region must not move the next line.
+      const idle=await box.boundingBox();
+      await p.locator("main .story .rest").first().evaluate(rest=>{
+        const dot=document.createElement("span");
+        dot.className="story-busy";
+        rest.append(dot);
+      });
+      assert.equal((await box.boundingBox()).y,idle.y);
+      await p.locator("main .story .rest > span.story-busy:empty").evaluate(dot=>dot.remove());
       await box.fill("Second line");
       const typed=await box.boundingBox();
       await box.press("Enter");
