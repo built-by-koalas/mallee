@@ -71,6 +71,6 @@ if __name__ == "__main__":
         try:
             play()
         finally:
-            for socket in [*ui.ROOT.glob("tmux-*/mallee-ui-*"), ui.SOCK, ui.HOME / "private.sock"]:
+            for socket in [*ui.ROOT.glob("tmux-*/mallee-ui-*"), *ui.ROOT.rglob("pty-*"), ui.SOCK, ui.HOME / "private.sock"]:
                 if socket.is_socket():
                     ui.sh("tmux", "-S", str(socket), "kill-server", env=ui.env(), check=False)

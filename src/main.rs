@@ -8681,7 +8681,7 @@ fn shell_style(host: &mut Command, layout: &tui::Layout) {
     let current_tab = tmux_tab_format(true, accent, layout);
     let row = status_row(layout);
     let position = if layout.tabs == Bar::Bottom { "bottom" } else { "top" };
-    let rows = match layout.tabs { Bar::Top => "2", Bar::Bottom => "on", Bar::Hidden => "off" };
+    let rows = if layout.new_layout { "off" } else { match layout.tabs { Bar::Top => "2", Bar::Bottom => "on", Bar::Hidden => "off" } };
     let args: &[&str] = &["set", "-g", "status-position", position,
                ";", "set", "-g", "status", rows,
                ";", "set", "-g", "status-format[0]", &row,
@@ -9734,7 +9734,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
                 Term::Key(key) if key.kind == KeyEventKind::Press && app.shell_key(key) => {}
-                Term::Paste(text) if app.shell_paste(&text) => {}
+                Term::Paste(text) if app.shell_paste(&text) || app.frame_waiting() => {}
                 Term::Key(key) if key.kind == KeyEventKind::Press => {
                     if app.selection.take().is_some() && key.code == KeyCode::Esc { break; }
                     if app.prefix || app.leader {

@@ -199,10 +199,11 @@ def tmux(*args):
 LOGOS = os.getenv("MALLEE_SCREENS_LOGOS") == "1"
 
 class Screen:
-    def __init__(self, cwd: Path, *args: str, start="here"):
+    def __init__(self, cwd: Path, *args: str, start="here", outside=False):
         self.name = f"s{int(time.time() * 1000) % 10**8}"
         self.stream = ROOT / f"{self.name}.out"
         run = ["env", *(f"{k}={v}" for k, v in env().items()), f"MALLEE_START={start}", BIN, *args]
+        if outside: run[1:1] = ["-u", "TMUX", "-u", "TMUX_PANE"]
         # with logos, the stand-in kitty is in front before mallee starts, so its first frame draws them
         tmux("new-session", "-d", "-s", self.name, "-x", str(COLS), "-y", str(ROWS), "-c", str(cwd), *(["sleep", "1000"] if LOGOS else run))
         tmux("set-option", "-s", "escape-time", "0")
@@ -823,7 +824,7 @@ for more in sorted(Path(__file__).resolve().parent.glob("scenes_*.py")):
     exec(compile(more.read_text(), more, "exec"))
 
 
-def new_frame():
+def new_frame(*, outside=False):
     settings = HOME / "config/mallee/tui.toml"
     settings.write_text("new-layout = true\n")
     projects = HOME / "config/mallee/projects"
@@ -833,7 +834,7 @@ def new_frame():
         if not agent.exists():
             agent.write_text("#!/bin/sh\nexit 1\n")
             agent.chmod(0o755)
-    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty")
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty", outside=outside)
     s.wait("Both tests pass", secs=15)
     s.wait("Empty search", secs=10)
     return s
@@ -850,6 +851,21 @@ def frame_tools():
     s.keys("C-z", "i")
     s.wait("Esc back to the agent", secs=6)
     s.shot("frame-tools")
+    return s
+
+
+@scene
+def frame_split():
+    Thread(HOME / "code/sydney", "b2345678-other", "Check inventory").you("Count products").says("Twelve products").write()
+    s = new_frame()
+    tmux("resize-window", "-t", s.name, "-x", "200", "-y", "50")
+    s.keys("C-q", "|")
+    s.wait("New tab", secs=8)
+    s.keys("Down", "Enter")
+    s.wait("Twelve products", "New tab", secs=12)
+    tmux("resize-window", "-t", s.name, "-x", str(COLS), "-y", str(ROWS))
+    s.wait("Twelve products", secs=8)
+    s.shot("frame-split")
     return s
 
 
@@ -890,6 +906,6 @@ if __name__ == "__main__":
         try:
             main()
         finally:
-            for sock in [*ROOT.glob("tmux-*/mallee-ui-*"), SOCK, HOME / "private.sock"]:
+            for sock in [*ROOT.glob("tmux-*/mallee-ui-*"), *ROOT.rglob("pty-*"), SOCK, HOME / "private.sock"]:
                 if sock.is_socket():
                     subprocess.run(["tmux", "-S", str(sock), "kill-server"], capture_output=True)

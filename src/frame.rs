@@ -1,9 +1,9 @@
 //! The opt-in terminal frame. Only focus, the sidebar cursor and hit targets live here.
 use crate::{App, Overlay, pages, view};
 use mallee::api::{
-    Backend, Command, Reply,
+    Backend, Command, Reply, Terminal,
     actions::{Action as Shortcut, Menu as KeyMenu, Where},
-    panes::{Action, Page, PaneSide, Panes, Tab},
+    panes::{Action, Page, Pane, PaneSide, Panes, Room, Split, Tab},
     side::{Group, Kind, Row, State},
 };
 use ratatui::{
@@ -17,7 +17,8 @@ use std::{sync::mpsc, time::Duration};
 
 enum Request {
     Refresh,
-    Place(bool, u8),
+    Place(bool, u16, u16),
+    Shell,
     Change(Action),
     Group(Group),
     Fold(String, bool),
@@ -26,6 +27,8 @@ struct Snapshot {
     rows: Vec<Row>,
     panes: Panes,
     actions: Vec<Shortcut>,
+    shells: Vec<mallee::terminal::Shared>,
+    conversations: Vec<(mallee::api::ThreadKey, Vec<crate::types::Turn>)>,
 }
 struct Worker {
     checkout: String,
@@ -45,17 +48,25 @@ impl Worker {
                     return;
                 }
             };
-            let (mut right, mut sides) = (false, 1);
+            let (mut right, mut width, mut height) = (false, 0, 0);
+            let mut local = None;
             let mut request = Request::Refresh;
             loop {
                 let result = (|| {
                     let panes = match request {
+                        Request::Shell => {
+                            let Reply::Terminal(t) = backend.execute(Command::Terminal { action: Terminal::Create })? else {
+                                return Err("Expected a shell.".into());
+                            };
+                            backend.pane_action(&root, Action::Open { tab: Tab::Terminal { tab: t.id } })?
+                        }
                         Request::Change(action) => backend.pane_action(&root, action)?,
                         other => {
                             match other {
-                                Request::Place(r, n) => {
+                                Request::Place(r, w, h) => {
                                     right = r;
-                                    sides = n;
+                                    width = w;
+                                    height = h;
                                 }
                                 Request::Group(g) => {
                                     backend.execute(Command::SideSet { group: Some(g), fold: None })?;
@@ -65,9 +76,13 @@ impl Worker {
                                 }
                                 _ => {}
                             }
-                            backend.panes(&root, None)?.0
+                            match &local {
+                                Some(p) => Panes::clone(p),
+                                None => backend.panes(&root, None)?.0,
+                            }
                         }
                     };
+                    local = Some(panes.clone());
                     let Reply::Side(rows) = backend.execute(Command::Side { group: None })? else {
                         return Err("Expected sidebar rows.".into());
                     };
@@ -76,8 +91,47 @@ impl Worker {
                         _ => None,
                     };
                     let tab = current(if right && panes.right_open { &panes.right } else { &panes.left }).cloned();
-                    let actions = backend.actions(&Where { checkout: root.clone(), thread, tab, sides, room: None })?;
-                    Ok(Snapshot { rows, panes, actions })
+                    let actions = backend.actions(&Where {
+                        checkout: root.clone(),
+                        thread,
+                        tab,
+                        sides: if width >= 89 { 2 } else { 1 },
+                        room: Some(Room::Cells { width, height }),
+                    })?;
+                    let shells = if panes.right_open
+                        && panes.right.panes.iter().any(|p| matches!(p.tabs[p.current as usize], Tab::Terminal { .. }))
+                    {
+                        mallee::terminal::list(std::path::Path::new(&root))?
+                    } else {
+                        vec![]
+                    };
+                    let mut conversations = Vec::new();
+                    if panes.left.panes.len() == 2 {
+                        for p in &panes.left.panes {
+                            if let Tab::Thread(t) = &p.tabs[p.current as usize]
+                                && current(&panes.left) != Some(&p.tabs[p.current as usize])
+                                && let Ok(Reply::Turns(turns)) = backend.execute(Command::Thread {
+                                    agent: t.agent.clone(),
+                                    id: t.id.clone(),
+                                    cwd: t.cwd.clone(),
+                                })
+                            {
+                                conversations.push((
+                                    t.clone(),
+                                    turns
+                                        .into_iter()
+                                        .rev()
+                                        .filter(|t| {
+                                            !t.text.is_empty()
+                                                && matches!(t.kind.as_str(), "asked" | "said" | "tool" | "did" | "question")
+                                        })
+                                        .take(24)
+                                        .collect(),
+                                ))
+                            }
+                        }
+                    }
+                    Ok(Snapshot { rows, panes, actions, shells, conversations })
                 })();
                 if updates.send(result).is_err() {
                     break;
@@ -100,6 +154,8 @@ enum Target {
     Row(usize),
     Tool(Page),
     Settings,
+    Options(Tab),
+    Back,
     Open(Tab),
     Close(Tab),
     Add(bool),
@@ -117,7 +173,15 @@ pub(super) struct Window {
     targets: Vec<(Rect, Target)>,
     side_width: u16,
     right_x: Option<u16>,
-    place: (bool, u8),
+    place: (bool, u16, u16),
+    zoom: bool,
+    choose: usize,
+    regions: Vec<(Rect, bool, usize)>,
+    pending_shell: bool,
+    pending_thread: Option<mallee::api::ThreadKey>,
+    held_page: Option<(pages::Kind, Box<dyn pages::Page>)>,
+    observed_thread: Option<mallee::api::ThreadKey>,
+    other_page: Option<(pages::Kind, Box<dyn pages::Page>)>,
     left_insert: Option<(std::time::Instant, String)>,
     menu_offset: usize,
     menu_end: usize,
@@ -207,23 +271,97 @@ impl App {
             self.frame =
                 Window { worker: Some(Worker::start(checkout)), hidden: !self.layout.sidebar_open, ..Default::default() };
         }
+        if let Some(c) = &self.session.conv {
+            let key = mallee::api::ThreadKey { agent: c.agent.into(), id: c.id.clone(), cwd: c.cwd.clone() };
+            if self.frame.observed_thread.as_ref() != Some(&key) {
+                self.frame.observed_thread = Some(key.clone());
+                let tab = Tab::Thread(key);
+                if self.frame.data.as_ref().is_none_or(|d| current(&d.panes.left) != Some(&tab)) {
+                    self.request_frame(Request::Change(Action::Open { tab }));
+                }
+            }
+        }
         while let Some(reply) = self.frame.worker.as_ref().and_then(|w| w.receive.try_recv().ok()) {
             self.session.dirty = true;
             let data = match reply {
                 Ok(d) => d,
                 Err(e) => {
+                    self.frame.pending_shell = false;
+                    self.frame.pending_thread = None;
                     self.session.note = e;
                     continue;
                 }
             };
             let changed = self.frame.data.as_ref().is_none_or(|old| old.panes != data.panes);
-            if changed && self.uses_frame() {
+            let tools_changed = self
+                .frame
+                .data
+                .as_ref()
+                .is_none_or(|old| old.panes.right != data.panes.right || old.panes.right_open != data.panes.right_open);
+            let left_changed = self.frame.data.as_ref().is_some_and(|old| old.panes.left != data.panes.left);
+            if matches!(current(&data.panes.left),Some(Tab::Thread(k)) if self.frame.pending_thread.as_ref() == Some(k)) {
+                self.frame.pending_thread = None;
+            }
+            if left_changed
+                && let Some(Tab::Thread(t)) = current(&data.panes.left)
+                && self.frame.observed_thread.as_ref() != Some(t)
+                && self.session.starting.is_none()
+                && self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent)
+            {
+                self.take_up(&t.id, false);
+            }
+            if left_changed && matches!(current(&data.panes.left), Some(Tab::Chooser)) {
+                self.frame.choose = 0;
+            }
+            if changed && !tools_changed {
+                self.frame.zoom = false;
+            }
+            if (tools_changed
+                || (self.frame.right
+                    && self.tabs.typing.is_none()
+                    && !self.frame.pending_shell
+                    && self.frame.picker.is_none()
+                    && self.frame.cursor.is_none()
+                    && matches!(current(&data.panes.right), Some(Tab::Terminal { .. }))))
+                && self.uses_frame()
+            {
+                self.frame.pending_shell = false;
+                self.frame.zoom = false;
+                self.tabs.typing = None;
+                for shell in &data.shells {
+                    if !data
+                        .panes
+                        .right
+                        .panes
+                        .iter()
+                        .any(|p| matches!(&p.tabs[p.current as usize],Tab::Terminal{tab} if tab==&shell.id))
+                    {
+                        continue;
+                    }
+                    if let crate::tabs::Tab::Terminal(n) = self.tabs.strip.shared_tab(shell.clone()) {
+                        match self.ensure_shell(n) {
+                            Err(e) => self.session.note = e,
+                            Ok(session) if matches!(current(&data.panes.right),Some(Tab::Terminal{tab}) if tab==&shell.id) => {
+                                self.tabs.typing = Some(crate::terminals::Typing {
+                                    session,
+                                    at: std::time::Instant::now(),
+                                    size: (0, 0),
+                                    cursor: None,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if !data.panes.right_open {
                     if self.frame.right && !self.leave_page() {
                         continue;
                     }
                     self.frame.right = false;
                     self.frame.picker = None;
+                } else if matches!(current(&data.panes.right), Some(Tab::Terminal { .. })) {
+                    self.frame.picker = None;
+                    self.frame.right = true;
                 } else if let Some(kind) = current(&data.panes.right).and_then(page_kind) {
                     if self.page.as_ref().map(|(k, _)| k) == Some(&kind) || self.open_page(&kind) {
                         self.frame.picker = None;
@@ -234,13 +372,29 @@ impl App {
                     self.frame.right = true;
                 }
             }
+            if let Some(kind) = current(&data.panes.right).and_then(page_kind)
+                && data.panes.right_open
+                && !self.frame.right
+            {
+                if self.frame.held_page.as_ref().is_none_or(|(k, _)| k != &kind) {
+                    self.frame.held_page = self.make_page(&kind).map(|page| (kind, page));
+                }
+            } else {
+                self.frame.held_page = None;
+            }
+            if data.panes.right.panes.len() == 2 {
+                let inactive = &data.panes.right.panes[1 - data.panes.right.front as usize];
+                if let Some(kind) = page_kind(&inactive.tabs[inactive.current as usize]) {
+                    if self.frame.other_page.as_ref().is_none_or(|(k, _)| k != &kind) {
+                        self.frame.other_page = self.make_page(&kind).map(|page| (kind, page));
+                    }
+                } else {
+                    self.frame.other_page = None
+                }
+            } else {
+                self.frame.other_page = None
+            }
             self.frame.data = Some(data);
-        }
-        let (side, left) = dimensions(self.cols, self.layout.sidebar_width, self.frame.hidden, true);
-        let place = (self.frame.right, if left + side < self.cols { 2 } else { 1 });
-        if self.frame.place != place {
-            self.frame.place = place;
-            self.request_frame(Request::Place(place.0, place.1));
         }
     }
     fn request_frame(&self, r: Request) {
@@ -265,11 +419,52 @@ impl App {
         self.frame.begin = true;
         self.switch_to = Some((dir.into(), None, None));
     }
+    fn focus_frame_pane(&mut self, right: bool, index: usize) {
+        let Some(data) = &self.frame.data else { return };
+        let side = if right { &data.panes.right } else { &data.panes.left };
+        let Some(p) = side.panes.get(index) else { return };
+        let tab = p.tabs[p.current as usize].clone();
+        self.frame.zoom = false;
+        self.frame.cursor = None;
+        self.tabs.typing = None;
+        if !right {
+            self.frame.picker = None;
+            if !self.leave_page() {
+                return;
+            }
+            self.frame.right = false;
+        }
+        if matches!(tab, Tab::Chooser) {
+            self.request_frame(Request::Change(Action::Open { tab }));
+        } else {
+            self.frame_choose(Target::Open(tab));
+        }
+    }
+    fn new_shell(&mut self) {
+        if !self.leave_page() {
+            return;
+        }
+        self.frame.right = true;
+        self.frame.picker = None;
+        self.tabs.typing = None;
+        self.frame.pending_shell = true;
+        self.request_frame(Request::Shell)
+    }
     fn frame_choose(&mut self, target: Target) {
         let send = |app: &Self, a| app.request_frame(Request::Change(a));
         self.session.dirty = true;
         self.frame.cursor = None;
+        self.frame.zoom = false;
+        self.tabs.typing = None;
         match target {
+            Target::Options(tab) => {
+                self.frame_choose(Target::Open(tab));
+                self.prefix = true;
+            }
+            Target::Back => {
+                self.frame.right = false;
+                self.frame.picker = None;
+            }
             Target::Search => self.open_palette(),
             Target::Inbox => self.frame_choose(Target::Tool(Page::Inbox)),
             Target::Koala => self.koala_agent(),
@@ -287,20 +482,26 @@ impl App {
                 send(self, Action::Close { tab })
             }
             Target::Open(tab) => {
+                if matches!(tab, Tab::Chooser) {
+                    if !self.leave_page() {
+                        return;
+                    }
+                    self.frame.right = false;
+                    send(self, Action::Open { tab });
+                    return;
+                }
                 if let Tab::Thread(t) = &tab {
                     if !self.leave_page() {
                         return;
                     }
                     self.frame.right = false;
-                    if !self.session.conv.as_ref().is_some_and(|c| c.id == t.id && c.agent == t.agent) {
-                        if self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent) {
-                            self.take_up(&t.id, false)
-                        } else {
-                            self.open_checkout(t.cwd.clone().into(), Some(t.id.clone()))
-                        }
-                    }
+                    self.frame.picker = None;
                     if t.cwd != self.checkout().to_string_lossy() {
+                        self.open_checkout(t.cwd.clone().into(), Some(t.id.clone()));
                         return;
+                    }
+                    if self.frame.observed_thread.as_ref() != Some(t) {
+                        self.frame.pending_thread = Some(t.clone());
                     }
                 } else {
                     self.frame.picker = None;
@@ -344,6 +545,18 @@ impl App {
                 }
             }
         }
+    }
+    pub(super) fn frame_waiting(&self) -> bool {
+        self.uses_frame()
+            && (self.frame.pending_shell
+                || self.frame.pending_thread.is_some()
+                || self.frame.data.as_ref().is_some_and(|d| {
+                    if self.frame.right {
+                        matches!(current(&d.panes.right), Some(Tab::Terminal { .. })) && self.tabs.typing.is_none()
+                    } else {
+                        matches!(current(&d.panes.left), Some(Tab::Thread(t)) if self.frame.observed_thread.as_ref() != Some(t))
+                    }
+                }))
     }
     pub(super) fn frame_read(&mut self) {
         self.enter_nav();
@@ -432,6 +645,28 @@ impl App {
                     self.session.note = format!("Nothing on {name}. Ctrl+Z then ? lists the keys.")
                 }
             }
+        } else if self.frame_waiting() && key.modifiers.is_empty() && self.frame.cursor.is_none() {
+            return true;
+        } else if self.frame.zoom && key.code == Esc {
+            self.frame.zoom = false;
+        } else if !self.frame.right
+            && self.frame.cursor.is_none()
+            && matches!(current(&data.panes.left), Some(self::Tab::Chooser))
+            && key.modifiers.is_empty()
+        {
+            let rows = available(data);
+            match key.code {
+                Up | Char('k') => self.frame.choose = self.frame.choose.saturating_sub(1),
+                Down | Char('j') => self.frame.choose = (self.frame.choose + 1).min(rows.len()),
+                Enter if self.frame.choose == 0 => self.frame_choose(Target::Add(false)),
+                Enter => {
+                    if let Some(&n) = rows.get(self.frame.choose - 1) {
+                        self.frame_choose(Target::Row(n))
+                    }
+                }
+                Esc => self.focus_frame_pane(false, 0),
+                _ => {}
+            }
         } else if !self.frame.right && self.frame.cursor.is_none() && self.nav.is_some() {
             return self.frame_read_key(key);
         } else if self.keys.starts_workspace(key) || self.keys.starts_panes(key) {
@@ -505,7 +740,10 @@ impl App {
     fn run_shortcut(&mut self, index: usize, number: Option<usize>) {
         let Some(data) = self.frame.data.as_ref() else { return };
         let Some(a) = data.actions.get(index) else { return };
-        if let Some(reason) = &a.blocked {
+        // A resize may be newer than the menu. Split checks the current room atomically.
+        if let Some(reason) = &a.blocked
+            && !matches!(a.id.as_str(), "pane.split_right" | "pane.split_down")
+        {
             self.session.note = reason.clone();
             return;
         }
@@ -529,6 +767,39 @@ impl App {
             "workspace.find" | "pane.commands" => self.open_palette(),
             "pane.all_documents" => self.frame_choose(Target::Add(true)),
             "pane.new_tab" => self.frame_choose(Target::Add(self.frame.right)),
+            "pane.zoom" | "workspace.zoom" => self.frame.zoom = !self.frame.zoom,
+            "pane.split_right" | "pane.split_down" => {
+                if let Some(tab) = current(side) {
+                    let (_, width, height) = self.frame.place;
+                    let split = if a.id == "pane.split_right" { Split::Beside } else { Split::Below };
+                    self.request_frame(Request::Change(Action::Split {
+                        tab: tab.clone(),
+                        split,
+                        room: Room::Cells { width, height },
+                    }))
+                }
+            }
+            "pane.left" | "pane.up" | "pane.right" | "pane.down" | "pane.next_pane" => {
+                let next = a.id == "pane.next_pane";
+                let vertical = matches!(a.id.as_str(), "pane.up" | "pane.down");
+                let forward = matches!(a.id.as_str(), "pane.right" | "pane.down") || next;
+                let index = (side.front as usize).checked_add_signed(if forward { 1 } else { -1 });
+                if (next || vertical == (side.split == Split::Below))
+                    && let Some(i) = index.filter(|n| *n < side.panes.len())
+                {
+                    self.focus_frame_pane(self.frame.right, i)
+                } else if next {
+                    self.focus_frame_pane(!self.frame.right && data.panes.right_open, 0)
+                } else if !vertical && forward && !self.frame.right && data.panes.right_open {
+                    self.focus_frame_pane(true, 0)
+                } else if !vertical && !forward && self.frame.right {
+                    self.focus_frame_pane(false, data.panes.left.panes.len().saturating_sub(1))
+                } else if a.id == "pane.left" && !self.frame.right {
+                    self.frame.zoom = false;
+                    self.frame_sidebar(true);
+                    self.frame.cursor = Some(0)
+                }
+            }
             "pane.close_document" => {
                 if let Some(t) = current(side) {
                     self.frame_choose(Target::Close(t.clone()))
@@ -578,8 +849,7 @@ impl App {
             "pane.terminal" => self.leader_key('o'),
             "pane.read" => self.enter_nav(),
             "pane.browse_files" => self.document_key('g'),
-            "pane.split_terminal" => self.terminal_key('T'),
-            "pane.new_shell" | "workspace.shell" => self.terminal_key('C'),
+            "pane.split_terminal" | "pane.new_shell" | "workspace.shell" => self.new_shell(),
             id => {
                 let name = id.trim_start_matches("workspace.").replace('_', "-");
                 if let Some(c) = mallee::keys::workspace_action(&name) {
@@ -619,11 +889,27 @@ impl App {
         {
             return false;
         }
+        if event.kind == MouseEventKind::Down(MouseButton::Right)
+            && let Some((_, Target::Open(tab))) =
+                self.frame.targets.iter().rev().find(|(r, _)| r.contains((event.column, event.row).into()))
+        {
+            self.frame_choose(Target::Options(tab.clone()));
+            return true;
+        }
         if event.kind == MouseEventKind::Down(MouseButton::Left)
             && let Some((_, target)) =
                 self.frame.targets.iter().rev().find(|(area, _)| area.contains((event.column, event.row).into()))
         {
             self.frame_choose(target.clone());
+            return true;
+        }
+        if event.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(&(_, right, index)) =
+                self.frame.regions.iter().find(|(r, _, _)| r.contains((event.column, event.row).into()))
+            && let Some(data) = &self.frame.data
+            && (self.frame.right != right || index != if right { data.panes.right.front } else { data.panes.left.front } as usize)
+        {
+            self.focus_frame_pane(right, index);
             return true;
         }
         if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) {
@@ -640,6 +926,19 @@ impl App {
         }
         false
     }
+}
+fn available(data: &Snapshot) -> Vec<usize> {
+    data.rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let t = r.thread.as_ref()?;
+            (r.kind == Kind::Thread
+                && data.panes.left.panes.iter().flat_map(|p| &p.tabs).any(|tab| matches!(tab,Tab::Thread(k) if k.cwd == t.cwd))
+                && !data.panes.left.panes.iter().any(|p| p.tabs.contains(&Tab::Thread(t.clone()))))
+            .then_some(i)
+        })
+        .collect()
 }
 fn side_items(rows: &[Row]) -> Vec<Target> {
     let mut items = vec![Target::Search, Target::Inbox, Target::Koala];
@@ -769,53 +1068,235 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
         line(f, 1, h - 1, width - 1, "j k move  Enter open  Esc back", view::HOME_META)
     }
 }
-fn tabs(window: &mut Window, f: &mut Frame, x: u16, w: u16, right: bool) {
+fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Option<&Pane>, front: bool) {
+    let Rect { x, y, width: w, .. } = area;
     let Some(data) = &window.data else { return };
-    let side = if right { &data.panes.right } else { &data.panes.left };
-    let pane = side.panes.get(side.front as usize);
-    line(f, x, 1, w, &"─".repeat(w as usize), RULE);
+    line(f, x, y + 1, w, &"─".repeat(w as usize), RULE);
     let mut at = x + 2;
     if let Some(p) = pane {
-        let available = w.saturating_sub(8);
+        let available = w.saturating_sub(if window.zoom { 16 } else { 8 });
         let span = (available / p.tabs.len().max(1) as u16).clamp(12, 38).min(available);
         let count = (available / span.max(1)).max(1) as usize;
         let start = (p.current as usize + 1).saturating_sub(count);
         if start > 0 {
-            line(f, x, 0, 1, "‹", RULE)
+            line(f, x, y, 1, "‹", RULE)
         }
         for (i, tab) in p.tabs.iter().enumerate().skip(start).take(count) {
             let selected = i == p.current as usize;
-            let name = view::cut(&label(tab, &data.rows), span.saturating_sub(4) as usize);
+            let name = view::cut(&label(tab, &data.rows), span.saturating_sub(6) as usize);
             let len = Span::raw(&name).width() as u16;
-            line(f, at, 0, len, &name, if selected { view::HOME_TEXT.bold() } else { view::HOME_META });
-            window.targets.push((Rect::new(at, 0, len, 2), Target::Open(tab.clone())));
+            line(f, at, y, len, &name, if selected { view::HOME_TEXT.bold() } else { view::HOME_META });
+            window.targets.push((Rect::new(at, y, len, 2), Target::Open(tab.clone())));
             at += len;
             if selected {
-                let style = if window.right == right && window.cursor.is_none() { view::home_key() } else { RULE };
-                line(f, at - len - 1, 1, len + 4, &"━".repeat((len + 4) as usize), style);
-                line(f, at + 1, 0, 1, "×", view::HOME_META);
-                window.targets.push((Rect::new(at + 1, 0, 1, 1), Target::Close(tab.clone())));
-                at += 2;
+                let style = if front && window.right == right && window.cursor.is_none() { view::home_key() } else { RULE };
+                line(f, at - len - 1, y + 1, len + 4, &"━".repeat((len + 4) as usize), style);
+                line(f, at + 1, y, 1, "×", view::HOME_META);
+                window.targets.push((Rect::new(at + 1, y, 1, 1), Target::Close(tab.clone())));
+                line(f, at + 3, y, 1, "⋯", view::HOME_META);
+                window.targets.push((Rect::new(at + 3, y, 1, 1), Target::Options(tab.clone())));
+                at += 4;
             }
             at += 3;
         }
         if p.tabs.len() > start + count {
-            line(f, x + w - 1, 0, 1, "›", RULE)
+            line(f, x + w - 1, y, 1, "›", RULE)
         }
     }
+    if window.zoom && w > 18 {
+        line(f, x + w - 8, y, 8, "Zoomed", view::home_key())
+    }
     at = at.min(x + w - 3);
-    line(f, at, 0, 1, "+", view::HOME_META);
-    window.targets.push((Rect::new(at - 1, 0, 3, 1), Target::Add(right)));
+    line(f, at, y, 1, "+", view::HOME_META);
+    window.targets.push((Rect::new(at - 1, y, 3, 1), Target::Add(right)));
 }
+fn merged_tabs(side: &PaneSide) -> Option<Pane> {
+    let index = usize::from(side.front);
+    let active = side.panes.get(index)?;
+    let offset = side.panes[..index].iter().map(|p| p.tabs.len()).sum::<usize>();
+    Some(Pane {
+        current: u16::try_from(offset + usize::from(active.current)).ok()?,
+        tabs: side.panes.iter().flat_map(|p| p.tabs.iter().cloned()).collect(),
+    })
+}
+
+fn regions(side: &PaneSide, area: Rect, zoom: bool, room: u16) -> Vec<(Rect, usize)> {
+    let current = side.front as usize;
+    if zoom || side.panes.len() < 2 {
+        return vec![(area, current)];
+    }
+    let Rect { x, y, width: w, height: h } = area;
+    match side.split {
+        Split::Beside if w >= 89 => vec![(Rect::new(x, y, (w - 1) / 2, h), 0), (Rect::new(x + (w - 1) / 2 + 1, y, w / 2, h), 1)],
+        Split::Below if h >= 30 && room >= 89 => {
+            vec![(Rect::new(x, y, w, h / 2), 0), (Rect::new(x, y + h / 2, w, h - h / 2), 1)]
+        }
+        _ => vec![(area, current)],
+    }
+}
+
+fn chat(app: &mut App, f: &mut Frame, area: Rect) {
+    let Rect { x, y, width: w, height: h } = area;
+    let page = app.page.take();
+    let old_left = std::mem::take(&mut app.left);
+    let start = app.hits.borrow().len();
+    let (buffer, cursor) = view::off_screen(w, h, |inner| view::screen(app, inner));
+    app.left = old_left;
+    app.page = page;
+    view::paste(f, area, &buffer);
+    for (r, _) in app.hits.borrow_mut().iter_mut().skip(start) {
+        if r.y < 2 {
+            r.width = 0
+        }
+        r.x += x;
+        r.y += y;
+    }
+    for (r, _) in app.rows.borrow_mut().iter_mut() {
+        r.x += x;
+        r.y += y;
+    }
+    if !app.frame.right
+        && app.frame.cursor.is_none()
+        && let Some(pos) = cursor
+        && pos.y > 1
+    {
+        f.set_cursor_position((pos.x + x, pos.y + y))
+    }
+}
+
+fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: bool) {
+    let Rect { x, y, width: w, height: h } = area;
+    if matches!(tab, Some(Tab::Chooser)) {
+        if let Some(data) = &app.frame.data {
+            let mut items = vec![Target::Add(false)];
+            items.extend(available(data).into_iter().map(Target::Row));
+            let start = (app.frame.choose + 1).saturating_sub((h - 4) as usize);
+            for (i, t) in items.into_iter().enumerate().skip(start).take((h - 4) as usize) {
+                let text = match &t {
+                    Target::Row(n) => &data.rows[*n].name,
+                    _ => "New thread",
+                };
+                let py = y + 3 + (i - start) as u16;
+                line(
+                    f,
+                    x + 2,
+                    py,
+                    w - 4,
+                    text,
+                    if i == app.frame.choose && front { view::home_key().bold() } else { view::HOME_TEXT },
+                );
+                app.frame.targets.push((Rect::new(x, py, w, 1), t));
+            }
+        }
+    } else if !front && let Some(Tab::Thread(t)) = tab {
+        if let Some((_, turns)) = app.frame.data.as_ref().and_then(|d| d.conversations.iter().find(|(key, _)| key == t)) {
+            let mut lines = Vec::new();
+            for turn in turns.iter().rev() {
+                let tool = matches!(turn.kind.as_str(), "tool" | "did");
+                if !tool && !lines.is_empty() {
+                    lines.push((String::new(), view::HOME_META));
+                }
+                let prefix = match turn.kind.as_str() {
+                    "asked" => "❯",
+                    "said" => mallee::icons::of(&t.agent).mark,
+                    "question" => "◆",
+                    _ => "≡",
+                };
+                for (i, part) in view::wrap(&turn.text, (w - 8) as usize).into_iter().enumerate() {
+                    lines.push((
+                        format!("{}  {part}", if i == 0 { prefix } else { " " }),
+                        if tool { view::HOME_META } else { view::HOME_TEXT },
+                    ));
+                }
+            }
+            let start = lines.len().saturating_sub((h - 6) as usize);
+            for (i, (text, style)) in lines[start..].iter().enumerate() {
+                line(f, x + 2, y + 3 + i as u16, w - 4, text, *style)
+            }
+        }
+        line(f, x + 2, y + h - 2, w - 4, &format!("❯ Message {}", t.agent), view::HOME_META);
+    } else if front {
+        chat(app, f, area)
+    }
+}
+
+fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: bool) {
+    let Rect { x, y, width: w, height: h } = area;
+    let body = Rect::new(x + 2, y + 3, w - 4, h - 4);
+    if let Some(Tab::Terminal { tab }) = tab
+        && let Some((&n, _)) = app.tabs.strip.shared.iter().find(|(_, t)| t.id == *tab)
+    {
+        let start = app.hits.borrow().len();
+        app.draw_terminal(f, Rect::new(x, y + 2, w, h - 3), &crate::tabs::Tab::Terminal(n));
+        // The legacy strip's actions use its single active terminal, not this pane.
+        app.hits.borrow_mut().truncate(start);
+        let target = Tab::Terminal { tab: tab.clone() };
+        app.frame.targets.push((Rect::new(x, y + 2, w, h - 3), Target::Open(target.clone())));
+        app.frame.targets.push((Rect::new(x + w - 1, y + 2, 1, 1), Target::Close(target)));
+        if front && app.frame.right {
+            app.frame.targets.push((Rect::new(x + w - 10, y + 2, 6, 1), Target::Back));
+        }
+        line(f, x + 1, y + h - 1, w - 2, "⌃Q h to the agent  ⌃Q panes", view::HOME_META);
+        return;
+    }
+    if (front && app.frame.picker.is_some()) || matches!(tab, None | Some(Tab::Page { page: Page::New })) {
+        for (n, page) in TOOLS.iter().enumerate() {
+            let name = label(&Tab::Page { page: page.clone() }, &[]);
+            let py = y + 3 + n as u16;
+            line(
+                f,
+                x + 2,
+                py,
+                w - 4,
+                &name,
+                if front && app.frame.picker == Some(n) { view::home_key().bold() } else { view::HOME_TEXT },
+            );
+            app.frame.targets.push((Rect::new(x, py, w, 1), Target::Tool(page.clone())));
+        }
+    } else if front && app.page.is_some() {
+        pages::draw(app, f, body)
+    } else if front && let Some(mut held) = app.frame.held_page.take() {
+        held.1.draw(app, f, body);
+        app.frame.held_page = Some(held);
+    } else if !front && let Some(mut held) = app.frame.other_page.take() {
+        held.1.draw(app, f, body);
+        app.frame.other_page = Some(held);
+    }
+    let hint = if app.layout.hints && app.frame.picker.is_none() && w >= 61 {
+        "↑↓ choose  Enter open  Esc back to the agent  q close tab"
+    } else if app.layout.hints && w >= 47 {
+        "↑↓ choose  Enter open  Esc back to the agent"
+    } else {
+        "Esc back to the agent"
+    };
+    line(f, x + 2, y + h - 1, w - 3, hint, view::HOME_META);
+}
+
 pub(super) fn draw(app: &mut App, f: &mut Frame) {
     let Rect { width: w, height: h, .. } = f.area();
     app.frame.targets.clear();
+    app.frame.regions.clear();
     if w < 60 || h < 18 {
         return line(f, 0, 0, w, "Make the window at least 60 by 18.", view::HOME_META);
     }
-    let open = app.frame.data.as_ref().is_some_and(|d| d.panes.right_open);
-    let (side, left) = dimensions(w, app.layout.sidebar_width, app.frame.hidden, open);
-    let split = left < w - side;
+    let zoom = app.frame.zoom;
+    let Some(data) = &app.frame.data else { return line(f, 2, 2, w - 4, "Opening…", view::HOME_META) };
+    let panes = data.panes.clone();
+    let open = panes.right_open;
+    let (side, mut left) = dimensions(w, app.layout.sidebar_width, app.frame.hidden || zoom, open);
+    let room = w - side;
+    let place = (app.frame.right, room, h);
+    if place != app.frame.place {
+        app.frame.place = place;
+        app.request_frame(Request::Place(place.0, room, h));
+    }
+    let cols = |s: &PaneSide| if s.panes.len() == 2 && s.split == Split::Beside { 2u16 } else { 1 };
+    let (a, b) = (cols(&panes.left), cols(&panes.right));
+    if open && a + b > 2 && room >= 46 * a + 45 * b + 1 {
+        left = (u32::from(room) * u32::from(2 * a) / u32::from(2 * a + 3 * b)) as u16;
+        left = left.clamp(46 * a, room - 45 * b - 1);
+    }
+    let both = !zoom && left < room;
     let cover = side == 0 && app.frame.cursor.is_some();
     app.frame.side_width = if cover { w } else { side };
     app.frame.right_x = None;
@@ -826,74 +1307,63 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
         sidebar(&mut app.frame, f, side - 1);
         divider(f, side - 1)
     }
-    if !open || split || !app.frame.right {
-        let page = app.page.take();
-        let old_left = std::mem::take(&mut app.left);
-        let start = app.hits.borrow().len();
-        let (buffer, cursor) = view::off_screen(left, h, |inner| view::screen(app, inner));
-        app.left = old_left;
-        app.page = page;
-        view::paste(f, Rect::new(side, 0, left, h), &buffer);
-        for (r, _) in app.hits.borrow_mut().iter_mut().skip(start) {
-            r.x += side;
-            if r.y < 2 {
-                r.width = 0
-            }
-        }
-        for (r, _) in app.rows.borrow_mut().iter_mut() {
-            r.x += side
-        }
-        if !app.frame.right
-            && app.frame.cursor.is_none()
-            && let Some(pos) = cursor
-            && pos.y > 1
-        {
-            f.set_cursor_position((pos.x + side, pos.y))
-        }
+    if both {
+        divider(f, side + left)
     }
-    if open && (split || app.frame.right) {
-        let x = if split { side + left + 1 } else { side };
-        if split {
-            divider(f, x - 1)
+    for right in [false, true] {
+        if right && !open {
+            continue;
         }
-        app.frame.right_x = Some(x);
-        let width = w - x;
-        if let Some(i) = app.frame.picker {
-            for (n, page) in TOOLS.iter().enumerate() {
-                let name = label(&Tab::Page { page: page.clone() }, &[]);
-                let y = 3 + n as u16;
-                line(f, x + 2, y, width - 4, &name, if n == i { view::home_key().bold() } else { view::HOME_TEXT });
-                app.frame.targets.push((Rect::new(x, y, width, 1), Target::Tool(page.clone())));
+        let s = if right { &panes.right } else { &panes.left };
+        let single = open && !both;
+        if single && !zoom && right != app.frame.right {
+            continue;
+        }
+        if zoom && right != app.frame.right {
+            continue;
+        }
+        let area = if both && right {
+            Rect::new(side + left + 1, 0, room - left - 1, h)
+        } else {
+            Rect::new(side, 0, if both { left } else { room }, h)
+        };
+        if right {
+            app.frame.right_x = Some(area.x)
+        }
+        let parts = regions(s, area, zoom || single, room);
+        let collapsed = parts.len() == 1 && s.panes.len() == 2 && !zoom;
+        for (r, i) in parts {
+            let front = i == s.front as usize;
+            let p = s.panes.get(i);
+            let tab = p.and_then(|p| p.tabs.get(p.current as usize));
+            app.frame.regions.push((r, right, i));
+            if r.x > area.x {
+                divider(f, r.x - 1)
             }
-        } else if app.page.is_some() {
-            pages::draw(app, f, Rect::new(x + 2, 3, width - 4, h - 4))
-        }
-        line(
-            f,
-            x + 2,
-            h - 1,
-            width - 3,
-            if app.layout.hints && app.frame.picker.is_none() && width >= 61 {
-                "↑↓ choose  Enter open  Esc back to the agent  q close tab"
-            } else if app.layout.hints && width >= 47 {
-                "↑↓ choose  Enter open  Esc back to the agent"
+            if right {
+                tools(app, f, r, tab, front)
             } else {
-                "Esc back to the agent"
-            },
-            view::HOME_META,
-        );
+                left_pane(app, f, r, tab, front)
+            }
+            let merged = if collapsed && !single { merged_tabs(s) } else { None };
+            if !single || zoom {
+                for y in r.y..r.y + 2 {
+                    line(f, r.x, y, r.width, &" ".repeat(r.width as usize), Style::new())
+                }
+                tabs(&mut app.frame, f, r, right, merged.as_ref().or(p), front);
+            }
+        }
     }
-    for y in 0..2 {
-        line(f, side, y, w - side, &" ".repeat((w - side) as usize), Style::new())
-    }
-    let single = open && !split;
-    let tw = if single { left / 2 } else { left };
-    tabs(&mut app.frame, f, side, tw, false);
-    if open {
-        let x = side + tw;
-        line(f, x, 0, 1, "│", RULE);
-        line(f, x, 1, 1, "│", RULE);
-        tabs(&mut app.frame, f, x + 1, w - x - 1, true);
+    if open && !both && !zoom {
+        for y in 0..2 {
+            line(f, side, y, room, &" ".repeat(room as usize), Style::new());
+            line(f, side + room / 2, y, 1, "│", RULE);
+        }
+        for (right, s) in [(false, &panes.left), (true, &panes.right)] {
+            let mid = room / 2;
+            let strip = if right { Rect::new(side + mid + 1, 0, room - mid - 1, 2) } else { Rect::new(side, 0, mid, 2) };
+            tabs(&mut app.frame, f, strip, right, merged_tabs(s).as_ref(), true)
+        }
     }
 }
 #[test]

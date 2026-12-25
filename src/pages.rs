@@ -138,11 +138,8 @@ pub(crate) fn asking() -> [(&'static str, Kind, fn() -> Box<dyn Page>); 4] {
 }
 
 impl App {
-    /// Shows a page. false where it is not written yet, or where the one shown would not go.
-    pub(super) fn open_page(&mut self, kind: &Kind) -> bool {
-        // first, as the one that opens may read what this one writes as it goes
-        if !self.leave_page() { return true; }
-        let made = match kind {
+    pub(super) fn make_page(&mut self, kind: &Kind) -> Option<Box<dyn Page>> {
+        match kind {
             Kind::Inbox => inbox::open(self),
             Kind::Factory => factory::open(self, None),
             Kind::Run(id) => factory::open(self, Some(id)),
@@ -158,8 +155,14 @@ impl App {
             Kind::Builder => builder::open(self),
             Kind::Apps => apps::open(self),
             Kind::Usage => usage::open(self),
-        };
-        let Some(page) = made else { return false };
+        }
+    }
+
+    /// Shows a page. false where it is not written yet, or where the one shown would not go.
+    pub(super) fn open_page(&mut self, kind: &Kind) -> bool {
+        // first, as the one that opens may read what this one writes as it goes
+        if !self.leave_page() { return true; }
+        let Some(page) = self.make_page(kind) else { return false };
         if !self.clear_for_page() { return true; }
         if self.dash { self.toggle_dash(); }
         self.overlay = crate::Overlay::None;
