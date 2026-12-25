@@ -32,12 +32,26 @@ struct Follow {
     due: Instant,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchStory {
+    of: story::Of,
+    limit: u16,
+}
+struct StoryFeed {
+    watch: WatchStory,
+    items: Vec<story::Item>,
+    more: bool,
+    due: Instant,
+}
+
 pub struct Session {
     backend: Backend,
     feed: Feed,
     state: Option<Subscription>,
     outputs: BTreeMap<String, u64>,
     thread: Option<Follow>,
+    story: Option<StoryFeed>,
 }
 
 fn event(method: &str, params: Value) -> Value {
@@ -54,6 +68,7 @@ impl Session {
             state: None,
             outputs: BTreeMap::new(),
             thread: None,
+            story: None,
         })
     }
     fn turns(&mut self, key: &ThreadKey) -> Result<Vec<readers::Turn>> {
@@ -87,6 +102,22 @@ impl Session {
                 }
                 self.outputs.entry(connection).or_default();
             }
+            "watch_story" => {
+                let watch: WatchStory = serde_json::from_value(params).map_err(invalid)?;
+                let (items, more) = self
+                    .backend
+                    .story(&watch.of, None, watch.limit)
+                    .map_err(rejected)?;
+                let initial = json!({"of":watch.of,"items":items,"more":more});
+                self.story = Some(StoryFeed {
+                    watch,
+                    items,
+                    more,
+                    due: Instant::now() + Duration::from_millis(300),
+                });
+                return Ok(initial);
+            }
+            "unwatch_story" => self.story = None,
             "watch_thread" => {
                 let key: ThreadKey = serde_json::from_value(params).map_err(invalid)?;
                 let turns = self.turns(&key).map_err(rejected)?;
@@ -187,6 +218,34 @@ impl Session {
         for key in closed {
             self.outputs.remove(&key);
             self.backend.panes.remove(&key);
+        }
+        if self.story.as_ref().is_some_and(|f| f.due <= Instant::now()) {
+            let mut f = self.story.take().unwrap();
+            let of = &f.watch.of;
+            match self.backend.story(of, None, f.watch.limit) {
+                Ok((items, more)) => {
+                    if f.items != items || f.more != more {
+                        let old: BTreeMap<_, _> = f.items.iter().map(|i| (&i.id, i)).collect();
+                        let changed: Vec<_> = items
+                            .iter()
+                            .filter(|i| old.get(&i.id).copied() != Some(*i))
+                            .collect();
+                        let order: Vec<_> = items.iter().map(|i| &i.id).collect();
+                        send(event(
+                            "story",
+                            json!({"of":of,"items":changed,"order":order,"more":more}),
+                        ))?;
+                        f.items = items;
+                        f.more = more;
+                    }
+                    f.due = Instant::now() + Duration::from_millis(300);
+                    self.story = Some(f);
+                }
+                Err(message) => send(event(
+                    "story_unavailable",
+                    json!({"of":of,"message":message}),
+                ))?,
+            }
         }
         if self
             .thread

@@ -19,6 +19,7 @@ pub mod rpc;
 pub mod side;
 pub use rpc::ThreadKey;
 pub use side::State;
+pub mod story;
 pub mod stream;
 pub mod workspace;
 pub const VERSION: u32 = 1;
@@ -26,6 +27,7 @@ pub const VERSION: u32 = 1;
 const MAX: u64 = 28 * 1024 * 1024;
 const METHODS: &[&str] = &[
     "hello",
+    "story",
     "actions",
     "do",
     "panes",
@@ -65,6 +67,11 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Story {
+        of: story::Of,
+        before: Option<String>,
+        limit: u16,
+    },
     Actions {
         at: actions::Where,
     },
@@ -330,6 +337,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Story { items: Vec<story::Item>, more: bool },
     Actions(Vec<actions::Action>),
     Panes { panes: panes::Panes, stale: bool },
     Side(Vec<side::Row>),
@@ -517,6 +525,10 @@ impl Backend {
     }
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Story { of, before, limit } => {
+                let (items, more) = self.story(&of, before.as_deref(), limit)?;
+                Reply::Story { items, more }
+            }
             Command::Actions { at } => Reply::Actions(self.actions(&at)?),
             Command::Do { id, at, target } => self.perform(&at, &id, target.as_deref())?,
             Command::Panes { checkout } => {
@@ -558,7 +570,8 @@ impl Backend {
                     .filter(|s| {
                         !matches!(
                             **s,
-                            "side"
+                            "story"
+                                | "side"
                                 | "side_set"
                                 | "panes"
                                 | "save_panes"

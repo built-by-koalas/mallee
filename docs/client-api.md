@@ -192,3 +192,17 @@ panes and the stale flag. Showing a menu never starts a program.
 ### Two terminal attachments in a desk window
 
 On a local thread, a desk `terminal` start request may include `second: true` for the second tool pane when New layout is enabled. Omitting it keeps the original attachment slot. Use a fresh attachment ID for each start. Writes, resizes and closes use that ID, with an independent sequence per attachment. Replacing one attachment leaves the other connected. Changing the thread or checkout detaches both clients. The underlying terminal tabs keep running.
+
+### Conversation pages and live changes (New layout)
+
+Send a story command to read the latest page. The browser call is `story` with the same fields except `op`. The following example uses the local RPC transport.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"call","params":{"op":"story","of":{"kind":"thread","agent":"claude","id":"example","cwd":"/work/shop"},"limit":60}}
+{"jsonrpc":"2.0","id":2,"method":"watch_story","params":{"of":{"kind":"thread","agent":"claude","id":"example","cwd":"/work/shop"},"limit":60}}
+{"jsonrpc":"2.0","id":3,"method":"unwatch_story","params":{}}
+```
+
+For a step use `{"kind":"step","run":"run-id","step":"fix","attempt":1}` as `of`. The attempt starts at one. It must have a recorded conversation. A page contains `items` in order and `more`. To read earlier items, pass the oldest item's ID as `before` in the next story command. The cursor is exclusive. Scope IDs to the selected source. Treat timestamps as Unix seconds.
+
+A watch returns the latest page and its source, then sends `story` notifications. Merge changed items by ID and use `order` for the current watched window, including removals. Keep older pages separate. A changing reply replaces the prior item under the same ID. On `story_unavailable`, show the message and start a new watch when the source is available. A connection can watch one story and one raw `watch_thread` independently. Reconnect by starting a fresh watch.

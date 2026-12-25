@@ -28,6 +28,20 @@ export type PaneRoom = {unit:"cells"|"pixels";width:number;height:number};
 export type ActionWhere = {checkout:string; thread?:ThreadKey;tab?:PaneTab;sides:1|2;room?:PaneRoom};
 export type FrameAction = {id:string;name:string;group:string;menu:"space"|"q"|"none";key:string;leader:string;aliases:string[];blocked:string|null;screen:boolean;target:string|null};
 export type SideGroup = "project" | "state";
+export type StoryOf = ({kind:"thread"} & ThreadKey) | {kind:"step";run:string;step:string;attempt:number};
+export type StoryComment = {file:string;line:number;was:string;text:string};
+export type StoryPicture = {id:string;name:string;width:number;height:number;bytes:number};
+export type StoryAbout = {kind:"line";file:string;line:number} | {kind:"design";name:string;version:number;mark:string} | {kind:"note";name:string;line:number};
+export type StoryPart = {kind:"text"|"thought";data:string} | {kind:"did";data:{what:string;target:string;added:number;removed:number;detail:string}};
+export type StoryBody =
+  | {kind:"you";text:string;about:StoryAbout|null;comments:StoryComment[];pictures:StoryPicture[]}
+  | {kind:"agent";by:string;parts:StoryPart[];state:SideState;why:string|null}
+  | {kind:"note";text:string}
+  | {kind:"app";name:string;text:string}
+  | {kind:"run";run:string}
+  | {kind:"design"|"doc";name:string;version:number}
+  | {kind:"ask";id:string;text:string;options:string[];answer:string;asking:{call?:string;place:number;of:number;notes?:string[];many?:boolean;picked?:number[];own?:string}|null};
+export type StoryItem = {id:string;at:number;body:StoryBody};
 export type SideState = "asks" | "working" | "failed" | "stopped" | "done" | "idle";
 export type SideRow = {
   kind: "heading" | "project" | "worktree" | "more" | "thread" | "run" | "design" | "note" | "new";
@@ -478,6 +492,7 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  story: {params:{of:StoryOf;before?:string;limit:number};result:{items:StoryItem[];more:boolean}};
   actions: {params:{at:ActionWhere};result:FrameAction[]};
   do: {params:{at:ActionWhere;id:string;target?:string};result:PaneReply|SideRow[]};
   panes: { params: {checkout:string}; result: PaneReply };

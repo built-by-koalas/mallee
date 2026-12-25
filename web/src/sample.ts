@@ -888,6 +888,10 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "story") return {result:{items:[
+      {id:"turn:0",at:1797000000,body:{kind:"you",text:"Why does an empty search show every product?",about:null,comments:[],pictures:[]}},
+      {id:"turn:1",at:1797000003,body:{kind:"agent",by:"claude",parts:[{kind:"text",data:"Every product name includes the empty string."}],state:"done",why:null}}
+    ],more:false}} as Told<M>;
     if (method === "actions") return {result:[]} as Told<M>;
     if (method === "do" || method === "panes" || method === "pane_action" || method === "save_panes") {
       const empty = { panes: [], split: "beside", front: 0 };

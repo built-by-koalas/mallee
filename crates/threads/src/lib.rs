@@ -166,6 +166,37 @@ thread_local! {
     static END: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
+/// A live writer can replace the last complete JSONL record in place. Verify
+/// that record before using the append cursor. Never hold TAILS during I/O.
+pub fn read_checked(c: &Conversation) -> Vec<Turn> {
+    let cursor = || TAILS.lock().unwrap().as_ref()?.get(&c.file).and_then(|(_, tail)| Some((tail.offset, tail.last_record?)));
+    if let Some((end, (start, digest))) = cursor() {
+        let check = || -> std::io::Result<bool> {
+            let mut f = std::fs::File::open(&c.file)?;
+            f.seek(SeekFrom::Start(start))?;
+            Ok(record_hash(f.take(end - start))? == digest)
+        };
+        if !matches!(check(), Ok(true)) {
+            let mut guard = TAILS.lock().unwrap();
+            if let Some(tails) = guard.as_mut() && tails.get(&c.file).is_some_and(|(_, t)| t.offset == end && t.last_record == Some((start, digest))) {
+                tails.remove(&c.file);
+            }
+        }
+    }
+    read(c)
+}
+
+fn record_hash(mut bytes: impl Read) -> std::io::Result<u64> {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    let mut buf = [0; 8192];
+    loop {
+        let n = bytes.read(&mut buf)?;
+        if n == 0 { return Ok(hasher.finish()); }
+        hasher.write(&buf[..n]);
+    }
+}
+
 pub fn read(c: &Conversation) -> Vec<Turn> {
     match c.agent {
         "claude" => claude::read(c),
@@ -896,6 +927,7 @@ impl Ctx {
 struct Tail {
     offset: u64,
     scanned: u64,
+    last_record: Option<(u64, u64)>,
     ctx: Ctx,
 }
 
@@ -1007,6 +1039,8 @@ fn extend(path: &Path, line: fn(&Value, &mut Ctx), tail: &mut Tail) {
         for v in parse_lines(&buf[..size]).into_iter().flatten() {
             line(&v, &mut tail.ctx);
         }
+        let start = buf[..size-1].iter().rposition(|b| *b == b'\n').map_or(0, |i| i+1);
+        tail.last_record = record_hash(&buf[start..size]).ok().map(|h| (tail.offset + start as u64, h));
         tail.offset = end;
         tail.scanned = if tail.scanned + n as u64 == len { len } else { end };
     }

@@ -535,3 +535,48 @@ fn sidebar_fold_invalidates_only_its_project_on_workspace() {
     assert!(before[unchanged].is_string());
     assert_eq!(before[unchanged], after[unchanged]);
 }
+
+#[test]
+fn watched_story_matches_a_fresh_read_and_pages_by_id() {
+    let mut h = Host::new("--rpc");
+    let config = h.root.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
+    let slug: String = h
+        .root
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let dir = h.root.join(".claude/projects").join(slug);
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = "917280ba-a850-45d3-950b-5943e1436548";
+    let log = dir.join(format!("{id}.jsonl"));
+    let root = h.root.clone();
+    let write = |text: &str| {
+        let user = json!({"sessionId":id,"type":"user","timestamp":"2026-12-10T10:00:00Z","cwd":root,"message":{"role":"user","content":"hello"}});
+        let agent = json!({"sessionId":id,"type":"assistant","timestamp":"2026-12-10T10:00:01Z","cwd":root,"message":{"id":"a","role":"assistant","content":[{"type":"text","text":text}]}});
+        std::fs::write(&log, format!("{user}\n{agent}\n")).unwrap();
+    };
+    write("partial");
+    let of = json!({"kind":"thread","agent":"claude","id":id,"cwd":root});
+    let initial = h.call("watch_story", json!({"of":of,"limit":60}));
+    assert_eq!(initial["items"][0]["body"]["text"], "hello");
+    assert_eq!(initial["items"][1]["body"]["parts"][0]["data"], "partial");
+    write("partial reply");
+    let change = h.next();
+    assert_eq!(change["method"], "story");
+    let delta = &change["params"]["items"];
+    assert_eq!(delta.as_array().unwrap().len(), 1);
+    assert_eq!(delta[0]["id"], initial["items"][1]["id"]);
+    let page = h.call("call", json!({"op":"story","of":of,"limit":1}));
+    assert_eq!(page["data"]["items"], *delta);
+    assert_eq!(page["data"]["more"], true);
+    let old = h.call(
+        "call",
+        json!({"op":"story","of":of,"limit":1,"before":delta[0]["id"]}),
+    );
+    assert_eq!(old["data"]["items"][0], initial["items"][0]);
+    assert_eq!(old["data"]["more"], false);
+}
