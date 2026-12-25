@@ -356,6 +356,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       if(at==="changes" && address){does.go({at,thread:address});return}
       if(at==="usage"||at==="apps"||at==="inbox"||at==="machines"){does.go({at});return}
     }
+    if(tab.kind==="terminal"&&address&&route.at!=="thread")does.go({at:"thread",thread:address},true);
     change(checkout,{action:"open",tab});
     focusRight(tab.kind!=="chooser" && tab.kind!=="begin" && tab.kind!=="thread" && tab.kind!=="step" && tab.kind!=="setup");
   }

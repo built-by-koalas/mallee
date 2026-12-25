@@ -1,3 +1,4 @@
+import {useEditing} from "./editing.ts";
 import {Workflow} from "./Workflow.tsx";
 import {useEffect, useState} from "preact/hooks";
 import type {AppAgent,AppDraft, DraftEdit, LocalApp} from "./wire.ts";
@@ -21,6 +22,7 @@ export function Builder({ask,up,threads,add}:Props) {
   const [review,grant]=useState(false);
   const [discard,askDiscard]=useState(false);
   const dirty=draft && text!==draft.source;
+  useEditing(()=>!!dirty||busy);
   function receive(d:AppDraft) {
     if (d.preview.id !== draft?.preview.id) {
       setSample({});

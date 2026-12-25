@@ -78,7 +78,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
 
     /** One connection, from its first line to its last. `key`: this one isn't good. `stopped`: mallee was ended there, and
      *  no key that is here helps. */
-    async function follow(): Promise<"again" | "key" | "stopped" | "updated"> {
+    async function follow(): Promise<"again" | "key" | "stopped" | "updated" | "layout"> {
       const stop = new AbortController();
       const cancel=()=>stop.abort();
       signal?.addEventListener("abort",cancel);
@@ -102,12 +102,14 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
             version=line.version;
             frame=!!line.layout?.new_layout;
             stream = line.stream;
-            shells.connect();
+            if(frame)shells.connect();
             since = undefined;
             from = Date.now();
             good(key);
             hears.status({ at: "up" });
           }
+          // The watch scope belongs to this stream. Reopen it without reloading the page.
+          if(line.event==="layout"&&frame!==!!line.layout.new_layout)return "layout";
           if (line.event === "over") {
             why = line.error;
             letGo = line.code === "let_go";
@@ -135,6 +137,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
       while(!signal?.aborted) {
         const how = await follow();
         if(signal?.aborted)return;
+        if(how==="layout")continue;
         if(how==="updated"){
           hears.status({at:"updated"});
           return;

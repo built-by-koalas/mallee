@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEditing } from "../editing.ts";
+import { failureText } from "../words.ts";
 import { Versions, type Place } from "./Documents.tsx";
 import type { DesignFrame, DesignRevision, TextEdit } from "../wire.ts";
 import { framePoint, frameStyle, NO_TEXT, textField, type FramePoint } from "./canvas.mjs";
@@ -28,8 +30,8 @@ type Pick={frame:string;path:number[];tags:string[]};
 type Drawing={
   frame:DesignFrame;zoom:number;
   selected?:Pick|undefined;pick?:(point:Part,edit:()=>void)=>void;
-  save?:(point:Part,seen:string,text:string)=>void;
-  busy?:(value:boolean)=>void;
+  save?:(point:Part,seen:string,text:string)=>Promise<boolean>;
+  busy?:(value:{retry:()=>void}|undefined)=>void;
 };
 function Drawing({frame,zoom,selected,pick,save,busy}:Drawing){
   const [items,set]=useState<Part[]>([]);
@@ -41,14 +43,17 @@ function Drawing({frame,zoom,selected,pick,save,busy}:Drawing){
     const {ta,was}=textField(point);
     ta.value=was;
     ta.setAttribute("aria-label","Edit "+point.title);
-    busy?.(true);
-    let finished=false;
-    function finish(keep:boolean){
-      if(finished)return;
-      finished=true;
+    busy?.({retry:()=>void finish(true)});
+    async function finish(keep:boolean){
+      if(ta.readOnly||!ta.isConnected)return;
+      ta.readOnly=true;
+      if(keep&&ta.value.trim()&&ta.value!==was&&!await save?.(point,was,ta.value.trim())){
+        ta.readOnly=false;
+        ta.onblur=null;
+        return;
+      }
       ta.remove();
-      busy?.(false);
-      if(keep&&ta.value.trim()&&ta.value!==was)save?.(point,was,ta.value.trim());
+      busy?.(undefined);
     }
     ta.onkeydown=e=>{
       e.stopPropagation();
@@ -97,7 +102,13 @@ export function Canvas({place,name}:Picture){
   const [reload,refresh]=useState(0);
   const [error,fail]=useState("");
   const [saving,pending]=useState(false);
-  const [editing,busy]=useState(false);
+  const [editor,setEditor]=useState<{retry:()=>void}>();
+  const editing=!!editor;
+  useEditing(()=>editing||saving);
+  function busy(next:typeof editor){
+    fail("");
+    setEditor(next);
+  }
   const [scale,size]=useState<number>();
   const [room,measure]=useState({w:0,h:0});
   const ground=useRef<HTMLDivElement>(null);
@@ -161,8 +172,9 @@ export function Canvas({place,name}:Picture){
     pending(true);
     const reply=await ask("design",{checkout,action});
     pending(false);
-    if("error" in reply){fail(reply.error);return}
+    if("error" in reply){fail(failureText(reply));return false}
     fail("");pin(undefined);refresh(n=>n+1);
+    return true;
   }
   function pick(f:DesignFrame,p:Part,edit:()=>void){
     if(!version)return;
@@ -185,13 +197,13 @@ export function Canvas({place,name}:Picture){
       <button class="doc-build" disabled={!version||!place.thread||saving||editing||switching}
         onClick={()=>version&&fail(build(name,version))}>Build it</button>
     </div>
-    {error&&<p role="alert">{error}</p>}
+    {error&&<p role="alert">{error} {editor&&<button class="b" disabled={saving} onClick={editor.retry}>Try again</button>}</p>}
     <div ref={ground} class="doc-ground" data-stack={stack}>
       {!shown&&!error&&<p>Opening design…</p>}
       {shown&&!frames.length&&<p>This design has no frames yet.</p>}
       {frames.map(f=><Drawing key={f.src} frame={f} zoom={zoom} selected={chosen?point:undefined}
-        pick={(p,edit)=>pick(f,p,edit)} busy={busy} save={(p,seen,text)=>version&&void write({
-          op:"text",slug:name,base:version,frame:f.name,path:p.path,tags:p.tags,seen,text
+        pick={(p,edit)=>pick(f,p,edit)} busy={busy} save={(p,seen,text)=>write({
+          op:"text",slug:name,base:shown!.version,frame:f.name,path:p.path,tags:p.tags,seen,text
         })}/>)}
     </div>
   </div>;

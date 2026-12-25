@@ -1,6 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState} from "preact/hooks";
 import type {AppDraft,AppHistory,Calls,DraftEdit,Graph,LocalApp,PaneTab,StepEdit,StepSpot} from "./wire.ts";
 import type {Link} from "./link.ts";
+import {useEditing} from "./editing.ts";
 import {Icon,Logo} from "./Marks.tsx";
 import {diagram,useGround} from "./Runs.tsx";
 import {move} from "./motion.ts";
@@ -107,6 +108,7 @@ export function useAppEditor(ask:Link["ask"],open:Open,id:string|undefined,singl
   const right=()=>{if(id)open(page(id))};
   const rev=useRef(-1);
   const dirty=useRef(false);
+  useEditing(()=>dirty.current||busy);
   function receive(d:AppDraft){
     if(d.revision<rev.current)return;
     rev.current=d.revision;set(d);review(undefined);propose(undefined);simulate(undefined);

@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { edits } from "../editing.ts";
 import { failureText } from "../words.ts";
 import type { NoteRevision } from "../wire.ts";
 import { type Place, Versions } from "./Documents.tsx";
 
 type Draft={base:number;body:string};
 const drafts=new Map<string,Draft>();
+edits.add(()=>drafts.size>0);
 function warn(event:BeforeUnloadEvent){event.preventDefault()}
 
 export function Note({place,name}:{place:Place;name:string}){

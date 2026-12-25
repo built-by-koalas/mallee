@@ -1035,7 +1035,19 @@ steps=[
       await button("Edit text").click();
       assert.equal(await edit.inputValue(),"No matches");
       await edit.fill("Snapshot three");
+      const rejectEdit=async route=>{
+        const {method,params}=route.request().postDataJSON();
+        if(method==="design"&&params.action.op==="text")
+          return route.fulfill({json:{error:"No space left on device",kind:"full",undo:"Nothing was lost so far."}});
+        return route.continue();
+      };
+      await p.route("**/api/do",rejectEdit);
       await edit.press("Enter");
+      await tab.getByRole("alert").waitFor();
+      await p.unroute("**/api/do",rejectEdit);
+      assert.equal(await edit.count(),1,"failed edit must stay open");
+      assert.equal(await edit.inputValue(),"Snapshot three");
+      await tab.getByRole("button",{name:"Try again"}).click();
       await version("3");
       await tab.locator("select").selectOption("1");
       await tab.getByText("Version 3 is newer").waitFor();
@@ -1110,6 +1122,15 @@ steps=[
       await editor.getByText("Original text.").waitFor();
       await button("Use this one").click();
       await version("6");
+      await editor.pressSequentially(" unsaved");
+      write("Edit during switch",6);
+      await button("See both").waitFor();
+      execFileSync(process.env.BIN,["layout","set","new-layout","false"],{cwd:process.env.PROJECT});
+      await p.waitForTimeout(1400);
+      assert(await warned());
+      assert.match(await editor.innerText(),/unsaved/);
+      await button("Take theirs").click();
+      await p.locator("[data-new-layout]").waitFor({state:"detached"});
       assert.equal(network,false);
       assert.deepEqual(errors.filter(e=>!e.startsWith("Blocked script execution in ")||!e.includes("/api/frame/")),[]);
     } finally {await browser.close()}
@@ -1406,6 +1427,19 @@ steps=[
       await p.waitForFunction(()=>document.querySelector("aside .xterm-rows")?.textContent.includes("fromoffer"));
       const term=tools.locator(".xterm textarea");
       await term.waitFor({state:"attached"});
+      const {execFileSync}=await import("node:child_process");
+      const origin=await p.evaluate(()=>performance.timeOrigin);
+      await box.fill("still editing");
+      for(const enabled of [false,true]){
+        const start=Date.now();
+        execFileSync(process.env.BIN,["layout","set","new-layout",String(enabled)],{cwd:process.env.PROJECT});
+        await p.locator("[data-new-layout]").waitFor({state:enabled?"visible":"detached"});
+        console.log("Live layout",enabled,Date.now()-start);
+        assert.equal(await p.evaluate(()=>performance.timeOrigin),origin);
+      }
+      await p.waitForFunction(()=>document.querySelector("aside .xterm-rows")?.textContent.includes("fromoffer"));
+      assert.equal(await box.inputValue(),"still editing");
+      await box.fill("");
       await button("Focus").click();
       await modes.getByRole("button",{name:/^Code/}).click();
       await p.locator(".focus-strip").waitFor();
