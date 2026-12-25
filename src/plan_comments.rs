@@ -869,7 +869,7 @@ fn an_answer_of_your_own_that_failed_or_was_left_is_in_the_message_box_once() {
         assert_eq!(app.input.text, "");
         // the agent ended
         let (mut app, tx) = answering();
-        hear(&mut app, &tx, Msg::Ended(0, String::new()));
+        hear(&mut app, &tx, Msg::Ended(0, String::new(), None));
         hear(&mut app, &tx, says(Err("no".into())));
         assert_eq!(app.input.text, "only the beds");
         // begun, and another thread opened: kept with this one
@@ -1891,7 +1891,7 @@ fn an_agent_picked_once_the_other_ended_has_the_next_message() {
             // (nothing can be started there)
             app.session.root = gone.clone().into();
             app.session.conv = Some(mallee::readers::Conversation { agent: "codex", id: "c1".into(), cwd: gone.clone(), ..Default::default() });
-            hear(&mut app, &tx, Msg::Ended(0, String::new()));
+            hear(&mut app, &tx, Msg::Ended(0, String::new(), None));
             assert!(app.session.disconnected());
             if typed {
                 app.input.set("/harness claude");
@@ -1953,7 +1953,7 @@ fn words_of_a_hand_over_refused_at_the_last_look_are_back_in_the_box() {
         let asked = (app.session.withdraw_prompt(), { app.session.interrupt(); app.session.note.clone() });
         // (the old one's end is no news while its place is taken)
         let epoch = app.session.target().epoch;
-        hear(&mut app, &tx, Msg::Ended(epoch, String::new()));
+        hear(&mut app, &tx, Msg::Ended(epoch, String::new(), None));
         let still = app.session.starting.is_some() && app.session.pane() == old;
         hear(&mut app, &tx, Msg::HandedOn(epoch, Err("Not switched: The agent is at work.".into())));
         let alive = mallee::mux::alive(&old);
@@ -2464,7 +2464,7 @@ fn of_two_agents_only_the_one_chosen_is_kept_and_the_words_stay() {
         app.input.set("go on");
         assert!(app.cut_key(KeyCode::Down.into()));
         // the choice over, or the agent in hand ended: the keys are the message's again
-        hear(&mut app, &tx, Msg::Ended(0, String::new()));
+        hear(&mut app, &tx, Msg::Ended(0, String::new(), None));
         assert!(app.session.cut.is_none() && !app.cut_key(enter) && app.input.text == "go on");
         assert!(!screen(&mut app).join("\n").contains("Two agents have this thread"));
     });

@@ -2399,7 +2399,7 @@ mod tests {
         app.sidebar.nested(&["%1"]);
         app.session.conv = Some(mallee::readers::Conversation { agent: "codex", id: "c1".into(), ..Default::default() });
         let epoch = app.session.target().epoch;
-        app.session.take(mallee::session::Msg::Ended(epoch, String::new()));
+        app.session.take(mallee::session::Msg::Ended(epoch, String::new(), None));
         assert!(app.session.disconnected());
         // its pane as it was read last, living and without its conversation; then read anew
         for (conv, alive) in [("", true), ("c1", false)] {

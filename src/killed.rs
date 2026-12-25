@@ -174,7 +174,7 @@ fn a_waiting_message_that_is_refused_waits_again_in_one_place() {
         });
         assert!(steps >= 6, "{steps}");
         // its agent ended first: offered to you then, it does not wait as well, and is known never to have gone
-        let ended = || { let mut app = set_up(); turns_ends(&mut app); takes(&mut app, Msg::Ended(0, String::new())); app };
+        let ended = || { let mut app = set_up(); turns_ends(&mut app); takes(&mut app, Msg::Ended(0, String::new(), None)); app };
         at_every_step(ended, |app| refused(app, "one"), |n, app| {
             drop(app);
             let mut app = open("c1", PANE);
@@ -309,7 +309,7 @@ fn a_message_to_an_agent_that_ended_is_yours_to_send_again_or_not() {
             app.input.set("one");
             key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
             takes(&mut app, Msg::Delivered(0));
-            takes(&mut app, Msg::Ended(0, "out of credits".into()));
+            takes(&mut app, Msg::Ended(0, "out of credits".into(), None));
             assert_eq!((app.input.text.as_str(), places(&app, "one")), ("", (0, left)), "{at}");
             assert_eq!(app.session.note.starts_with("Delivery unconfirmed"), left == 1, "{}", app.session.note);
             // why it ended is said either way
@@ -321,7 +321,7 @@ fn a_message_to_an_agent_that_ended_is_yours_to_send_again_or_not() {
         app.input.set("one");
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         app.session.first = Some("one".into());
-        takes(&mut app, Msg::Ended(0, String::new()));
+        takes(&mut app, Msg::Ended(0, String::new(), None));
         assert_eq!(app.input.text, "one");
     });
 }

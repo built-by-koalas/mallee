@@ -151,7 +151,7 @@ pub enum Msg {
     /// facts proposed from a thread (its short id) for /memory to keep
     Suggested(String, Vec<String>),
     /// the agent's pane under this epoch ended, its last line
-    Ended(u64, String),
+    Ended(u64, String, Option<String>),
     /// what a sub of the agent came to, not yet told it: the sub's pane, the outcome's key, the words
     Sub(String, String, String),
     /// the main agent's tab, then its subs'; none while it has no subs
@@ -1143,25 +1143,27 @@ fn poll_with_timeline(target: Arc<Mutex<Target>>, root: String, tx: Sender<Msg>,
         if was.0 != t.pane && !t.pane.is_empty() && mux::alive(&t.pane) { was = (t.pane.clone(), mux::stamp(&t.pane, mux::pid(&t.pane))); }
         // (one opened on a phone or in the browser goes along too, but not to another conversation; a koala selected there by its
         // pane doesn't)
-        let over = |last| match crate::switching::follows(&t.pane, t.address())
+        let over = |last, screen| match crate::switching::follows(&t.pane, t.address())
             .filter(|new| t.observing.is_none() || t.opened.is_some() && !crate::switching::handed(new, t.address())) {
             Some(new) => Msg::Replaced(t.epoch, new),
             // gone to its own terminal or back: no conversation may be known of it yet
             None => match mux::successor(&t.pane, was.1.as_deref().filter(|_| was.0 == t.pane)) {
                 Some(new) => Msg::Replaced(t.epoch, new),
-                None => Msg::Ended(t.epoch, last),
+                None => Msg::Ended(t.epoch, last, screen),
             },
         };
         if !t.pane.is_empty() && let Err(e) = t.terminal() {
-            let _ = tx.send(Msg::Ended(t.epoch, e));
+            let _ = tx.send(Msg::Ended(t.epoch, e, None));
         } else if let Some((pid, _)) = &t.observing && t.terminal.is_none()
             // no pid once the program ended (tmux 3.8): its last words are told below
             && (mux::pid(&t.pane).map_or(!mux::there(&t.pane), |now| now != *pid) || (!t.address().is_empty() && t.address() != crate::koala::identity(&t.pane, &t.agent, *pid))) {
             // (its label goes along, or the one it left would still be joined there)
             if mux::pid(&t.pane) == Some(*pid) { label_watched(&t.pane, &t.agent, *pid); }
-            let _ = tx.send(over("The koala changed".into()));
+            let _ = tx.send(over("The koala changed".into(), None));
         } else if !t.pane.is_empty() && !mux::alive(&t.pane) {
-            let _ = tx.send(over(mux::last_said(&t.pane)));
+            let screen = mux::final_screen(&t.pane);
+            let last = mux::last_line(&screen).to_owned();
+            let _ = tx.send(over(last, Some(screen)));
         } else if !t.pane.is_empty() {
             // (tmux not answering is no news)
             if let Ok(now) = crate::switching::read(&t.pane) {
@@ -1238,7 +1240,7 @@ pub(crate) fn look(t: &Target, root: &str, model: &mut (String, i64), tx: &Sende
             }
             if ((t.terminal.is_some() || t.observing.is_some()) && !t.conversation.is_empty())
                 || t.observing.as_ref().is_some_and(|(_, id)| !id.is_empty() && *id != c.id) {
-                let _ = tx.send(Msg::Ended(t.epoch, "The thread changed. Open the new one from its terminal.".into()));
+                let _ = tx.send(Msg::Ended(t.epoch, "The thread changed. Open the new one from its terminal.".into(), None));
                 return;
             }
             *model = (c.model.clone(), c.model_at);
@@ -1934,6 +1936,8 @@ pub struct Session {
     left: HashSet<String>,
     /// the pane whose agent ended here: this mallee's still, till another is in hand
     ended: Option<String>,
+    final_screen: Option<String>,
+    pub(crate) new_layout_web: bool,
     pub(crate) sessions: bool,
     pub target: Arc<Mutex<Target>>,
     pub tx: Sender<Msg>,
@@ -2975,6 +2979,8 @@ impl Session {
             koala_home: None,
             left: HashSet::new(),
             ended: None,
+            final_screen: None,
+            new_layout_web: false,
             sessions: false,
             preview: true,
             target,
@@ -3263,7 +3269,7 @@ impl Session {
             }
             // (words on their way to the one before come back first: told again in a second)
             // (the old one goes as its place is taken, and its end is no news: `HandedOn` tells what came of it)
-            Msg::Replaced(e, _) | Msg::Ended(e, _) if e == epoch && self.starting.as_ref().is_some_and(|s| s.replaces.is_some()) => {}
+            Msg::Replaced(e, _) | Msg::Ended(e, ..) if e == epoch && self.starting.as_ref().is_some_and(|s| s.replaces.is_some()) => {}
             Msg::Replaced(e, new) if e == epoch && self.plan_replies == 0 => self.goes_on_in(new),
             Msg::Switched(e, model, effort) if e == epoch => {
                 self.model_next.take_if(|(_, next)| *next == model);
@@ -3338,7 +3344,9 @@ impl Session {
                 self.recapping = false;
                 self.dirty = true;
             }
-            Msg::Ended(e, last) if e == epoch => {
+            Msg::Ended(e, last, screen) if e == epoch => {
+                self.final_screen = screen.filter(|_| self.busy && self.stopping.is_none() && self.stopped.is_none()
+                    && !self.state.interrupted && self.switch.is_none() && self.at_limit().is_none());
                 // (whatever is said below: one that stood at `Going` would refuse every message here from now on)
                 let switch = self.switch.take();
                 self.plan_not_sent();
@@ -3800,6 +3808,13 @@ impl Session {
         self.target().pane.is_empty()
     }
 
+    /// Only the screen captured at exit. A pane id may now belong to someone else.
+    pub fn ended_early(&self) -> Option<(&str, &str)> {
+        let screen = self.final_screen.as_deref()?;
+        (self.ended.is_some() && self.stopped.is_some() && !self.busy && self.starting.is_none())
+            .then(|| (mux::last_line(screen), screen.trim()))
+    }
+
     pub fn disconnected(&self) -> bool {
         self.stopped.is_some() && self.home() && (self.conv.is_some() || self.target().terminal.is_some()
             // (one driven over its protocol says in its own stream which conversation it was)
@@ -4084,7 +4099,7 @@ impl Session {
             // (whoever started it lets go of it in a moment)
             if self.replaced.get_or_insert_with(Instant::now).elapsed() < Duration::from_secs(10) { return self.note = format!("Switching {}", self.runs()); }
             // (by the channel: who has words on their way there settles them as it hears this)
-            let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into()));
+            let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into(), None));
             return;
         }
         if let Some(old) = self.conv.as_ref().filter(|c| crate::switching::handed(&new, &c.id)) {
@@ -4148,6 +4163,7 @@ impl Session {
             self.left.insert(self.pane());
         }
         // no one follows an agent that ended once its thread is not in hand, or has another
+        self.final_screen = None;
         if let Some(ended) = self.ended.take().filter(|p| *p != pane) { mux::release(&ended); }
         self.dirty = true;
         (self.switch, self.cut, self.replaced) = (None, None, None);
@@ -4816,7 +4832,7 @@ impl Session {
                 if !mux::claim(&new, None).unwrap_or(false) {
                     (self.starting, self.hand_started) = (None, None);
                     if told { let _ = self.tx.send(Msg::Delivered(self.target().epoch)); }
-                    let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into()));
+                    let _ = self.tx.send(Msg::Ended(self.target().epoch, ELSEWHERE.into(), None));
                     return;
                 }
                 if words.contains(handoff::SAID) { self.handed = words; }
@@ -5534,7 +5550,7 @@ mod tests {
         let at = s.target().epoch;
         s.queue = vec!["after it".to_string().into()];
         // its pane ends before the send is refused
-        s.take(Msg::Ended(at, String::new()));
+        s.take(Msg::Ended(at, String::new(), None));
         s.take(Msg::Unsent(at, 0, Held::Queued("queued".to_string().into(), "queued".into(), false), "mini is offline.".into()));
         s.take(Msg::Unsent(at, 0, Held::News(vec![("%1".into(), "k".into(), "news".into())]), "mini is offline.".into()));
         s.take(Msg::Unsent(at, 0, Held::First("for that pane".into()), "mini is offline.".into()));
@@ -5589,7 +5605,7 @@ mod tests {
         s.first = Some("only for this terminal".into());
         s.pending = s.first.clone();
         s.first_after = Some(Instant::now());
-        s.take(Msg::Ended(s.target().epoch, String::new()));
+        s.take(Msg::Ended(s.target().epoch, String::new(), None));
         assert!(s.pending.is_none() && s.first.is_none() && s.first_after.is_none());
         assert!(s.note.contains("goes on"));
     }

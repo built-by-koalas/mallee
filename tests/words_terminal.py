@@ -55,6 +55,9 @@ def stop():
     if steered: words = "\n".join(steered); steered.clear(); begin(words)
 tty.setraw(0); os.write(1, b"\033[?2004h"); hook("SessionStart", source="startup"); draw()
 while True:
+    if busy and (home / "end-turn").exists():
+        os.write(1,b"\r\nconnection closed\r\n")
+        sys.exit(1)
     if busy and (not busy.startswith("work") or (home / "finish").exists()):
         words, busy = busy, None
         if words.startswith("ask"):
