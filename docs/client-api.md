@@ -188,3 +188,7 @@ those if sent to `do`. For other actions use the returned ID, the original
 context and the exact target when supplied. Closing a tab without its target
 is refused. A grouping change returns sidebar rows. A tab change returns
 panes and the stale flag. Showing a menu never starts a program.
+
+### Two terminal attachments in a desk window
+
+On a local thread, a desk `terminal` start request may include `second: true` for the second tool pane when New layout is enabled. Omitting it keeps the original attachment slot. Use a fresh attachment ID for each start. Writes, resizes and closes use that ID, with an independent sequence per attachment. Replacing one attachment leaves the other connected. Changing the thread or checkout detaches both clients. The underlying terminal tabs keep running.

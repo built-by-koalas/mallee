@@ -349,14 +349,14 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   },[drawing.left.length,drawing.right.length]);
   const sideButton=<button class="frame-icon" aria-label={visible?"Hide sidebar":"Show sidebar"} onClick={()=>toggleSide(!visible)}><Icon of="sidebar"/></button>;
   const end=<button class="frame-icon" aria-label={showRight?"Close the right side":"Open the right side"} onClick={()=>toggleRight(!showRight)}><Icon of="work"/></button>;
-  function tools(current:PaneTab|undefined,front:boolean){
+  function tools(current:PaneTab|undefined,front:boolean,second:boolean){
     const page=front&&(route.at==="build"||route.at==="start")?route.at:current?.kind==="page"&&typeof current.page==="string"?current.page:current?.kind;
     return (front&&chooser)||!page||page==="new" ? <div class="frame-pages">
         {localThread&&<button onClick={()=>void shell()}>Shell</button>}
         {address&&<button onClick={()=>does.go({at:"changes",thread:address})}>Changes</button>}
         {["Inbox","Apps","Usage","Machines","Notes","Designs"].map(name=><button key={name} onClick={()=>visit(name.toLowerCase())}>{name}</button>)}
       </div> : current?.kind==="terminal" ? localThread
-        ? <TerminalPane key={current.tab} tab={current.tab} thread={localThread} ask={ask}/>
+        ? <TerminalPane second={second} key={current.tab} tab={current.tab} thread={localThread} ask={ask}/>
         : <p class="frame-new">Open a local conversation to use this terminal.</p>
       : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>;
   }
@@ -394,7 +394,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
               {(toRight||!showRight)&&end}
             </>}
           </>}/>
-        {toRight?tools(t,front):chat(t)}
+        {toRight?tools(t,front,target===1):chat(t)}
       </section>
     });
   }

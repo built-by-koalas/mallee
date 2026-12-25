@@ -181,8 +181,32 @@ if (process.env.FRAME_URL) {
       await menu.waitFor({state:"hidden"});
       await printed("1b20171a11");
       assert((await output.innerText()).includes("1b20171a11"));
-      await p.keyboard.type("exit");
-      await p.keyboard.press("Enter");
+      if(process.env.FRAME_PANES){
+        await p.keyboard.press("Control+q");
+        await p.keyboard.press("|");
+        const panes=tools.locator(".frame-pane");
+        await panes.nth(1).locator(".xterm textarea").waitFor({state:"attached"});
+        await panes.first().getByRole("tab",{selected:true}).click();
+        await p.keyboard.press("Control+q");
+        await p.keyboard.press("Shift+T");
+        const command=async (i,words)=>{
+          const input=panes.nth(i).locator(".xterm textarea");
+          await input.focus();
+          await p.keyboard.type(words);
+          await p.keyboard.press("Enter");
+        };
+        for(const [step,i] of [0,1,0].entries()){
+          const marker=i?"right":"left";
+          await command(i,"echo "+marker+"''"+step);
+          await p.waitForFunction(([i,t])=>document.querySelectorAll("aside .xterm-rows")[i]?.textContent.includes(t),[i,marker+step]);
+          assert(!(await output.nth(1-i).innerText()).includes(marker+step));
+        }
+        await command(1,"exit");
+        await command(0,"exit");
+      } else {
+        await p.keyboard.type("exit");
+        await p.keyboard.press("Enter");
+      }
     }
     assert.deepEqual(errors,[]);
     console.log("ok     Frame");

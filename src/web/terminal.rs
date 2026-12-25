@@ -15,7 +15,7 @@ type Output = Weak<SyncSender<String>>;
 pub(super) struct Panel {
     here: Option<(String, PathBuf)>,
     output: Output,
-    shell: Option<Shell>,
+    shells: [Option<Shell>; 2],
 }
 
 struct Shell {
@@ -36,9 +36,22 @@ impl Drop for Shell {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Action {
-    Start { cols: u16, rows: u16, tab: String },
-    Write { seq: u64, data: String },
-    Resize { seq: u64, cols: u16, rows: u16 },
+    Start {
+        cols: u16,
+        rows: u16,
+        tab: String,
+        #[serde(default)]
+        second: bool,
+    },
+    Write {
+        seq: u64,
+        data: String,
+    },
+    Resize {
+        seq: u64,
+        cols: u16,
+        rows: u16,
+    },
     Close,
 }
 
@@ -73,7 +86,7 @@ impl Panel {
                 .then_some((state["thread"].as_str()?.to_owned(), path))
         })();
         if here != self.here {
-            self.shell = None;
+            self.shells = Default::default();
             self.here = here;
         }
     }
@@ -103,8 +116,19 @@ impl Panel {
         let cwd = self.folder(p)?;
         let action: Action =
             serde_json::from_value(p.clone()).map_err(|_| "Invalid terminal action.")?;
-        if let Action::Start { cols, rows, tab } = action {
-            if key.is_empty() || p["id"] != key || !cwd.is_dir() {
+        if let Action::Start {
+            cols,
+            rows,
+            tab,
+            second,
+        } = action
+        {
+            if key.is_empty()
+                || p["id"] != key
+                || !cwd.is_dir()
+                || (second && !crate::api::side::enabled())
+                || self.shells.iter().flatten().any(|s| s.id == key)
+            {
                 return Err("Terminal unavailable.".into());
             }
             let pair = native_pty_system()
@@ -118,7 +142,7 @@ impl Panel {
                 .spawn_command(command)
                 .map_err(|e| e.to_string())?;
             let (keys, inputs) = sync_channel::<String>(16);
-            self.shell = Some(Shell {
+            self.shells[usize::from(second)] = Some(Shell {
                 id: key.into(),
                 seq: 0,
                 master: pair.master,
@@ -150,13 +174,14 @@ impl Panel {
         if !key.is_empty() {
             return Err("Invalid terminal action.".into());
         }
-        let shell = self
-            .shell
-            .as_mut()
-            .filter(|s| p["id"] == s.id)
+        let slot = self
+            .shells
+            .iter_mut()
+            .find(|s| s.as_ref().is_some_and(|s| p["id"] == s.id))
             .ok_or("Terminal closed.")?;
+        let shell = slot.as_mut().unwrap();
         match action {
-            Action::Close => self.shell = None,
+            Action::Close => *slot = None,
             Action::Write { seq, data } if seq == shell.seq && data.len() <= 65536 => {
                 shell
                     .keys
@@ -201,6 +226,6 @@ mod tests {
         );
         assert!(panel.act(&start, "").is_err());
         assert!(panel.act(&start, "different").is_err());
-        assert!(panel.shell.is_none());
+        assert!(panel.shells.iter().all(Option::is_none));
     }
 }

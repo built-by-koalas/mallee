@@ -97,7 +97,7 @@ export function Shell({thread, cwd, ask}: Props) {
 }
 
 // Both layouts attach to the named session. Leaving the page only detaches this observer.
-function useShell(thread:ThreadId,tab:string,ask:Link["ask"],visible:boolean,attempt:number,note:(message:string)=>void,onEnd:()=>void){
+function useShell(thread:ThreadId,tab:string,ask:Link["ask"],visible:boolean,attempt:number,note:(message:string)=>void,onEnd:()=>void,second=false){
   const ended=useRef(onEnd);
   ended.current=onEnd;
   const host = useRef<HTMLDivElement>(null);
@@ -123,7 +123,7 @@ function useShell(thread:ThreadId,tab:string,ask:Link["ask"],visible:boolean,att
           ended.current();
         }
       });
-      let queue = ask("terminal", {...target, tab, op:"start", cols:term.cols, rows:term.rows}, id);
+      let queue = ask("terminal", {...target, tab, op:"start",...(second && {second:true}), cols:term.cols, rows:term.rows}, id);
       const check = (reply: Awaited<typeof queue>) => {
         if (!gone && "error" in reply) { term.options.disableStdin = true; note(reply.error); }
       };
@@ -149,14 +149,14 @@ function useShell(thread:ThreadId,tab:string,ask:Link["ask"],visible:boolean,att
       active.current = undefined;
       if (detach) drained.current = detach();
     };
-  }, [thread, tab, visible, attempt, ask]);
+  }, [thread, tab, visible, attempt, ask, second]);
   return {host,active};
 }
 
-export function TerminalPane({thread,tab,ask}:{thread:ThreadId;tab:string;ask:Link["ask"]}){
+export function TerminalPane({thread,tab,ask,second}:{thread:ThreadId;tab:string;ask:Link["ask"];second:boolean}){
   const [message,note]=useState("");
   const [attempt,retry]=useState(0);
-  const {host}=useShell(thread,tab,ask,true,attempt,note,()=>note("Terminal detached"));
+  const {host}=useShell(thread,tab,ask,true,attempt,note,()=>note("Terminal detached"),second);
   return <>
     {message&&<p role="status">{message} <button onClick={()=>{note("");retry(i=>i+1)}}>Reconnect</button></p>}
     <div ref={host} class="shell-screen" aria-label="Terminal" onKeyDown={e=>e.stopPropagation()}/>
