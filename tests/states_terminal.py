@@ -1,4 +1,4 @@
-"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside | --gone-link | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--retry | --outside | --gone-link | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
 For PNGs set MALLEE_SCREENS_TEXT=0, MALLEE_SCREENS_OUT and MALLEE_SCREENS_THEME (dark, light or mono).
 """
 import os
@@ -9,6 +9,43 @@ from frame_terminal import ui
 def play():
     ui.COLS=int(sys.argv[2])
     ui.ROWS=50 if ui.COLS==200 else 30
+    if "--retry" in sys.argv:
+        from runs_web import empty_home
+        empty_home()
+        registry=ui.HOME/"config/mallee/apps.sqlite"
+        registry.write_bytes(b"unreadable fixture"*100)
+        copy=ui.HOME/"bin/pbcopy"
+        copy.write_text('#!/bin/sh\ncat > "$HOME/clipboard"\n')
+        copy.chmod(0o700)
+        import shlex, shutil
+        mux=ui.HOME/"bin/tmux"
+        mux.write_text('#!/bin/sh\nif [ "$1" = load-buffer ]; then exec "$HOME/bin/pbcopy"; fi\n'
+                       + 'exec '+shlex.quote(shutil.which("tmux"))+' "$@"\n')
+        mux.chmod(0o700)
+        s=ui.Screen(ui.HOME,start="koala")
+        try:
+            s.wait("Enter Try again",secs=10)
+            assert "This didn’t work" in s.text() and "Copy details" in s.text()
+            s.shot("workspace-error")
+            assert registry.read_bytes()==b"unreadable fixture"*100
+            def choose(key,x):
+                s.keys(f"lit:\x1b[<0;{x};6M\x1b[<0;{x};6m" if "--mouse" in sys.argv else key)
+            choose("c",24)
+            s.wait("Copied.",secs=4)
+            assert (ui.HOME/"clipboard").read_text()==s.text().splitlines()[2].strip()
+            registry.unlink()
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(registry)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                choose("Enter",9)
+                s.wait("Opening the thread…",secs=3)
+                s.shot("opening")
+                db.rollback()
+            s.wait("No projects yet",secs=10)
+        finally:
+            s.close()
+        return
     if "--no-agents" in sys.argv:
         from runs_web import empty_home
         empty_home(no_agents=True)

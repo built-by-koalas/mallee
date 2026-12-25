@@ -287,6 +287,8 @@ impl Worker {
 #[derive(Clone)]
 enum Target {
     OpenFolder,
+    RetryWorkspace,
+    CopyWorkspaceError(String),
     ResumeTurn,
     FinalScreen,
     ForgetFolder,
@@ -341,6 +343,9 @@ pub(super) struct Window {
     tasks: tasks::Local,
     usage: usage::Local,
     worker: Option<Worker>,
+    loading_since: Option<std::time::Instant>,
+    load_error: Option<String>,
+    copied: String,
     data: Option<Snapshot>,
     focus: focus::State,
     decision: decision::Draft,
@@ -465,7 +470,12 @@ impl App {
         let checkout = self.checkout().to_string_lossy().into_owned();
         if self.frame.worker.as_ref().is_none_or(|w| w.checkout != checkout) {
             self.frame =
-                Window { worker: Some(Worker::start(checkout)), hidden: !self.layout.sidebar_open, ..Default::default() };
+                Window { worker: Some(Worker::start(checkout)), hidden: !self.layout.sidebar_open,
+                    loading_since: Some(std::time::Instant::now()), ..Default::default() };
+        }
+        if self.frame.loading_since.is_some_and(|at| at.elapsed() >= Duration::from_millis(300)) {
+            self.frame.loading_since = None;
+            self.session.dirty = true;
         }
         if let Some(c) = &self.session.conv {
             let key = mallee::api::ThreadKey { agent: c.agent.into(), id: c.id.clone(), cwd: c.cwd.clone() };
@@ -481,6 +491,12 @@ impl App {
             self.session.dirty = true;
             self.frame.missing_folder = mallee::api::panes::missing_checkout(self.checkout());
             if !self.frame.missing_folder { self.frame.forget = Forget::Offer; }
+            self.frame.loading_since = None;
+            if self.frame.data.is_none() && let Err(error) = &reply {
+                self.frame.load_error = Some(error.clone());
+                continue;
+            }
+            self.frame.load_error = None;
             let mut data = match reply {
                 Ok(d) => d,
                 Err(e) => {
@@ -746,6 +762,10 @@ impl App {
         self.tabs.typing = None;
         match target {
             Target::InstallHelp => self.frame.install_help = !self.frame.install_help,
+            Target::RetryWorkspace => self.frame.worker = None,
+            Target::CopyWorkspaceError(words) => {
+                self.frame.copied = crate::compose::copy(&words).map_or_else(|e| e, |_| "Copied.".into());
+            }
             Target::ResumeTurn => {
                 if self.can_resume_turn() {
                     self.input.set("Go on from where you stopped.");
@@ -1001,8 +1021,13 @@ impl App {
     }
     pub(super) fn frame_key(&mut self, key: KeyEvent) -> bool {
         use KeyCode::*;
-        if !self.uses_frame() || self.frame.data.is_none() {
-            return false;
+        if !self.uses_frame() { return false; }
+        if self.frame.data.is_none() {
+            if key.modifiers.is_empty() && let Some((_, target)) = self.frame.targets.iter().find(|(_, t)|
+                matches!((key.code, t), (Enter, Target::RetryWorkspace) | (Char('c'), Target::CopyWorkspaceError(_)))) {
+                self.frame_choose(target.clone());
+            }
+            return self.frame.load_error.is_some() && key.modifiers.is_empty();
         }
         if self.frame.program.show && !self.prefix { return self.program_key(key); }
         if !self.prefix && !self.leader && key.code == Char('k') && key.modifiers == ratatui::crossterm::event::KeyModifiers::CONTROL {
@@ -1964,7 +1989,22 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
     if app.frame.focus.menu.is_some() { return focus::menu(&mut app.frame, f); }
     if app.frame.focus.mode.is_some() { return focus::draw(app, f); }
     let zoom = app.frame.zoom;
-    let Some(data) = &app.frame.data else { return line(f, 2, 2, w - 4, "Opening…", view::HOME_META) };
+    let Some(data) = &app.frame.data else {
+        if let Some(error) = &app.frame.load_error {
+            let words = view::cut(&format!("This didn’t work: {}", error.lines().next().unwrap_or("")), (w - 4) as usize);
+            line(f,2,2,w-4,&words,view::HOME_TEXT);
+            line(f,2,3,w-4,"Your draft stays here.",view::HOME_META);
+            for (x,label,target) in [(2,"Enter Try again",Target::RetryWorkspace),(20,"c Copy details",Target::CopyWorkspaceError(words))] {
+                let width = label.len() as u16;
+                line(f,x,5,width,label,view::home_key());
+                app.frame.targets.push((Rect::new(x,5,width,1),target));
+            }
+            line(f,2,7,w-4,&app.frame.copied,view::HOME_META);
+        } else if app.frame.loading_since.is_none() && app.frame.worker.is_some() {
+            line(f,2,2,w-4,"Opening the thread…",view::HOME_META);
+        }
+        return;
+    };
     let panes = data.panes.clone();
     let open = panes.right_open;
     let (side, mut left) = dimensions(w, app.layout.sidebar_width, app.frame.hidden || zoom, open);
