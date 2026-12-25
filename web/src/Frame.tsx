@@ -130,12 +130,17 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       const reply=await ask("side",{});
       if(done)return;
       if("error" in reply)fail(failureText(reply));
-      else setRows(reply.result);
+      else setRows(previous=>{
+        // A moved checkout drops out of the sidebar before the thread reports its missing folder.
+        const current=previous?.find(r=>r.address===world.open?.thread);
+        return current?.thread&&!reply.result.some(r=>r.address===current.address)
+          ? [...reply.result,{...current,hidden:true}] : reply.result;
+      });
       timer=window.setTimeout(load,3000);
     }
     void load();
     return ()=>{done=true;clearTimeout(timer)};
-  },[up,reload,world.threads]);
+  },[up,reload,world.threads,world.open?.thread]);
 
   const order=useRef(Promise.resolve());
   const change=(checkout:string,action?:Action,after?:(p:Panes)=>void)=>{
@@ -156,7 +161,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const row=rows.find(r=>r.address===requested);
   const key=row?.thread;
   const project=route.at==="new"||route.at==="list"?route.project:undefined;
-  const checkout=rows.find(r=>project && (r.name===project||r.project===project))?.project ?? key?.cwd ??
+  const checkout=route.at==="new"&&project?.startsWith("/")?project:rows.find(r=>project && (r.name===project||r.project===project))?.project ?? key?.cwd ??
     state?.checkout ?? rows.find(r=>r.thread?.cwd===local.get("frame-checkout"))?.thread?.cwd ??
     rows.find(r=>r.project)?.project ?? "koala";
   const [shells,report]=useState<(TerminalTab & {unsaved:boolean;place?:EditorPlace})[]>([]);
@@ -427,12 +432,13 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   useEffect(()=>{
     if(!up||!loaded)return;
     let done=false;
+    if(world.open?.state?.folder_gone&&source?.cwd===checkout){list([]);return}
     void ask("actions",{at}).then(reply=>{
       if(done)return;
       if("error" in reply)fail(failureText(reply));else list(reply.result);
     });
     return ()=>{done=true};
-  },[up,catalog,checkout,tab,active,single,opened,room.width,high]);
+  },[up,catalog,checkout,tab,active,single,opened,room.width,high,world.open?.state?.folder_gone]);
   function escape(){
     if(popup)return false;
     if(document.activeElement?.matches(".doc-art textarea.edit"))return false;
