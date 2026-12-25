@@ -99,7 +99,18 @@ def play():
             click("Enter save")
         else:
             screen.keys("e","lit: discarded","Escape")
-            screen.keys("e","lit: third","Enter")
+            screen.keys("e","lit: third")
+            directory=Path(ui.mallee("design","path","empty-results",cwd=root).strip()).parent
+            mode=directory.stat().st_mode
+            try:
+                directory.chmod(0o500)
+                screen.keys("Enter")
+                text=wait("Try again")
+                assert "No matches third" in text,text
+                screen.shot(f"design-retry-{ui.COLS}")
+            finally:
+                directory.chmod(mode)
+            screen.keys("Enter")
         wait("version 3 of 3")
         screen.keys("PPage")
         wait("Version 3 is newer")
@@ -149,6 +160,16 @@ def play():
         wait("version 6 of 6")
         wait("Original text. added mine")
         print("Both conflict choices and restore at",ui.COLS)
+        screen.keys("e","lit: pending")
+        wait("Enter save")
+        ui.mallee("layout","set","new-layout","false",cwd=root)
+        time.sleep(1.1)
+        assert "Enter save" in screen.text() and "pending" in screen.text(),screen.text()
+        screen.keys("Escape")
+        wait("Layout reloaded","Enter save")
+        ui.mallee("layout","set","new-layout","true",cwd=root)
+        wait("Search")
+        print("Live layout change after editing",ui.COLS)
     finally:
         if "--browser" in sys.argv:
             ui.mallee("web","stop",check=False)

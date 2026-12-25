@@ -461,6 +461,9 @@ impl App {
                 self.frame.right && !matches!(k, pages::Kind::Settings | pages::Kind::Welcome | pages::Kind::SignIn)
             })
     }
+    pub(super) fn editing_frame(&self) -> bool {
+        self.frame.docs.editing() || self.frame.builder.editing()
+    }
     pub(super) fn frame_tick(&mut self) {
         if !self.layout.new_layout {
             if self.frame.worker.is_some() {

@@ -221,7 +221,12 @@ impl App {
             return;
         };
         let local = &mut self.frame.docs;
-        if let Some(reply) = local.writing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some(rx) = &local.writing {
+            let reply = match rx.try_recv() {
+                Ok(reply) => reply,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => Err("The workspace disconnected. Check the saved version.".into()),
+            };
             local.writing = None;
             match reply {
                 Ok(Reply::Document(saved)) => {
@@ -519,16 +524,19 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, tab: &Tab, front: bool
         } else {
             bottom -= 1;
             e.input.draw_field(f, Rect::new(x + 2, bottom, w - 4, 1));
+            let enter = if l.error.is_empty() { "Enter save" } else { "Enter Try again" };
+            let width = enter.len() as u16;
             if front && l.writing.is_none() {
-                targets.push((Rect::new(x + 2, bottom + 1, 10, 1), Target::Document(None, Some(KeyCode::Enter))));
-                targets.push((Rect::new(x + 15, bottom + 1, 9, 1), Target::Document(None, Some(KeyCode::Esc))));
+                targets.push((Rect::new(x + 2, bottom + 1, width, 1), Target::Document(None, Some(KeyCode::Enter))));
+                targets.push((Rect::new(x + 5 + width, bottom + 1, 9, 1), Target::Document(None, Some(KeyCode::Esc))));
             }
+            let hint = format!("{enter}   Esc leave");
             line(
                 f,
                 x + 2,
                 bottom + 1,
                 w - 4,
-                if l.writing.is_some() { "Saving…" } else { "Enter save   Esc leave" },
+                if l.writing.is_some() { "Saving…" } else { &hint },
                 view::HOME_META,
             );
         }

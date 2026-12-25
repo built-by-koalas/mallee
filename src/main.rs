@@ -9537,14 +9537,17 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             view::clear_lines();
             app.session.dirty = true;
         }
-        if keys_seen.elapsed() > Duration::from_millis(if app.layout.new_layout { 250 } else { 1000 }) {
+        if keys_seen.elapsed() > Duration::from_millis(250) {
             keys_seen = Instant::now();
             let before = app.session.note.clone();
             let layout_now = tui::written();
             if app.layout_edit.is_none() && layout_now != layout_written {
-                layout_written = layout_now;
+                let next = tui::load();
+                let pending = next.as_ref().is_ok_and(|l| app.layout.new_layout && !l.new_layout && app.editing_frame());
+                if !pending { layout_written = layout_now; }
                 app.settings_changed();
-                match tui::load() {
+                match next {
+                    Ok(_) if pending => {}
                     Ok(next) if next != app.layout => {
                         app.apply_layout(next);
                         app.session.note = "Layout reloaded".into();

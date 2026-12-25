@@ -101,6 +101,9 @@ pub(super) struct Local {
     installed: bool,
 }
 impl Local {
+    pub(super) fn editing(&self) -> bool {
+        self.waiting.is_some() || matches!(self.dialog, Some(Dialog::Write(_)))
+    }
     pub(super) fn title(&self, app: &str) -> String {
         if self.app == app && !self.name.is_empty() { self.name.clone() } else { "Add a step".into() }
     }
