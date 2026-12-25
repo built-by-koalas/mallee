@@ -3245,6 +3245,9 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
     } else if let Some(says) = app.session.at_limit() {
         // by the card, before anything is sent, whatever else is said there: a person's own message goes all the same
         let mut left = vec![Span::styled(says.to_string(), if says == mallee::acts::OVER { grey() } else { Style::new().fg(Color::Red) })];
+        if app.uses_frame() && says != mallee::acts::OVER && app.session.state.asks.is_none() {
+            left.push(word(&format!(" · {}", app.keys.hint("ctrl-p", "Go on with another agent"))));
+        }
         if app.session.state.background > 0 { left.push(Span::styled(format!(" · {} still running", app.session.state.background), Style::new().fg(Color::Yellow))); }
         let whole = app.session.note.lines().count() > 1;
         if !whole && !app.session.note.is_empty() { left.push(word(&format!(" · {}", app.session.note))); }

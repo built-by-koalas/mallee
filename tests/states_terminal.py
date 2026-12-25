@@ -29,7 +29,17 @@ def play():
             import json
             messages=(ui.HOME/"told").read_text().splitlines()
             assert [json.loads(m)[1] for m in messages]==["Describe the library"]
-            print("First folder and exactly one reply",ui.COLS)
+            (ui.HOME/"usage-limit").touch()
+            s.keys("lit:Review the catalogue","Enter")
+            s.wait("Go on with another agent",secs=12)
+            s.shot("limit")
+            s.keys("C-p")
+            s.wait("Enter choose",secs=6)
+            s.keys("Escape")
+            s.wait("Go on with another agent",gone="Enter choose",secs=5)
+            messages=(ui.HOME/"told").read_text().splitlines()
+            assert [json.loads(m)[1] for m in messages]==["Describe the library","Review the catalogue"]
+            print("First folder, exactly one reply and limit recovery",ui.COLS)
         finally:
             s.close()
         return
