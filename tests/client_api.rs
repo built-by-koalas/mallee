@@ -2617,6 +2617,9 @@ esac
         assert!(start.elapsed()<Duration::from_secs(1),"{rows}");
         std::thread::sleep(Duration::from_millis(5));
     }
+    let side=c.call(json!({"op":"side","group":"project"}));
+    let sample=side.as_array().unwrap().iter().find(|r| r["name"]=="Sample").unwrap();
+    assert_eq!(sample["remote"],json!({"target":"@fast","pane":"%1","offline":false}));
     let mut snapshot=||c.call(json!({"op":"sync"}))["workspace"]["machines"].clone();
     let rows=snapshot();
     assert_eq!(rows[0]["name"],"local","{rows}");

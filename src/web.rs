@@ -1724,8 +1724,9 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
             let mut hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
             hello["layout"] = current_layout();
-            // only this computer's threads
-            if !offer(hello.to_string()) || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
+            // Keep the classic layout and headless desk scoped to this host.
+            let local = headless || hello["layout"]["new_layout"] != true;
+            if !offer(hello.to_string()) || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": local, "changes": true, "marks": true}})) { return; }
             continue;
         }
         let Ok(head) = serde_json::from_str::<Line>(&line) else { continue };
