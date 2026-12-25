@@ -1,8 +1,23 @@
 //! What was used, as every page shows it: the count, the person's own prices with it, and a limit that stands on an agent's
 //! screen now.
 
-use mallee_threads::usage::{self, Answer, By, Own, OwnPrice};
+use mallee_threads::usage::{self, Agent, Answer, By, Limit, Own, OwnPrice};
 use toml_edit::{Document, Item, TableLike};
+
+/// The order agents appear in the limits list, matching the approved design.
+const LIMIT_ORDER: &[&str] = &["claude", "codex", "agy", "grok", "opencode", "pi"];
+const NEAR_PERCENT: f64 = 80.0;
+
+pub fn ordered_agents(agents: &[Agent]) -> Vec<&Agent> {
+    let rank = |name: &str| LIMIT_ORDER.iter().position(|a| *a == name).unwrap_or(LIMIT_ORDER.len());
+    let mut out: Vec<&Agent> = agents.iter().collect();
+    out.sort_by_key(|a| rank(&a.name));
+    out
+}
+
+pub fn limit_is_amber(l: &Limit) -> bool {
+    l.reached || l.used_percent.is_some_and(|p| p >= NEAR_PERCENT)
+}
 
 /// `usage::answer`, with the person's own prices.
 pub fn answer(days: u32, by: &[By]) -> std::io::Result<Answer> { usage::answer(days, by, &own()).map(seen) }

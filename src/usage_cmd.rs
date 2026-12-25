@@ -8,12 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::readers::{clock, offset, seconds, usage};
 use usage::{Agent, Answer, By, Cost, Limit, NotCounted, PlanTimes, Used};
 
-/// The order agents appear in the limits list, matching the approved design.
-pub(crate) const LIMIT_ORDER: &[&str] = &["claude", "codex", "agy", "grok", "opencode", "pi"];
+pub(crate) use mallee::used::{limit_is_amber, ordered_agents};
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const HELP: &str = "mallee usage [--days N] [--by agent,project,model,day,thread | --tasks] [--ask] [--json]";
 pub(crate) const NO_PRICE: &str = "no price known";
-pub(crate) const NEAR_PERCENT: f64 = 80.0;
+
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Args {
@@ -97,13 +96,6 @@ pub fn run(raw: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn ordered_agents(agents: &[Agent]) -> Vec<&Agent> {
-    let rank = |name: &str| LIMIT_ORDER.iter().position(|a| *a == name).unwrap_or(LIMIT_ORDER.len());
-    let mut out: Vec<&Agent> = agents.iter().collect();
-    out.sort_by_key(|a| rank(&a.name));
-    out
-}
-
 pub(crate) fn fmt_tokens(n: u64) -> String {
     if n >= 999_500 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
@@ -160,10 +152,6 @@ pub(crate) fn window_label(l: &Limit) -> String {
         Some(m) => format!("{} ({m})", l.name),
         None => l.name.clone(),
     }
-}
-
-pub(crate) fn limit_is_amber(l: &Limit) -> bool {
-    l.reached || l.used_percent.is_some_and(|p| p >= NEAR_PERCENT)
 }
 
 /// Never returns `0%` for an unknown percentage.

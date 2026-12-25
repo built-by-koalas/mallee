@@ -67,6 +67,7 @@ pub mod wired;
 pub mod web;
 pub mod places;
 pub mod plan;
+pub mod popup;
 pub mod mux;
 pub mod offered;
 pub mod patch;
