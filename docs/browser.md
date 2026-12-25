@@ -54,7 +54,9 @@ If you have no agent or no project yet, the page leads you through it.
 
 Select **Terminal** below a local thread or its changes, or press **Ctrl + backtick**. The shell starts in the thread’s folder. Type commands there to run them yourself. The agent receives none of those keystrokes. **Ctrl+C** interrupts the foreground command.
 
-Collapse the panel to keep a build running while you read the thread. **Expand** gives the terminal more space. **×** ends the shell. Leaving the thread, reloading the page or losing the connection also ends it. Use a [managed job](jobs.md) for work that needs to outlive the tab.
+Use **+** for another terminal. Each numbered tab has its own shell and shows the command running in it. Collapse the panel to read the thread or choose **Expand** for more space.
+
+A private tmux server keeps the tabs for this folder running when you switch threads, close the browser or stop Mallee web. Reopen **Terminal** in the same folder to reconnect. Choose **×** and **End shell** to end the selected tab, or type `exit`. A machine restart ends these sessions.
 
 Anyone with access to your authenticated browser session can run commands with your user permissions, including through an SSH tunnel. Keep the address and session private.
 

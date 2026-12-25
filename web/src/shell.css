@@ -2,7 +2,6 @@
 .shell-bar { display:flex; align-items:center; gap:12px; padding:0 16px; }
 .shell-bar button { min-height:36px; color:var(--t1); font-size:var(--ui); }
 .shell-bar button:hover,.shell-bar button[aria-expanded=true],.shell-bar button span { color:var(--tint); }
-.shell-bar button:last-child { min-width:32px; font-size:20px; }
 .shell-bar > span { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--t3); font-size:var(--small); }
 .shell-screen { background:#101214; height:32dvh; padding:8px 0 8px 16px; }
 .shell[data-large=true] .shell-screen { height:65dvh; }
@@ -10,6 +9,14 @@
 @media (max-width:720px) {
   .shell-bar { padding-inline:12px; gap:8px; }
   .shell-bar button { min-height:44px; }
-  .shell-bar button:last-child { min-width:44px; }
   .shell-screen { padding-inline-start:12px; }
 }
+.shell-tabs, .shell-tabs > div { display:flex; align-items:center; gap:4px; }
+.shell-tabs { padding:0 12px; background:#101214; border-block:1px solid var(--line); }
+.shell-tabs > div { flex:1; overflow-x:auto; }
+.shell-tabs button { white-space:nowrap; min-height:36px; padding:0 12px; color:var(--t2); }
+.shell-tabs button:hover { background:var(--hov); }
+.shell-tabs button[aria-pressed=true] { color:var(--t1); box-shadow:inset 0 -2px var(--tint); }
+.shell-tabs .shell-end { color:var(--wait); }
+.shell-tabs button[aria-label] { font-size:18px; }
+@media (max-width:720px) { .shell-tabs button { min-height:44px; } }

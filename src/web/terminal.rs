@@ -1,10 +1,13 @@
-//! A fresh PTY owned by one authenticated window. Only the local child's state picks its directory.
+//! A window owns only the tmux client. The worktree's private server owns the shells.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{
     Weak,
     mpsc::{SyncSender, sync_channel},
@@ -28,10 +31,6 @@ struct Shell {
 
 impl Drop for Shell {
     fn drop(&mut self) {
-        use rustix::process::{Pid, Signal, kill_process_group};
-        if let Some(group) = self.master.process_group_leader().and_then(Pid::from_raw) {
-            let _ = kill_process_group(group, Signal::HUP);
-        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -40,7 +39,7 @@ impl Drop for Shell {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Action {
-    Start { cols: u16, rows: u16 },
+    Start { cols: u16, rows: u16, tab: String },
     Write { seq: u64, data: String },
     Resize { seq: u64, cols: u16, rows: u16 },
     Close,
@@ -53,6 +52,39 @@ fn size(cols: u16, rows: u16) -> PtySize {
         pixel_width: 0,
         pixel_height: 0,
     }
+}
+
+fn socket(cwd: &Path) -> Result<PathBuf, String> {
+    let path = cwd.canonicalize().map_err(|e| e.to_string())?;
+    let name = crate::hex(&Sha256::digest(path.as_os_str().as_encoded_bytes())[..10]);
+    Ok(super::socket()?.with_file_name(format!("pty-{name}")))
+}
+
+fn tmux(socket: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("tmux")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .args(["-f", "/dev/null", "-S"])
+        .arg(socket)
+        .args(args)
+        .current_dir("/")
+        .output()
+        .map_err(|e| format!("Cannot start tmux: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let error = String::from_utf8_lossy(&out.stderr);
+    if args[0] == "list-sessions" && (error.contains("no server running") || !socket.exists()) {
+        return Ok(String::new());
+    }
+    Err(error.trim().to_owned())
+}
+
+fn target(tab: &str) -> Result<String, String> {
+    if !super::is_key(tab) {
+        return Err("Invalid terminal tab.".into());
+    }
+    Ok(format!("=tab-{tab}"))
 }
 
 impl Panel {
@@ -79,23 +111,109 @@ impl Panel {
         }
     }
 
-    pub(super) fn act(&mut self, p: &Value, key: &str) -> Result<(), String> {
-        let (thread, cwd) = self
-            .here
+    fn folder(&self, p: &Value) -> Result<&Path, String> {
+        self.here
             .as_ref()
-            .filter(|(t, _)| p["thread"] == *t)
-            .ok_or("Open a local thread first.")?;
+            .filter(|(t, _)| !t.is_empty() && p["thread"] == *t)
+            .map(|(_, cwd)| cwd.as_path())
+            .ok_or_else(|| "Open a local thread first.".into())
+    }
+
+    pub(super) fn tabs(&self, p: &Value, key: &str) -> Result<Value, String> {
+        let cwd = self.folder(p)?;
+        let socket = socket(cwd)?;
+        match p["op"].as_str() {
+            Some("list") if key.is_empty() => {
+                if !socket.exists() {
+                    return Ok(json!([]));
+                }
+            }
+            Some("create") if !key.is_empty() => {
+                let name = format!("tab-{key}");
+                tmux(
+                    &socket,
+                    &[
+                        "new-session",
+                        "-d",
+                        "-s",
+                        &name,
+                        "-c",
+                        cwd.to_str().ok_or("Invalid folder.")?,
+                        ";",
+                        "set-option",
+                        "-g",
+                        "status",
+                        "off",
+                        ";",
+                        "set-option",
+                        "-g",
+                        "prefix",
+                        "None",
+                        ";",
+                        "set-option",
+                        "-g",
+                        "mouse",
+                        "on",
+                        ";",
+                        "set-option",
+                        "-s",
+                        "escape-time",
+                        "10",
+                    ],
+                )?;
+            }
+            Some("end") if !key.is_empty() => {
+                let to = target(p["tab"].as_str().unwrap_or(""))?;
+                tmux(&socket, &["kill-session", "-t", &to])?;
+            }
+            _ => return Err("Invalid terminal action.".into()),
+        }
+        let rows = tmux(
+            &socket,
+            &[
+                "list-sessions",
+                "-F",
+                "#{session_id} #{session_name} #{pane_current_command}",
+            ],
+        )?;
+        let mut tabs = Vec::new();
+        for row in rows.lines() {
+            let Some((index, rest)) = row.split_once(' ') else {
+                continue;
+            };
+            let Some((id, title)) = rest.split_once(' ') else {
+                continue;
+            };
+            let Some(tab) = id.strip_prefix("tab-").filter(|t| super::is_key(t)) else {
+                continue;
+            };
+            let Some(n) = index.strip_prefix('$').and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            tabs.push(json!({"id":tab,"n":n+1,"title":title}));
+        }
+        tabs.sort_by_key(|t| t["n"].as_u64());
+        Ok(Value::Array(tabs))
+    }
+
+    pub(super) fn act(&mut self, p: &Value, key: &str) -> Result<(), String> {
+        let cwd = self.folder(p)?;
         let action: Action =
             serde_json::from_value(p.clone()).map_err(|_| "Invalid terminal action.")?;
-        if let Action::Start { cols, rows } = action {
-            if key.is_empty() || p["id"] != key || !cwd.is_dir() || thread.is_empty() {
+        if let Action::Start { cols, rows, tab } = action {
+            if key.is_empty() || p["id"] != key || !cwd.is_dir() {
                 return Err("Terminal unavailable.".into());
             }
             let pair = native_pty_system()
                 .openpty(size(cols, rows))
                 .map_err(|e| e.to_string())?;
-            let mut command =
-                CommandBuilder::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
+            let socket = socket(cwd)?;
+            let to = target(&tab)?;
+            tmux(&socket, &["has-session", "-t", &to])?;
+            let mut command = CommandBuilder::new("tmux");
+            command.args(["-f", "/dev/null", "-S"]);
+            command.arg(socket);
+            command.args(["attach-session", "-t", &to]);
             command.cwd(cwd);
             command.env("TERM", "xterm-256color");
             command.env("PWD", cwd);
@@ -176,7 +294,7 @@ mod tests {
     fn only_the_current_local_thread_can_start_a_terminal() {
         let mut panel = Panel::default();
         let host = String::from("desk");
-        let start = json!({"thread":"shop", "op":"start", "id":"one-press", "rows":20, "cols":80});
+        let start = json!({"thread":"shop", "op":"start", "tab":"my-terminal", "id":"one-press", "rows":20, "cols":80});
         for (machine, thread) in [("away", "shop"), ("desk", "other")] {
             panel.state(
                 &json!({"machine":machine,"thread":thread,"cwd":"/"}),

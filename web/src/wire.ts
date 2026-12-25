@@ -447,8 +447,12 @@ export type AppHistory = {
 };
 export type AppView = { revision: number; rows: AppRow[] };
 
+export type TerminalTab = { id: string; n: number; title: string };
+
 export interface Calls extends FindCalls, StopCalls, BackCalls {
-  terminal: { params: { thread: ThreadId; id: string; op: "start"; rows: number; cols: number }; result: true };
+  terminals: { params: { thread: ThreadId; op: "list" }; result: TerminalTab[] };
+  terminal_tab: { params: { thread: ThreadId } & ({op:"create"} | {op:"end"; tab:string}); result: TerminalTab[] };
+  terminal: { params: { thread: ThreadId; id: string; tab: string; op: "start"; rows: number; cols: number }; result: true };
   terminal_io: { params: { thread: ThreadId; id: string } & (
     | { op: "resize"; rows: number; cols: number; seq: number }
     | { op: "write"; data: string; seq: number }
