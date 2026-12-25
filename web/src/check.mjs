@@ -212,9 +212,15 @@ if (process.env.FRAME_URL) {
         await ask.waitFor();
         const enabled=()=>call({op:"settings",words:"Notices"}).pages[0].rows.find(r=>r.id==="notices.asks").value;
         const before=enabled();
-        let full=true;
+        let full=true,breakPane=false;
+        const pending=Promise.withResolvers();
         await p.route("**/api/do",async route=>{
           const request=route.request().postDataJSON();
+          if(breakPane&&request.method==="places"){
+            breakPane=false;
+            await pending.promise;
+            return route.fulfill({json:{result:{machines:null}}});
+          }
           if(full&&request.method==="set"&&request.params.id==="notices.asks"){
             full=false;
             return route.fulfill({json:{error:"No space left on device",kind:"full",undo:"Nothing was lost so far."}});
@@ -249,7 +255,21 @@ if (process.env.FRAME_URL) {
         await p.locator(".task-sheet").waitFor();
         await p.keyboard.press("Control+k");
         await field.fill("Machines");
+        breakPane=true;
         await search.getByRole("button",{name:/Machines.*Page/}).first().click();
+        try{
+          await p.getByText("Reading machines…",{exact:true}).waitFor();
+          await shot("loading");
+        }finally{pending.resolve()}
+        const broken=p.locator("aside").getByRole("alert").filter({hasText:"This didn’t work:"});
+        await broken.waitFor();
+        await shot("broken");
+        assert.equal(await box.inputValue(),"Keep these words");
+        // Keep the user's clipboard untouched. Compare exactly what would be copied with the visible error.
+        await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{window.fixtureCopy=text}}}));
+        await broken.getByRole("button",{name:"Copy details"}).click();
+        assert.equal(await p.evaluate(()=>window.fixtureCopy),await broken.locator("p").innerText());
+        await broken.getByRole("button",{name:"Try again"}).click();
         await p.locator(".machine-row").first().click();
         await p.getByRole("button",{name:"Add a project"}).waitFor();
         await p.locator(".machine-row").filter({hasText:"attic"}).getByText(/No answer since \d+:\d+/).waitFor();
