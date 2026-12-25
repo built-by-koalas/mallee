@@ -13,6 +13,7 @@ fn err(e: impl ToString) -> String {
 }
 pub mod actions;
 pub mod failure;
+pub mod machines;
 pub mod composer;
 pub mod documents;
 pub mod graph;
@@ -373,6 +374,8 @@ pub struct App {
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Workspace {
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub machines: Vec<machines::Machine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -561,6 +564,7 @@ impl Backend {
             .ok_or("Invalid workspace path")?
             .to_owned();
         let checkouts = session::project_checkouts(&root);
+        let mut machines=vec![];
         let (threads, side_revisions) = if side::enabled() {
             let mut catalog = self.catalog(side::group())?;
             if let Some(bg)=&mut self.background {
@@ -569,6 +573,7 @@ impl Backend {
             if !self.all {
                 catalog.threads.retain(|t| t.project == root);
             }
+            machines=catalog.machines;
             (catalog.threads, catalog.revisions)
         } else {
             let mut heads = session::project_heads(&root);
@@ -611,7 +616,12 @@ impl Backend {
         } else {
             None
         };
+        if side::enabled() {
+            machines.insert(0,machines::Machine{name:"local".into(),answers:true,since:None,projects:projects.clone(),
+                threads:threads.iter().map(|t|ThreadKey{cwd:t.cwd.clone(),agent:t.agent.clone(),id:t.id.clone()}).collect()});
+        }
         let workspace = Workspace {
+            machines,
             settings_revision: crate::tui::source().ok().map(|text| crate::notes::hash(text.as_bytes())),
             action_revision,
             side_revisions,

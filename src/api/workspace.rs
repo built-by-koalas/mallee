@@ -327,6 +327,9 @@ impl Action {
                 Value::Null
             }
             Self::Worktrees => json!(alone::worktrees(wt)),
+            Self::RemoteWorktrees if super::side::enabled() => {
+                json!(super::machines::read(wt, &machine::list()?, &mut Default::default()))
+            }
             Self::RemoteWorktrees => json!(alone::machines(wt)),
             Self::NewContext { branch } => {
                 let c = branch::new_worktree_context(root)?;

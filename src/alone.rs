@@ -1159,7 +1159,7 @@ pub fn go_to_pane(target: &str, pane: Option<&str>) -> Result<(), String> {
 
 /// A machine as its mallee answered: its worktrees, or why there are none (its mallee is not
 /// installed, or too old to answer, or the machine did not answer).
-fn machine(name: &str, ssh: &str, said: Result<String, mallee_machines::Error>) -> places::Machine {
+pub(crate) fn machine(name: &str, ssh: &str, said: Result<String, mallee_machines::Error>) -> places::Machine {
     use mallee_machines::{Error, Failure};
     let mut m = places::Machine { name: name.into(), ssh: ssh.into(), answers: Some(true), ..Default::default() };
     match said {

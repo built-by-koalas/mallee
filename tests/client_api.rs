@@ -2574,3 +2574,55 @@ fn settings_round_trip_and_two_concurrent_clients() {
     assert!(failed["problem"].as_str().unwrap().contains("Line 2"),"{:?}",failed["problem"]);
     assert_eq!(value(&failed,"theme"),"light");
 }
+
+#[test]
+fn machine_snapshots_do_not_wait_for_a_hanging_peer() {
+    use std::{fs,os::unix::fs::PermissionsExt,time::{Duration,Instant}};
+    let (_home,root)=project();
+    let dir=root.join("mallee");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("projects"),format!("{}\n",root.display())).unwrap();
+    fs::write(dir.join("tui.toml"),"new-layout = true\n").unwrap();
+    fs::write(dir.join("runtimes.json"),r#"[{"name":"fast","ssh":"fast.invalid"},{"name":"slow","ssh":"slow.invalid"}]"#).unwrap();
+    let ssh=root.join("ssh");
+    fs::write(&ssh,r#"#!/bin/sh
+case "$*" in
+  *slow.invalid*) touch "$HOME/accepted"; exec sleep 15 ;;
+  *fast.invalid*) echo '[{"path":"/shop","windows":[{"pane":"%1","agent":"claude","name":"Sample"}]}]' ;;
+  *) exit 255 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(ssh,fs::Permissions::from_mode(0o700)).unwrap();
+    let mut c=Client::new(&root);
+    c.call(json!({"op":"hello"}));
+    let remote=json!({"op":"workspace","action":{"op":"remote_worktrees"}});
+    let start=Instant::now();
+    c.call(remote.clone());
+    while !root.join("accepted").is_file() {
+        assert!(start.elapsed()<Duration::from_secs(1),"slow fixture never took its connection");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let accepted=Instant::now();
+    loop {
+        let rows=c.call(remote.clone());
+        if rows[0]["answers"]==true {
+            assert_eq!(rows[0]["name"],"fast");
+            assert_eq!(rows[0]["worktrees"][0]["windows"][0]["agent"],"claude");
+            eprintln!("fast peer visible after {:?}, {:?} after the slow peer took its connection",start.elapsed(),accepted.elapsed());
+            assert!(accepted.elapsed()<Duration::from_millis(200),"{:?}",accepted.elapsed());
+            break;
+        }
+        assert!(start.elapsed()<Duration::from_secs(1),"{rows}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut snapshot=||c.call(json!({"op":"sync"}))["workspace"]["machines"].clone();
+    let rows=snapshot();
+    assert_eq!(rows[0]["name"],"local","{rows}");
+    assert_eq!(rows[1]["name"],"fast");
+    assert_eq!(rows[1]["threads"][0]["agent"],"claude");
+    assert!(rows[2]["since"].is_null(),"{rows}");
+    std::thread::sleep(Duration::from_millis(5300).saturating_sub(accepted.elapsed()));
+    let after=snapshot();
+    assert_eq!(after[2]["answers"],false);
+    assert!(after[2]["since"].is_number(),"{after}");
+}

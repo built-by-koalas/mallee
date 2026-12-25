@@ -1,6 +1,6 @@
 use super::inbox::{Waiting,Kind as WaitKind};
 use super::{Backend, Result, Thread, ThreadKey, artifacts, factory, readers};
-use crate::{alone, catalog::Sources, home, kept, places};
+use crate::{catalog::Sources, home, kept, places};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -125,9 +125,9 @@ pub(super) struct Background {
     pub news: Vec<super::news::News>,
     last: Option<std::time::Instant>,
     history: Vec<readers::Conversation>,
-    machines: BTreeMap<String, Vec<places::Machine>>,
 }
 pub(super) struct Catalog {
+    pub machines: Vec<super::machines::Machine>,
     pub signals: super::news::Snapshot,
     pub waiting: Vec<Waiting>,
     pub threads: Vec<Thread>,
@@ -154,7 +154,6 @@ impl Backend {
                 .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(9))
             {
                 bg.history = readers::list_all(&paths);
-                bg.machines.clear();
                 bg.last = Some(std::time::Instant::now());
             }
             bg.history.clone()
@@ -162,6 +161,8 @@ impl Backend {
             readers::list_all(&paths)
         };
         let local = home::sidebar(&sources, conversations);
+        let known=mallee_machines::machines::Store::mallee().all().unwrap_or_default();
+        let mut summary=BTreeMap::new();
         let mut rows = vec![];
         let mut threads = vec![];
         let mut seen = HashSet::new();
@@ -301,14 +302,7 @@ impl Backend {
                 members.push((row, t.running, rank.unwrap_or(usize::MAX), active, related));
                 threads.push(t);
             }
-            let machines = match &mut self.background {
-                Some(bg) => bg
-                    .machines
-                    .entry(project.clone())
-                    .or_insert_with(|| alone::machines(project))
-                    .clone(),
-                None => alone::machines(project),
-            };
+            let machines=super::machines::read(project,&known,&mut summary);
             for m in &machines {
                 for tree in &m.worktrees {
                     trees.push((format!("@{}/{}", m.name, tree.path), tree.branch.clone()));
@@ -525,6 +519,7 @@ impl Backend {
         waiting.retain(|w| ids.insert(w.id.clone()));
         signals.questions(&waiting);
         Ok(Catalog {
+            machines:summary.into_values().collect(),
             signals,
             waiting,
             rows,
