@@ -120,7 +120,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
   return (
     <Going.Provider value={does.go}>
       <Live.Provider value={up}>
-      <Day ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
+      <Day frame={!!world.newLayout} ask={does.ask} rows={world.threads} stopped={world.stopped} host={world.host} open={here?.thread} switches={does.switcher !== undefined || offered(world.agents ?? []).length > 0} up={up} go={does.go}>
       {world.newLayout ? <>
         <Frame {...{world, route, does, up, narrow}} conversation={id => <Page {...{world,now,does,up}} thread={id} />}
           begin={project => <New project={project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />}

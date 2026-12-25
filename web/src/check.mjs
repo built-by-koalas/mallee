@@ -27,6 +27,49 @@ if (process.env.FRAME_URL) {
     await p.setViewportSize({width:1440,height:900});
     await p.goto(url.href);
     await p.locator("main [role=tab]").first().waitFor();
+    const menu=p.locator(".leader");
+    const box=p.locator("main .dock textarea").first();
+    await box.fill("half a message");
+    await box.evaluate(el=>el.setSelectionRange(4,4));
+    for(const [key,count] of [["Control+q",20],["Control+z",29]]){
+      await p.keyboard.press(key);
+      await menu.locator("button").first().waitFor();
+      assert.equal(await menu.locator("button").count(),count);
+      await p.keyboard.press("Enter");
+      await menu.waitFor({state:"hidden"});
+      if(key==="Control+q"){
+        await tools.waitFor();
+        await button("Close the right side").click();
+        await tools.waitFor({state:"hidden"});
+        await box.focus();
+      }
+      assert.equal(await box.inputValue(),"half a message");
+      assert.equal(await box.evaluate(el=>el.selectionStart),4);
+    }
+    await p.keyboard.press("Control+q"); await p.keyboard.press("y");
+    await p.getByText("Nothing on y. Ctrl+Z then ? lists the keys.",{exact:true}).waitFor();
+    await p.keyboard.press("F1");
+    await p.getByRole("dialog",{name:"All keys"}).waitFor();
+    await p.keyboard.press("Escape");
+    await box.focus();
+    assert(await box.evaluate(el=>["Dead","Process","z"].every(key=>el.dispatchEvent(new KeyboardEvent("keydown",
+      {key,ctrlKey:true,isComposing:key==="z",bubbles:true,cancelable:true})))));
+    assert.equal(await menu.count(),0);
+    await p.keyboard.press("Escape");
+    if(process.env.FRAME_VIM){
+      await p.locator(".frame-normal").waitFor();
+      await p.keyboard.press("j");
+      assert(await p.locator("main .person:focus").count());
+      await p.keyboard.press("Space");
+      await menu.waitFor();
+      await p.keyboard.press("Escape");
+      await p.keyboard.press("i");
+      assert(await box.evaluate(el=>document.activeElement===el && el.selectionStart===4));
+    }else{
+      await p.keyboard.press("Space");
+      assert.equal(await box.inputValue(),"half  a message");
+    }
+    await box.fill("");
     await chord("b"); await side.waitFor({state:"hidden"});
     await chord("e"); await side.waitFor();
     await chord("l"); await button("Group by project").waitFor();

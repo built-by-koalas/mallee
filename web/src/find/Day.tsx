@@ -35,7 +35,7 @@ const dotsOf = (thread: ThreadId): HTMLElement | undefined =>
   [...document.querySelectorAll<HTMLElement>("[data-menu]")].find((el) => el.dataset["menu"] === thread && el.checkVisibility());
 
 /** Finding a thread, the menu of each, and the keys, around the whole page. */
-export function Day({ ask, rows, stopped = [], host, open, switches, up, go, children }: { ask: FindAsk & StopAsk; rows: readonly Row[] | undefined; /** the stops of all agents that stand */ stopped?: readonly Halt[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
+export function Day({ frame = false, ask, rows, stopped = [], host, open, switches, up, go, children }: { frame?: boolean; ask: FindAsk & StopAsk; rows: readonly Row[] | undefined; /** the stops of all agents that stand */ stopped?: readonly Halt[] | undefined; host: string | undefined; open: ThreadId | undefined; switches: boolean; up: boolean; go: (to: Route) => void; children: ComponentChildren }) {
   const [over, setOver] = useState<"find" | "keys" | "tell" | { row: Row; at: Element; asks?: "end" | "delete"; changes?: Changes | undefined }>();
   const [halts, setHalts] = useState<{ step: "stop" | "lift"; place?: string }>();
   const [renames, setRenames] = useState<Keeping["renames"]>();
@@ -102,9 +102,9 @@ export function Day({ ask, rows, stopped = [], host, open, switches, up, go, chi
   useLayoutEffect(() => {
     const key = (e: KeyboardEvent): void => latest.current(e);
     // (before the page's own parts: the "n" after a "g" is not the review's)
-    addEventListener("keydown", key, true);
-    return () => removeEventListener("keydown", key, true);
-  }, []);
+    addEventListener("keydown", key, !frame);
+    return () => removeEventListener("keydown", key, !frame);
+  }, [frame]);
 
   /** One that was asked about is done. Another question can stand there by now. */
   const done = (row: Row, says: string): void => {

@@ -1,13 +1,14 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Does } from "./App.tsx";
+import { useLeader } from "./lead.ts";
 import { move } from "./motion.ts";
 import { Icon } from "./Marks.tsx";
 import type { Route } from "./route.ts";
 import { Projects } from "./Sidebar.tsx";
 import { local } from "./store.ts";
 import { owner, TabRow, title } from "./TabRow.tsx";
-import type { Calls, Panes, PaneTab, SideGroup, SideRow } from "./wire.ts";
+import type { ActionWhere, FrameAction, Calls, Panes, PaneTab, SideGroup, SideRow } from "./wire.ts";
 import type { World } from "./world.ts";
 import "./frame.css";
 
@@ -29,7 +30,7 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
   const [chooser,choosePage]=useState(false);
   const [reload,refresh]=useState(0);
   const [focus,focusMode]=useState(false);
-  const leader=useRef("");
+  const [actions,list]=useState<FrameAction[]>([]);
   const group=rows[0]?.kind==="heading"?"state":"project";
   const panes=state?.panes;
   const left=panes?.left.panes[panes.left.front], other=panes?.right.panes[panes.right.front];
@@ -167,43 +168,102 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     else if(r.kind==="note"||r.kind==="design")choose({kind:r.kind,name:r.name});
   }
   useLayoutEffect(()=>{
-    function keydown(e:KeyboardEvent){
-      if(document.querySelector("dialog[open]"))return;
-      const k=e.key.toLowerCase();
-      if(e.ctrlKey && (k==="z"||k==="q") && !e.repeat){e.preventDefault();leader.current=k;return}
-      const prefix=leader.current;leader.current="";
-      if(prefix){
-        if(k==="b")toggleSide(!visible);
-        else if(k==="e"){
-          toggleSide(true);
-          requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>("nav [aria-current=true],nav .frame-tree button")?.focus());
-        }else if(prefix==="z"&&k==="i")toggleRight(single?!showRight:!opened);
-        else if(prefix==="z"&&(k==="l"||k==="p"))groupBy(k==="l"?"state":"project");
-        else return;
-      }else if(k==="escape"){
-        if(narrow&&visible)show(false);
-        else if(focus)focusMode(false);
-        else if(single&&showRight)focusRight(false);
-        else if(document.activeElement?.closest(".frame-side"))root.current?.querySelector<HTMLElement>("main textarea, main [role=tab]")?.focus();
-        else return;
-      }else return;
-      e.preventDefault();e.stopPropagation();
-    }
-    addEventListener("keydown",keydown,true);
-    return ()=>removeEventListener("keydown",keydown,true);
-  });
-  useLayoutEffect(()=>{
     if(!selected?.address)return;
     root.current?.querySelector(".frame-tree [aria-current=true]")?.scrollIntoView({block:"nearest"});
   },[selected?.address,group,visible]);
   const pointer=useRef(false);
-  useLayoutEffect(()=>{
-    const fromPointer=()=>{pointer.current=true};
-    const fromKey=()=>{pointer.current=false};
-    addEventListener("pointerdown",fromPointer,true);
-    addEventListener("keydown",fromKey,true);
-    return ()=>{removeEventListener("pointerdown",fromPointer,true);removeEventListener("keydown",fromKey,true)};
-  },[]);
+  const onRight=right&&showRight;
+  const pane=onRight?other:left;
+  const tab=onRight?current:active;
+  const at:ActionWhere={checkout,sides:single?1:2,...(tab&&{tab}),
+    ...(selected?.thread?.cwd===checkout&&{thread:selected.thread})};
+  useEffect(()=>{
+    if(!up||!loaded)return;
+    let done=false;
+    void ask("actions",{at}).then(reply=>{
+      if(done)return;
+      if("error" in reply)fail(reply.error);else list(reply.result);
+    });
+    return ()=>{done=true};
+  },[up,catalog,checkout,tab,active,single,opened]);
+  function escape(){
+    if(narrow&&visible)show(false);
+    else if(focus)focusMode(false);
+    else if(document.activeElement?.closest(".frame-side"))root.current?.querySelector<HTMLElement>("main textarea, main [role=tab]")?.focus();
+    else if(single&&showRight)focusRight(false);
+    else return false;
+    return true;
+  }
+  function run(id:string,n?:number){
+    fail("");
+    const action=actions.find(a=>a.id===id);
+    if(!action)return;
+    if(id==="workspace.right_sidebar"){
+      if(single&&opened)focusRight(!showRight);else toggleRight(!opened);
+      return;
+    }
+    if(!action.screen){
+      order.current=order.current.then(async()=>{
+        const result=await ask("do",{at,id,...(action.target&&{target:action.target})});
+        if("error" in result){fail(result.error);return}
+        if(Array.isArray(result.result)){toggleSide(true);setRows(result.result);return}
+        const p=result.result.panes;
+        display({checkout,panes:p});
+        if(id==="pane.close_document"){
+          if(!onRight)restore(p);
+          if(!p.right_open)focusRight(false);
+        }else{
+          choosePage(false);focusMode(false);focusRight(p.right_open);
+          if(narrow)show(false);
+        }
+      }).catch(()=>fail("Couldn’t update the layout. Try again."));
+      return;
+    }
+    switch(id){
+      case "pane.sidebar":case "workspace.sidebar":toggleSide(!visible);return;
+      case "workspace.enter_sidebar":case "pane.enter_sidebar":
+        toggleSide(true);
+        requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>("nav [aria-current=true],nav .frame-tree button")?.focus());return;
+      case "workspace.layout":visit("settings");return;
+      case "pane.focus":case "workspace.focus":focusMode(!focus);return;
+      case "pane.next_tab":case "pane.previous_tab":case "pane.number":case "pane.last_tab":{
+        const count=pane?.tabs.length??0;
+        const index=n!==undefined?n-1:id==="pane.last_tab"?count-1:((pane?.current??0)+count+(id==="pane.next_tab"?1:-1))%count;
+        const next=pane?.tabs[index];
+        if(next)choose(next);else fail("There’s no tab there.");
+        return;
+      }
+      case "pane.left":case "pane.right":case "pane.next_pane":{
+        const to=id==="pane.next_pane"?!onRight:id==="pane.right";
+        if(!opened||to===onRight){fail("There’s no pane there.");return}
+        focusRight(to);
+        requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>((to?"aside":"main")+" [aria-selected=true]")?.focus());return;
+      }
+      case "pane.all_documents":choosePage(true);toggleRight(true);return;
+      case "pane.new_tab":
+        if(onRight)choosePage(true);else does.go({at:"new",...(selected?.project&&{project:selected.project})});
+        return;
+      case "workspace.find":case "pane.commands":case "workspace.commands":
+        if(!visible)toggleSide(true);
+        requestAnimationFrame(()=>root.current?.querySelector<HTMLButtonElement>(".frame-search .row")?.click());return;
+      case "workspace.agent":{
+        const button=root.current?.querySelector<HTMLButtonElement>("main .dock [data-switch]");
+        if(button){button.click();return}
+        fail("Open an agent with a model picker first.");return;
+      }
+      default:fail(action.name+" isn’t available in this view yet.");
+    }
+  }
+  const {menu,normal,choose:press}=useLeader({actions,vim:!!world.vimKeys,run,fail,escape,pointer});
+  const normalLabel=normal&&<span class="frame-normal">Normal</span>;
+  const groups=new Map<string,FrameAction[]>();
+  if(menu)for(const a of actions){
+    if(menu!=="all"&&menu!==a.menu)continue;
+    const group=menu!=="all"||a.menu==="none"?a.group:a.group==="Go to"?"Move":a.id.endsWith("shortcuts")?"Menus":"Do";
+    if(!groups.has(group))groups.set(group,[]);
+    groups.get(group)?.push(a);
+  }
+  const menuTitle=menu==="all"?"All keys":menu==="q"?"Tabs and panes":"Workspace";
   useLayoutEffect(()=>{
     if(pointer.current && visible)move(root.current?.querySelector("nav"),{transform:"translateX(-100%)"},220,"cubic-bezier(0.32,0.72,0,1)",true);
   },[visible]);
@@ -219,17 +279,26 @@ export function Frame({world,route,does,up,narrow,conversation,begin,content}:Pr
     <main hidden={!showLeft||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"} onFocusIn={()=>focusRight(false)}>
       <TabRow label="Conversations" first={sideButton} pane={left} rows={rows} choose={choose} close={close}
         add={()=>does.go({at:"new",...(selected?.project&&{project:selected.project})})}
-        last={<><button class="frame-icon" aria-label="Focus" aria-pressed={focus} onClick={()=>focusMode(!focus)}><Icon of="expand"/></button>{!showRight&&end}</>}/>
+        last={<>{!onRight&&normalLabel}<button class="frame-icon" aria-label="Focus" aria-pressed={focus} onClick={()=>focusMode(!focus)}><Icon of="expand"/></button>{!showRight&&end}</>}/>
       {active?.kind==="begin" ? begin(active.project??undefined) : address && world.open?.thread===address ? conversation(address) : !address && <button class="frame-new" onClick={()=>does.go({at:"new"})}>New thread</button>}
     </main>
     {opened && <aside hidden={!showRight||narrow&&visible} class="main" aria-label={title(current,rows)} onFocusIn={()=>focusRight(true)}>
       <TabRow label="Tools" first={single&&<><button class="frame-icon" aria-label="Back to the agent" onClick={()=>focusRight(false)}><Icon of="back"/></button>{sideButton}</>}
-        pane={other} rows={rows} choose={choose} close={close} add={()=>choosePage(true)} last={end}/>
+        pane={other} rows={rows} choose={choose} close={close} add={()=>choosePage(true)} last={<>{onRight&&normalLabel}{end}</>}/>
       {chooser||!page ? <div class="frame-pages">
         {address&&<button onClick={()=>does.go({at:"changes",thread:address})}>Changes</button>}
         {["Inbox","Apps","Usage","Machines","Notes","Designs"].map(name=><button key={name} onClick={()=>visit(name.toLowerCase())}>{name}</button>)}
       </div> : content(page) ?? <p class="frame-new">{title(current,rows)} isn’t available in this view yet.</p>}
     </aside>}
+    {menu&&<div class="leader" role="dialog" aria-label={menuTitle} onMouseDown={e=>e.preventDefault()}>
+      <span class="hidden" role="status">{menuTitle} {groups.keys().next().value}</span>
+      {[...groups].map(([name,items])=><section key={name}>
+        <h2>{name}</h2>
+        {items.map(a=><button key={a.id} aria-disabled={!!a.blocked} title={a.blocked??a.name} onClick={()=>press(a)}>
+          <kbd>{menu==="all"&&a.menu!=="none"?a.leader+" ":""}{a.key==="Space"?"␣":a.key==="Enter"?"⏎":a.key}</kbd>{a.name}
+        </button>)}
+      </section>)}
+    </div>}
     {error&&<div role="alert"><button class="frame-error" onClick={()=>fail("")}>{error}</button></div>}
     <dialog><h2>Settings</h2><p>New layout is on.</p><form method="dialog"><button>Close</button></form></dialog>
   </div>
