@@ -2017,3 +2017,86 @@ steps=[
     }
     panic!("fixture agent did not reach approval");
 }
+
+#[test]
+fn graph_parallel_providers_keep_their_own_attempts() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    std::fs::write(home.path().join("pi"), r#"#!/bin/sh
+input=$(cat)
+case "$input" in
+  *"Act as Reviewer."*)
+    echo "$input" >> "$HOME/reviews"
+    n=0
+    while [ ! -f "$HOME/release" ] && [ "$n" -lt 100 ]; do sleep .1; n=$((n+1)); done
+    echo Reviewed ;;
+  *"Check spaces too"*) echo "Fixed spaces" ;;
+  *) echo "$input" > "$HOME/writing"; sleep 8; echo "Late result" ;;
+esac
+"#).unwrap();
+    let mut a = Client::at(&root, root.parent().unwrap());
+    let mut b = Client::at(&root, root.parent().unwrap());
+    let source = r#"version=2
+id="repair"
+name="Repair"
+entry="tasks"
+permissions=["records","factories","pi"]
+pages=[{id="tasks",title="Tasks",fields=["goal"],actions=["work"]}]
+[[factories]]
+id="work"
+title="Repair"
+steps=[
+{id="plan",title="Plan",owner="Planner",action="compose",text="The plan",route={after=[]}},
+{id="fix",title="Fix",owner="Writer",action="pi",text="Fix it",route={after=["plan"],input="plan"}},
+{id="review",title="Review",owner="Reviewer",action="pi",text="Review it",route={after=["plan"],input="plan"}},
+{id="approve",title="Approve",owner="You",action="review",text="Ready?",back="fix",route={after=["fix","review"],input="fix"}}
+]"#;
+    a.call(json!({"op":"edit","revision":0,"edit":{"op":"save","source":source}}));
+    a.call(json!({"op":"edit","revision":1,"edit":{"op":"install"}}));
+    let of = json!({"before":{"app":"repair","project":root,"words":"Empty search"}});
+    let card = a.call(json!({"op":"graph","of":of}));
+    let first = a.call(json!({"op":"graph_start","of":of,"revision":card["revision"],"request":"parallel"}));
+    let reviews = home.path().join("reviews");
+    let writing = home.path().join("writing");
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(100));
+    for _ in 0..40 {
+        if reviews.exists() && writing.exists() { break; }
+        wait();
+    }
+    assert!(reviews.exists() && writing.exists(), "{first}");
+    let mut current = first.clone();
+    for (attempt, command) in [
+        (1, json!("stop")),
+        (1, json!("go_on")),
+        (1, json!("start_over")),
+        (2, json!({"message":{"text":"Check spaces too"}})),
+    ] {
+        current = b.call(json!({"op":"graph_control","run":first["id"],"revision":current["revision"],
+            "action":{"op":"step","step":"fix","attempt":attempt,"command":command}}));
+        assert_eq!(current["rows"][1][1]["attempts"], first["rows"][1][1]["attempts"]);
+    }
+    let read = json!({"op":"graph","of":{"run":first["id"]}});
+    for _ in 0..40 {
+        let g = a.call(read.clone());
+        if g["rows"][1][0]["line"] == "Fixed spaces" { break; }
+        wait();
+    }
+    let g = a.call(read.clone());
+    assert_eq!(g["rows"][1][0]["line"], "Fixed spaces", "{g}");
+    assert!(g["rows"][1][1]["attempts"][0]["ended"].is_null());
+    std::fs::write(home.path().join("release"), "").unwrap();
+    for _ in 0..40 {
+        let g = b.call(read.clone());
+        if g["state"] == "asks" {
+            assert_eq!(g["rows"][1][1]["line"], "Reviewed");
+            let prompts = std::fs::read_to_string(reviews).unwrap();
+            assert_eq!(prompts.matches("Act as Reviewer.").count(), 1);
+            assert!(!prompts.contains("Check spaces too"));
+            return;
+        }
+        wait();
+    }
+    panic!("parallel steps did not join");
+}

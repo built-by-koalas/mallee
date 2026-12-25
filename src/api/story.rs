@@ -314,8 +314,8 @@ impl factory::app::Job {
             .output(step, number)
             .map(str::to_owned)
             .or_else(|| {
-                (a.ended.is_none() && self.run.at.as_deref() == Some(step))
-                    .then(|| self.live())
+                a.ended.is_none()
+                    .then(|| self.live_at(step))
                     .flatten()
             })
             .unwrap_or_else(|| a.line.clone());

@@ -59,6 +59,9 @@ pub struct Job {
     pub(crate) attempt_outputs: BTreeMap<String, usize>,
     #[serde(default)]
     pub instructions: Vec<Instruction>,
+    /// Active provider step -> (attempt, launch ID). Older jobs use the single run cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) drivers: Option<BTreeMap<String, (u32, u64)>>,
 }
 
 /// In v2 the list is topologically ordered. Every dependency is required.
@@ -266,7 +269,11 @@ impl Job {
             launched: now(),
             setup,
         };
+        let parallel = factory.steps.first().is_some_and(|s| s.route.is_some())
+            && factory.steps.iter().any(|s| s.action.provider().is_some())
+            && crate::api::side::enabled();
         let mut job = Self {
+            drivers: parallel.then(BTreeMap::new),
             run,
             factory,
             stamp,
@@ -381,6 +388,42 @@ impl Job {
         self.graph() && (self.ready(i) || self.run.steps[i].passed)
     }
 
+    fn independent(&self, task: &Task) -> bool {
+        task.action == Action::Worker || (self.drivers.is_some() && task.action.provider().is_some())
+    }
+
+    // A sibling finishing increments the run revision. Keep the other drivers' locks,
+    // live previews and result checks bound to the launches that actually own them.
+    pub(crate) fn refresh_drivers(&mut self) -> Result<(), String> {
+        let Some(active) = &mut self.drivers else { return Ok(()) };
+        let old = std::mem::take(active);
+        if self.run.state != RunState::Working { return Ok(()) }
+        for (task, step) in self.factory.steps.iter().zip(&self.run.steps) {
+            if task.action.provider().is_none() { continue }
+            let Some(a) = step.attempts.last().filter(|a| a.state == AttemptState::Waiting && a.ended.is_none()) else { continue };
+            let launch = match old.get(&step.id) {
+                Some(&(n, token)) if n == a.number => token,
+                _ => getrandom::u64().map_err(|e| e.to_string())? >> 11,
+            };
+            active.insert(step.id.clone(), (a.number, launch));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn launches(&self) -> Vec<(&Task, u64)> {
+        match &self.drivers {
+            Some(active) => self.factory.steps.iter().filter_map(|t| active.get(&t.id).map(|&(_,id)| (t,id))).collect(),
+            None => self.agent().map(|t| (t,self.run.revision)).into_iter().collect(),
+        }
+    }
+
+    pub(crate) fn select_launch(&mut self, token: u64) -> Result<(), String> {
+        let step = self.launches().into_iter().find(|(_,id)| *id == token)
+            .ok_or("Agent step changed")?.0.id.clone();
+        self.run.at = Some(step);
+        Ok(())
+    }
+
     fn advance(&mut self) -> Result<(), String> {
         let graph = self.graph();
         while self.run.state == RunState::Working {
@@ -400,7 +443,7 @@ impl Job {
                         if active.is_none() || task.action.provider().is_some() {
                             active = Some(i)
                         }
-                    } else if task.action == Action::Worker {
+                    } else if self.independent(task) {
                         next = Some(i);
                         break;
                     } else if next.is_none() {
@@ -408,7 +451,7 @@ impl Job {
                     }
                 }
                 if let Some(i) = active
-                    && next.is_none_or(|n| self.factory.steps[n].action != Action::Worker)
+                    && next.is_none_or(|n| !self.independent(&self.factory.steps[n]))
                 {
                     self.run.at = Some(self.run.steps[i].id.clone());
                     return Ok(());
@@ -478,6 +521,7 @@ impl Job {
                 Action::Claude | Action::Codex | Action::Pi => {
                     self.events
                         .push(format!("{:?} · {}", task.action, task.owner));
+                    if self.drivers.is_some() { continue; }
                     return Ok(());
                 }
                 Action::Worker => {
@@ -576,7 +620,11 @@ impl Job {
     }
 
     pub(crate) fn control(&mut self, target: &Target, command: Control) -> Result<(), String> {
-        let i = self.run.index().ok_or("No agent")?;
+        let i = if self.drivers.is_some() {
+            self.factory.steps.iter().position(|t| t.id == target.step)
+        } else {
+            self.run.index()
+        }.ok_or("No agent")?;
         let task = &self.factory.steps[i];
         let a = self.run.steps[i].attempts.last_mut().ok_or("No attempt")?;
         if task.action.provider().is_none()

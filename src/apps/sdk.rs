@@ -359,8 +359,7 @@ impl Registry {
         if let Some(change) = change {
             let before: std::collections::HashSet<_> = snap
                 .jobs()
-                .filter(|j| j.agent().is_some())
-                .map(|j| (j.run.id.clone(), j.run.revision))
+                .flat_map(|j| j.launches().into_iter().map(|(_,token)| (j.run.id.clone(), token)))
                 .collect();
             let mut failure = None;
             match change {
@@ -371,12 +370,13 @@ impl Registry {
                         .flat_map(|r| &mut r.runs)
                         .find(|j| j.run.id == run)
                         .ok_or("Unknown run")?;
-                    if !permitted(&m, job) || job.run.revision != revision {
+                    job.select_launch(revision)?;
+                    if !permitted(&m, job) {
                         return Err("Agent step changed".into());
                     }
                     // A later compose step can fail after submit has advanced this run.
                     let saved = job.clone();
-                    if let Err(e) = result.and_then(|text| job.submit(revision, text)) {
+                    if let Err(e) = result.and_then(|text| job.submit(job.run.revision, text)) {
                         *job = saved;
                         job.events.push(format!(
                             "Agent failed · {e} · mallee apps resume {id} {run}"
@@ -450,20 +450,21 @@ impl Registry {
                     snap.revision += 1;
                 }
             }
-            let next = snap
-                .jobs()
-                .filter(|j| j.agent().is_some())
-                .find(|j| !before.contains(&(j.run.id.clone(), j.run.revision)))
-                .map(|j| (j.run.id.clone(), j.run.revision, permitted(&m, j)));
-            if let Some((id, _, false)) = &next {
-                if let Some(job) = snap
-                    .records
-                    .iter_mut()
-                    .flat_map(|r| &mut r.runs)
-                    .find(|j| j.run.id == *id)
-                {
-                    job.events
-                        .push("Agent permission removed · restore permission to resume".into());
+            let mut next = vec![];
+            for job in snap.records.iter_mut().flat_map(|r| &mut r.runs) {
+                job.refresh_drivers()?;
+                let mut denied = false;
+                for (task,token) in job.launches() {
+                    let key = (job.run.id.clone(),token);
+                    if before.contains(&key) { continue }
+                    if allowed(&m, task) {
+                        next.push(key);
+                    } else {
+                        denied = true;
+                    }
+                }
+                if denied {
+                    job.events.push("Agent permission removed · restore permission to resume".into());
                 }
             }
             tx.execute(
@@ -475,11 +476,15 @@ impl Registry {
             if let Some(error) = failure {
                 return Err(error);
             }
-            if let Some((run, rev, true)) = next
-                && let Err(e) = agent::launch(id, &run, rev)
-            {
-                self.finish(id, run, rev, Err(e))?;
+            let mut failed = None;
+            for (run, token) in next {
+                if let Err(e) = agent::launch(id, &run, token) {
+                    if let Err(error) = self.finish(id, run, token, Err(e)) {
+                        failed = Some(error);
+                    }
+                }
             }
+            if let Some(e) = failed { return Err(e) }
         }
         if !m.permissions.contains(&Permission::Engineering) {
             for r in &mut snap.records {
@@ -490,12 +495,9 @@ impl Registry {
     }
     pub(super) fn pending(&mut self, app: &str, run: &str, revision: u64) -> Result<Job> {
         let (m, snap) = self.access(app, None)?;
-        let job = snap
-            .records
-            .into_iter()
-            .flat_map(|r| r.runs)
-            .find(|j| j.run.id == run && j.run.revision == revision && j.agent().is_some())
-            .ok_or("Agent step changed")?;
+        let mut job = snap.records.into_iter().flat_map(|r| r.runs)
+            .find(|j| j.run.id == run).ok_or("Agent step changed")?;
+        job.select_launch(revision)?;
         if !permitted(&m, &job) {
             return Err("Agent permission required".into());
         }
@@ -585,11 +587,11 @@ impl Registry {
     }
 }
 fn permitted(m: &Manifest, job: &Job) -> bool {
+    job.agent().is_some_and(|task| allowed(m, task))
+}
+fn allowed(m: &Manifest, task: &factory::app::Task) -> bool {
     m.permissions.contains(&Permission::Factories)
-        && job
-            .agent()
-            .and_then(|s| Permission::agent(s.action))
-            .is_some_and(|p| m.permissions.contains(&p))
+        && Permission::agent(task.action).is_some_and(|p| m.permissions.contains(&p))
 }
 enum Change {
     NewTask {
