@@ -39,6 +39,7 @@ pub enum Split {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Tab {
     Thread(ThreadKey),
+    Chooser,
     Begin {
         id: String,
         project: Option<String>,
@@ -244,7 +245,7 @@ impl Backend {
                     .get_or_insert_with(|| readers::list_all(&roots))
                     .iter()
                     .any(|h| h.id == k.id && h.agent == k.agent && h.cwd == cwd),
-                Tab::Begin { .. } => true,
+                Tab::Begin { .. } | Tab::Chooser => true,
                 Tab::Page {
                     page: Page::App(app),
                 }
@@ -330,12 +331,21 @@ impl Backend {
     }
 }
 
+/// Space available to the two sides after the sidebar has taken its share.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(tag = "unit", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Room {
+    Pixels { width: u32, height: u32 },
+    Cells { width: u16, height: u16 },
+}
+
 /// Both clients send identities, never indexes that could point at a different tab after a race.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Open { tab: Tab },
     Close { tab: Tab },
+    Split { tab: Tab, split: Split, room: Room },
     Right { open: bool },
 }
 
@@ -343,7 +353,11 @@ impl Tab {
     fn left(&self) -> bool {
         matches!(
             self,
-            Self::Thread(_) | Self::Begin { .. } | Self::Step { .. } | Self::Setup { .. }
+            Self::Thread(_)
+                | Self::Chooser
+                | Self::Begin { .. }
+                | Self::Step { .. }
+                | Self::Setup { .. }
         )
     }
     fn same(&self, other: &Self) -> bool {
@@ -361,10 +375,101 @@ impl Tab {
 }
 
 impl Panes {
+    pub(super) fn can_split(&self, tab: &Tab, split: Split, room: Room) -> Result<usize> {
+        let (side, other) = if tab.left() {
+            (&self.left, &self.right)
+        } else {
+            (&self.right, &self.left)
+        };
+        let [pane] = side.panes.as_slice() else {
+            return Err(if side.panes.is_empty() {
+                "Open a tab first."
+            } else {
+                "This side already has two panes."
+            }
+            .into());
+        };
+        let index = pane
+            .tabs
+            .iter()
+            .position(|t| t.same(tab))
+            .ok_or("That tab is no longer open.")?;
+        let beside = split == Split::Beside;
+        let other_width = if tab.left() && !self.right_open {
+            0
+        } else if other.split == Split::Beside && other.panes.len() == 2 {
+            2
+        } else {
+            1
+        };
+        let fits = match room {
+            Room::Pixels { width, height } => {
+                if beside {
+                    width >= 320 * (2 + other_width)
+                } else {
+                    height >= 520 && width > 720
+                }
+            }
+            Room::Cells { width, height } => {
+                if beside {
+                    u32::from(width) >= 89 + 45 * other_width
+                } else {
+                    height >= 30 && width >= 89
+                }
+            }
+        };
+        if !fits {
+            return Err(if beside
+                || matches!(
+                    room,
+                    Room::Pixels { width: 0..=720, .. } | Room::Cells { width: 0..=88, .. }
+                ) {
+                "No room for two here. Make the window wider."
+            } else {
+                "No room for two here. Make the window higher."
+            }
+            .into());
+        }
+        if pane.tabs.len() == 1 && matches!(tab, Tab::Chooser | Tab::Page { page: Page::New }) {
+            return Err("Open another tab first.".into());
+        }
+        Ok(index)
+    }
+
     fn apply(&mut self, action: Action) -> Result<()> {
         let tab = match action {
             Action::Right { open } => {
                 self.right_open = open;
+                return Ok(());
+            }
+            Action::Split { tab, split, room } => {
+                let index = self.can_split(&tab, split, room)?;
+                let side = if tab.left() {
+                    &mut self.left
+                } else {
+                    self.right_open = true;
+                    &mut self.right
+                };
+                let source = &mut side.panes[0];
+                let moved = if source.tabs.len() == 1 {
+                    if tab.left() {
+                        Tab::Chooser
+                    } else {
+                        Tab::Page { page: Page::New }
+                    }
+                } else {
+                    let moved = source.tabs.remove(index);
+                    let active = usize::from(source.current);
+                    source.current =
+                        (active - usize::from(index < active)).min(source.tabs.len() - 1) as u16;
+                    moved
+                };
+                side.panes.push(Pane {
+                    tabs: vec![moved],
+                    current: 0,
+                });
+                side.split = split;
+                side.front = 1;
                 return Ok(());
             }
             Action::Open { ref tab } | Action::Close { ref tab } => tab,
@@ -411,7 +516,12 @@ impl Panes {
             }
             return Ok(());
         }
-        if matches!(tab, Tab::Thread(_)) {
+        if matches!(tab, Tab::Thread(_))
+            && !side
+                .panes
+                .get(usize::from(side.front))
+                .is_some_and(|p| p.tabs == [Tab::Chooser])
+        {
             side.front = 0
         }
         if side.panes.is_empty() {
@@ -422,6 +532,13 @@ impl Panes {
         }
         let p = &mut side.panes[usize::from(side.front)];
         let replace = match tab {
+            _ if matches!(
+                p.tabs.as_slice(),
+                [Tab::Chooser] | [Tab::Page { page: Page::New }]
+            ) =>
+            {
+                Some(0)
+            }
             Tab::Thread(_) if matches!(p.tabs.first(), Some(Tab::Thread(_))) => Some(0),
             Tab::Step { .. } => p
                 .tabs
@@ -497,4 +614,86 @@ fn frame_tab_identity_and_close() {
     assert!(p.right_open);
     p.apply(Action::Close { tab }).unwrap();
     assert!(!p.right_open);
+}
+
+#[test]
+fn splitting_preserves_drafts_and_selects_the_moved_tab() {
+    let draft = |name: &str| Tab::Begin {
+        id: name.into(),
+        project: None,
+    };
+    let mut p = Panes {
+        revision: 0,
+        left: PaneSide::default(),
+        right: PaneSide::default(),
+        right_open: false,
+    };
+    for id in ["one", "two", "three"] {
+        p.apply(Action::Open { tab: draft(id) }).unwrap();
+    }
+    for (width, height, split, ok) in [
+        (80, 30, Split::Beside, false),
+        (80, 30, Split::Below, false),
+        (89, 29, Split::Beside, true),
+        (89, 29, Split::Below, false),
+        (89, 30, Split::Below, true),
+    ] {
+        let room = Room::Cells { width, height };
+        let mut copy = p.clone();
+        let result = copy.apply(Action::Split {
+            tab: draft("two"),
+            room,
+            split,
+        });
+        assert_eq!(result.is_ok(), ok);
+        if !ok {
+            assert_eq!(copy, p);
+            continue;
+        }
+        assert_eq!(copy.left.panes[0].tabs, vec![draft("one"), draft("three")]);
+        assert_eq!(copy.left.panes[0].current, 1);
+        assert_eq!(copy.left.panes[1].tabs, vec![draft("two")]);
+        assert_eq!(copy.left.front, 1);
+        assert_eq!(copy.left.split, split);
+        copy.validate("/shop").unwrap();
+        copy.apply(Action::Close { tab: draft("two") }).unwrap();
+        assert_eq!(copy.left.front, 0);
+        assert_eq!(copy.left.panes.len(), 1);
+        copy.validate("/shop").unwrap();
+    }
+}
+
+#[test]
+fn explicit_split_waits_for_a_second_thread_without_creating_one() {
+    let thread = |id: &str| {
+        Tab::Thread(ThreadKey {
+            agent: "claude".into(),
+            id: id.into(),
+            cwd: "/shop".into(),
+        })
+    };
+    let mut p = Panes {
+        left: PaneSide::default(),
+        right: PaneSide::default(),
+        right_open: false,
+        revision: 0,
+    };
+    assert!(p.left.panes.is_empty());
+    p.apply(Action::Open { tab: thread("a") }).unwrap();
+    p.apply(Action::Split {
+        tab: thread("a"),
+        split: Split::Beside,
+        room: Room::Pixels {
+            width: 1180,
+            height: 760,
+        },
+    })
+    .unwrap();
+    assert_eq!(p.left.panes[1].tabs, [Tab::Chooser]);
+    p.validate("/shop").unwrap();
+    p.apply(Action::Open { tab: thread("b") }).unwrap();
+    assert_eq!(p.left.panes[0].tabs, [thread("a")]);
+    assert_eq!(p.left.panes[1].tabs, [thread("b")]);
+    assert_eq!(p.left.front, 1);
+    p.validate("/shop").unwrap();
 }

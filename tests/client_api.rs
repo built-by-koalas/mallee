@@ -1209,3 +1209,73 @@ fn layout_actions_rebind_and_close_only_the_named_tab() {
     close["target"]=row("pane.close_document")["target"].clone();
     assert_eq!(c.call(close)["panes"]["right_open"],false);
 }
+
+#[test]
+fn split_checks_room_and_the_original_tab_and_restores_across_clients() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().canonicalize().unwrap();
+    let config = root.join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
+    let mut a = Client::new(&root);
+    let mut b = Client::new(&root);
+    let page = |name: &str| json!({"kind":"page","page":name});
+    let change = |op: &str, name: &str| {
+        json!({"op":"pane_action","checkout":root,
+        "action":{"action":op,"tab":page(name)}})
+    };
+    let read = json!({"op":"panes","checkout":root});
+    let original = a.call(change("open", "usage"));
+    assert_eq!(original["panes"]["left"]["panes"], json!([]));
+    let mut at = json!({"checkout":root,"tab":page("usage"),"sides":2,
+        "room":{"unit":"pixels","width":959,"height":519}});
+    let actions = |at: &Value| json!({"op":"actions","at":at});
+    let row = |items: &Value, name: &str| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == name)
+            .unwrap()
+            .clone()
+    };
+    let small = a.call(actions(&at));
+    let split = "pane.split_right";
+    assert!(
+        row(&small, split)["blocked"]
+            .as_str()
+            .unwrap()
+            .contains("wider")
+    );
+    assert!(
+        row(&small, "pane.split_down")["blocked"]
+            .as_str()
+            .unwrap()
+            .contains("higher")
+    );
+    let target = row(&small, split)["target"].clone();
+    let act = |at: &Value| json!({"op":"do","id":split,"at":at,"target":target});
+    assert!(a.request(act(&at)).get("error").is_some());
+    assert_eq!(b.call(read.clone()), original);
+    at["room"]["width"] = json!(960);
+    let split_reply = a.call(act(&at));
+    let side = &split_reply["panes"]["right"];
+    assert_eq!(side["panes"][0]["tabs"], json!([page("usage")]));
+    assert_eq!(side["panes"][1]["tabs"], json!([page("new")]));
+    assert_eq!(side["front"], 1);
+    assert_eq!(b.call(read.clone()), split_reply);
+    assert!(b.request(act(&at)).get("error").is_some());
+    let opened = b.call(change("open", "inbox"));
+    assert_eq!(
+        opened["panes"]["right"]["panes"][1]["tabs"],
+        json!([page("inbox")])
+    );
+    a.call(change("close", "usage"));
+    assert!(a.request(act(&at)).get("error").is_some());
+    let kept = b.call(read);
+    assert_eq!(kept["panes"]["right"]["panes"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        kept["panes"]["right"]["panes"][0]["tabs"],
+        json!([page("inbox")])
+    );
+}

@@ -15,6 +15,7 @@ pub struct Where {
     pub thread: Option<ThreadKey>,
     pub tab: Option<Tab>,
     pub sides: u8,
+    pub room: Option<panes::Room>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,7 +163,9 @@ fn catalog(at: &Where, keys: &Keys, git: bool) -> Result<Vec<Action>> {
                 "review" | "worktrees" | "new-worktree" | "stack" | "focus-tree" if !git => {
                     Some("This folder isn’t a Git repository.")
                 }
-                "split-right" | "split-down" if at.sides < 2 => Some("No room for two here. Make the window wider."),
+                "split-right" | "split-down" if at.room.is_none() && at.sides < 2 => {
+                    Some("No room for two here. Make the window wider.")
+                }
                 "split-right" | "split-down" | "zoom" | "close-document" if at.tab.is_none() => Some("Open a tab first."),
                 "terminal" | "queue" | "agent-commands" | "recover" | "reconnect" if at.thread.is_none() => {
                     Some("Open a conversation first.")
@@ -170,7 +173,11 @@ fn catalog(at: &Where, keys: &Keys, git: bool) -> Result<Vec<Action>> {
                 _ if key.is_empty() || leader.is_empty() => Some("This key is turned off."),
                 _ => None,
             };
-            let target = if action == "close-document" { at.tab.as_ref().map(stamp).transpose()? } else { None };
+            let target = if matches!(action, "close-document" | "split-right" | "split-down") {
+                at.tab.as_ref().map(stamp).transpose()?
+            } else {
+                None
+            };
             let screen = page(&id).is_none()
                 && !matches!(
                     id.as_str(),
@@ -207,6 +214,19 @@ impl Backend {
         if let Some(right) = list.iter_mut().find(|a| a.id == "workspace.right_sidebar") {
             right.target = Some(if panes.right_open { "closed" } else { "open" }.into());
         }
+        if let (Some(tab), Some(room)) = (&at.tab, at.room) {
+            for a in &mut list {
+                let split = match a.id.as_str() {
+                    "pane.split_right" => panes::Split::Beside,
+                    "pane.split_down" => panes::Split::Below,
+                    _ => continue,
+                };
+                a.screen = false;
+                if a.blocked.is_none() {
+                    a.blocked = panes.can_split(tab, split, room).err()
+                }
+            }
+        }
         Ok(list)
     }
     pub fn perform(&mut self, at: &Where, id: &str, target: Option<&str>) -> Result<Reply> {
@@ -229,6 +249,11 @@ impl Backend {
                 return Ok(Reply::Side(self.side(group)?));
             }
             "workspace.right_sidebar" => panes::Action::Right { open: target == Some("open") },
+            "pane.split_right" | "pane.split_down" => panes::Action::Split {
+                tab: at.tab.clone().ok_or("Choose a tab.")?,
+                split: if id == "pane.split_right" { panes::Split::Beside } else { panes::Split::Below },
+                room: at.room.ok_or("Send the available pane size.")?,
+            },
             "pane.close_document" => panes::Action::Close { tab: at.tab.clone().ok_or("Choose a tab.")? },
             _ => panes::Action::Open { tab: Tab::Page { page: page(id).ok_or("Unknown page.")? } },
         };
@@ -240,7 +265,7 @@ mod tests {
     use super::*;
     #[test]
     fn menus_are_ordered_unique_and_follow_remaps() {
-        let at = Where { checkout: "/shop".into(), thread: None, tab: None, sides: 1 };
+        let at = Where { checkout: "/shop".into(), thread: None, tab: None, sides: 1, room: None };
         let (keys, errors) = Keys::configured("", true);
         assert!(errors.is_empty());
         let actions = catalog(&at, &keys, false).unwrap();

@@ -151,8 +151,23 @@ one conflict using the tab identity. The reply has the same shape as `panes`.
 ```json
 {"op":"pane_action","checkout":"/work/shop","action":{"action":"open","tab":{"kind":"page","page":"usage"}}}
 {"op":"pane_action","checkout":"/work/shop","action":{"action":"right","open":false}}
+{"op":"pane_action","checkout":"/work/shop","action":{"action":"split","split":"below","tab":{"kind":"page","page":"usage"},"room":{"unit":"cells","width":152,"height":50}}}
 {"op":"pane_action","checkout":"/work/shop","action":{"action":"close","tab":{"kind":"page","page":"usage"}}}
 ```
+
+For a split, send the exact tab and the room left after the sidebar. Use
+`pixels` for the browser and `cells` for the terminal. A successful split puts
+the named tab in the second pane and selects it. If it was the only tool,
+the new pane shows the New tab list. Opening a page there replaces that list.
+An empty checkout has no left tab. Splitting a lone conversation adds a
+left-side `{"kind":"chooser"}` in the second pane. It creates no conversation.
+Opening a different thread there replaces the chooser and keeps the first
+conversation in place. Closing the last tab removes the pane. A missing tab, a third pane or
+insufficient space leaves the arrangement unchanged.
+
+Include the same `room` in `at` to get the split commands and their current
+availability in `actions`. Send the returned `target` with `do`. The backend
+checks the named tab and space again when retrying a concurrent save.
 
 ### Keyboard actions with New layout
 

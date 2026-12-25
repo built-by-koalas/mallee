@@ -76,7 +76,7 @@ impl Worker {
                         _ => None,
                     };
                     let tab = current(if right && panes.right_open { &panes.right } else { &panes.left }).cloned();
-                    let actions = backend.actions(&Where { checkout: root.clone(), thread, tab, sides })?;
+                    let actions = backend.actions(&Where { checkout: root.clone(), thread, tab, sides, room: None })?;
                     Ok(Snapshot { rows, panes, actions })
                 })();
                 if updates.send(result).is_err() {
@@ -166,6 +166,7 @@ fn label(tab: &Tab, rows: &[Row]) -> String {
                 row.map_or(t.id.as_str(), |r| r.name.as_str())
             )
         }
+        Tab::Chooser => "New tab".into(),
         Tab::Begin { .. } => "+ New thread".into(),
         Tab::Terminal { .. } => "$ Terminal".into(),
         Tab::File { path } => path.clone(),

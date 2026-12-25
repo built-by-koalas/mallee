@@ -11,6 +11,7 @@ export type ThreadKey = { agent: string; id: string; cwd: string };
 export type PanePage = "new" | "changes" | "tasks" | "docs" | "files" | "usage" | "machines" | "inbox" | "apps" | {app:string} | "notes" | "designs" | "agents" | "jobs" | "worktrees";
 export type PaneTab =
   | ({kind:"thread"} & ThreadKey)
+  | {kind:"chooser"}
   | {kind:"begin"; id:string; project:string|null}
   | {kind:"step"; run:string; step:string; kept:boolean}
   | {kind:"setup"; app:string}
@@ -23,7 +24,8 @@ export type Pane = { tabs:PaneTab[]; current:number };
 export type PaneSide = { panes:Pane[]; split:"beside"|"below"; front:number };
 export type Panes = { revision:number; left:PaneSide; right:PaneSide; right_open:boolean };
 export type PaneReply = { panes:Panes; stale:boolean };
-export type ActionWhere = {checkout:string; thread?:ThreadKey;tab?:PaneTab;sides:1|2};
+export type PaneRoom = {unit:"cells"|"pixels";width:number;height:number};
+export type ActionWhere = {checkout:string; thread?:ThreadKey;tab?:PaneTab;sides:1|2;room?:PaneRoom};
 export type FrameAction = {id:string;name:string;group:string;menu:"space"|"q"|"none";key:string;leader:string;aliases:string[];blocked:string|null;screen:boolean;target:string|null};
 export type SideGroup = "project" | "state";
 export type SideState = "asks" | "working" | "failed" | "stopped" | "done" | "idle";
@@ -479,7 +481,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   actions: {params:{at:ActionWhere};result:FrameAction[]};
   do: {params:{at:ActionWhere;id:string;target?:string};result:PaneReply|SideRow[]};
   panes: { params: {checkout:string}; result: PaneReply };
-  pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"right"; open:boolean}}; result:PaneReply };
+  pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"split";tab:PaneTab;split:"beside"|"below";room:PaneRoom} | {action:"right"; open:boolean}}; result:PaneReply };
   save_panes: { params: {checkout:string; expect:number; panes:Panes}; result: PaneReply };
   side: { params: { group?: SideGroup }; result: SideRow[] };
   side_set: { params: { group?: SideGroup; fold?: [string, boolean] }; result: true };
