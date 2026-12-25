@@ -27,7 +27,12 @@
 .app-data dt { text-transform:capitalize; margin-bottom:4px; }
 .app-data dd { margin:0; color:var(--t2); }
 .app-panel article > section,.app-plan,.app-decisions { border-top:1px solid var(--line); padding-top:16px; margin-top:24px; }
-.app-question { background:var(--askbg); border-radius:var(--r1); padding:12px 16px; margin-top:12px; }
+.app-question { background:var(--askbg); border-radius:var(--r1); padding:16px; align-self:start; }
+.app-question .app-line:not(:empty) { margin-top:12px; }
+.app-log:not(:empty) { margin-top:16px; }
+@container (min-width:680px) {
+  .app-result:has(.app-question):has(.app-copy) { grid-template-columns:minmax(0,1fr) 36%; }
+}
 .app-run { container-type:inline-size; }
 .app-result { display:grid; gap:24px; margin-top:24px; }
 .app-result > * { min-width:0; }
@@ -35,7 +40,7 @@
 .app-copy { margin:8px 0 16px; color:var(--t1); line-height:var(--read-l); font-size:var(--read); }
 .app-data summary { color:var(--tint-t); cursor:pointer; padding:8px 0; }
 .app-data details > div { padding:12px 16px; background:var(--side); margin-top:8px; border-radius:var(--r1); }
-.app-result ol { display:grid; gap:8px; margin-top:12px; }
+.app-log ol,.app-result ol { display:grid; gap:8px; margin-top:12px; }
 .app-decisions p,.app-plan p { margin-top:8px; color:var(--t2); }
 .app-plan ol { list-style:decimal; padding-left:24px; }
 .app-plan li { margin-block:16px; }

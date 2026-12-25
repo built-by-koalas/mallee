@@ -41,7 +41,30 @@ export function Factory({ run, ask, up }: { run: FactoryRun; ask: Link["ask"]; u
   }
   return (
     <details class="in-factory">
-      <summary><strong>{q ? "Needs you" : "Factory"}</strong> · <Exact of={run.title} /> · <Exact of={run.goal} /></summary>
+      <summary><strong><Exact of={run.goal} /></strong> · <Exact of={run.title} />{q && <span>Needs you</span>}</summary>
+      {q && <div class="in-review">
+        <div>
+        <h2><Exact of={q.title} /></h2>
+        <p><Exact of={q.question} /></p>
+        <p><Exact of={q.why} /></p>
+        {q.pieces.map((p,i) => <blockquote key={i}><b>{p.what === "artifact" ? "App artifact" : `Agent · ${p.what}`}</b><pre><Exact of={p.text} /></pre></blockquote>)}
+        {q.diff && <pre><Exact of={q.diff} /></pre>}
+        {q.bound.map((b,i) => <p class="in-bound" key={i}><Exact of={b} /></p>)}
+        {q.cut && <p role="alert">Only part of the change is available.</p>}
+        </div>
+        <fieldset disabled={!up || !!sent}>
+          <legend>Your decision</legend>
+          {q.options.map(o => <label key={o.pick}>
+            <input type="radio" name={run.id} value={o.pick} checked={pick === o.pick} onChange={() => { enable(false); choose(o.pick); edit(""); }} />
+            <span><Exact of={o.label} /><small><Exact of={o.consequence} /></small></span>
+          </label>)}
+          {choice?.needs_reason && <label>Reason<textarea aria-label="Reason" value={reason} onInput={e => edit(e.currentTarget.value)} /></label>}
+          {choice && <button type="button" class="b pri" disabled={!ready || (choice.needs_reason && !reason.trim())} onClick={() => void confirm()}>
+            Confirm <Exact of={choice.label} />
+          </button>}
+          {sent && <p role="status">{sent}</p>}
+        </fieldset>
+      </div>}
       <p><Exact of={run.project} /></p>
       <ol>{run.steps.map((step, i) => (
         <li key={i} aria-current={step.current ? "step" : undefined}>
@@ -50,27 +73,6 @@ export function Factory({ run, ask, up }: { run: FactoryRun; ask: Link["ask"]; u
           {step.back && <> · on failure ↩ <Exact of={step.back} /></>}
         </li>
       ))}</ol>
-      {q && <>
-        <h2><Exact of={q.title} /></h2>
-        <p><Exact of={q.question} /></p>
-        <p><Exact of={q.why} /></p>
-        {q.bound.map((b,i) => <p key={i}><Exact of={b} /></p>)}
-        {q.pieces.map((p,i) => <blockquote key={i}><b>{p.what === "artifact" ? "App artifact" : `Agent · ${p.what}`}</b><pre><Exact of={p.text} /></pre></blockquote>)}
-        {q.diff && <pre><Exact of={q.diff} /></pre>}
-        {q.cut && <p role="alert">Only part of the change is available.</p>}
-        <fieldset disabled={!up || !!sent}>
-          <legend>Your decision</legend>
-          {q.options.map(o => <label key={o.pick}>
-            <input type="radio" name={run.id} value={o.pick} checked={pick === o.pick} onChange={() => { enable(false); choose(o.pick); edit(""); }} />
-            <Exact of={o.label} /> · <Exact of={o.consequence} />
-          </label>)}
-          {choice?.needs_reason && <textarea aria-label="Reason" value={reason} onInput={e => edit(e.currentTarget.value)} />}
-          {choice && <button type="button" class="b" disabled={!ready || (choice.needs_reason && !reason.trim())} onClick={() => void confirm()}>
-            Confirm <Exact of={choice.label} />
-          </button>}
-        </fieldset>
-        {sent && <p role="status">{sent}</p>}
-      </>}
     </details>
   );
 }

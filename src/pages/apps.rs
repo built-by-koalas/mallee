@@ -443,14 +443,17 @@ impl Apps {
                     lines.extend(work.decisions.iter().cloned().map(Line::from));
                 }
                 for h in &r.history {
-                    lines.push(Line::default());
-                    lines.push(Line::from(format!("{}  ·  {}", h.title, h.status)).bold());
-                    if p.layout != Layout::Evidence {
-                        let focus = self
-                            .node
-                            .as_ref()
-                            .filter(|(id, _)| id == &h.id)
-                            .map(|(_, i)| *i);
+                    if h.question.is_none() {
+                        lines.push(Line::default());
+                        lines.push(Line::from(format!("{}  ·  {}", h.title, h.status)).bold());
+                    }
+
+                    let focus = self
+                        .node
+                        .as_ref()
+                        .filter(|(id, _)| id == &h.id)
+                        .map(|(_, i)| *i);
+                    if p.layout != Layout::Evidence && (h.question.is_none() || focus.is_some()) {
                         graph(&mut lines, h, focus, area.height < 27 && h.live.is_none());
                     }
                     if let Some(text) = &h.live {
@@ -459,18 +462,6 @@ impl Apps {
                         if text.is_empty() {
                             lines.push(Line::from("Waiting for first words…").dark_gray());
                         }
-                    }
-                    if let Some(question) = &h.question {
-                        lines.push(
-                            Line::from(if sample {
-                                "◆  Simulated review"
-                            } else {
-                                "◆  Review in Inbox   i"
-                            })
-                            .yellow()
-                            .bold(),
-                        );
-                        lines.push(Line::from(question.clone()));
                     }
                     if p.layout != Layout::Timeline {
                         for (i, v) in h.artifacts.iter().enumerate().rev() {
@@ -505,6 +496,23 @@ impl Apps {
                                 })
                                 .cyan(),
                             );
+                        }
+                    }
+                    if let Some(question) = &h.question {
+                        lines.push(Line::default());
+                        lines.push(
+                            Line::from(if sample {
+                                format!("◆  {}  ·  Simulated review", h.title)
+                            } else {
+                                format!("◆  {}  ·  Review in Inbox   i", h.title)
+                            })
+                            .yellow()
+                            .bold(),
+                        );
+                        lines.push(Line::from(question.clone()));
+                        if p.layout != Layout::Evidence && focus.is_none() {
+                            lines.push(Line::default());
+                            graph(&mut lines, h, focus, true);
                         }
                     }
                     lines.extend(

@@ -58,14 +58,27 @@ a.in-link .in-headline { display: -webkit-box; -webkit-box-orient: vertical; -we
   .in-done .in-there { margin-left: auto; }
 }
 
-.in-factory { margin-bottom: 24px; color: var(--t1); overflow-wrap: anywhere; }
-.in-factory summary { cursor: pointer; padding: 8px 0; }
-.in-factory summary strong, .in-factory [aria-current=step] { color: var(--tint); }
-.in-factory ol { margin: 14px 0; padding-left: 24px; color: var(--t3); }
-.in-factory li, .in-factory p { margin: 6px 0; }
-.in-factory pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.in-factory blockquote { margin: 14px 0; border-inline-start: 3px solid var(--t3); padding-inline-start: 12px; }
-.in-factory fieldset { display: grid; gap: 12px; min-width: 0; margin-top: 16px; }
-.in-factory label { cursor: pointer; }
-.in-factory input { margin-inline-end: 8px; }
-.in-factory textarea { width: 100%; min-height: 80px; }
+.in-col:has(.in-factory) { max-width:1080px; container-type:inline-size; }
+.in-factory { margin-bottom:16px; color:var(--t3); overflow-wrap:anywhere; border-bottom:1px solid var(--line); }
+.in-factory summary { cursor:pointer; padding:12px 0; list-style:revert; }
+.in-factory summary strong,.in-review { color:var(--t1); }
+.in-factory summary span:last-child { float:right; color:var(--wait); }
+.in-factory [aria-current=step] { color:var(--tint); }
+.in-factory ol { margin:12px 0 20px; padding-left:20px; }
+.in-factory li,.in-factory p { margin:6px 0; }
+.in-review { display:grid; gap:20px; padding:20px 0; border-block:1px solid var(--line); margin-bottom:16px; }
+@container (min-width:720px) {
+  .in-review { grid-template-columns:minmax(0,1fr) 320px; gap:32px; }
+}
+.in-review > * { min-width:0; }
+.in-review h2 { font-size:var(--read); font-weight:600; }
+.in-review pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.in-review blockquote { margin:16px 0; border-inline-start:3px solid var(--tint); padding-inline-start:16px; }
+.in-review blockquote pre { margin-top:8px; line-height:var(--read-l); }
+.in-review .in-bound,.in-review small { display:block; font-size:var(--small); color:var(--t3); }
+.in-review fieldset { display:grid; gap:8px; border:none; padding:0; margin:0; align-self:start; }
+.in-review legend { padding:0 0 8px; font-weight:600; }
+.in-review label:has(input) { display:flex; align-items:baseline; gap:10px; padding:10px; border-radius:var(--r1); background:var(--side); cursor:pointer; }
+.in-review label:has(:checked) { background:var(--tint-s); box-shadow:inset 0 0 0 1px var(--tint); }
+.in-review textarea { display:block; width:100%; min-height:80px; padding:8px; background:var(--side); color:var(--t1); font:inherit; border:1px solid var(--line); border-radius:var(--r1); }
+.in-review button.b { white-space:normal; height:auto; min-height:40px; }

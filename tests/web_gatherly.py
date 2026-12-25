@@ -172,6 +172,8 @@ def gatherly(browser: Browser, m: Mallee, mixed: bool = False) -> None:
         page.set_viewport_size({"width": 390, "height": 844})
         expect(graph.locator(".flow-destination")).to_have_text(["Fail ↩ 2", "Send back ↩ 1"])
         assert graph.evaluate("el => el.scrollWidth <= el.clientWidth")
+        assert article.evaluate("""el => el.querySelector('.app-copy').getBoundingClientRect().top
+            < el.querySelector('.flow-caption').getBoundingClientRect().top""")
         if original:
             page.set_viewport_size(original)
         graph.get_by_role("button", name="Edit invitation").click()
@@ -181,7 +183,8 @@ def gatherly(browser: Browser, m: Mallee, mixed: bool = False) -> None:
         t.keys("]", "]")
         t.expect("Improve the clarity")
         t.keys("Escape")
-        t.expect("Latest output")
+        screen = t.expect("Latest output")
+        assert screen.index("Latest output") < screen.index("Workflow")
         t.keys("v")
         t.expect("Earlier output")
         t.keys("v")

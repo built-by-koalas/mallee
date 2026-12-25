@@ -8,16 +8,16 @@ export function AppRun({ run, layout, children }: Props) {
   const latest = run.artifacts.length - 1;
   const earlier = run.artifacts.slice(0, latest).reverse();
   const progress = run.stages.filter(s => s.passed).length;
+  const workflow = layout !== "evidence" && <>
+      <div class="app-caption flow-caption">Workflow · {progress} of {run.stages.length}</div>
+      <Workflow steps={run.stages} waiting={!!run.question}/>
+    </>;
   return <section class="app-run">
     <div class="app-line">
       <h3 aria-live="polite">{run.title} · <span class={run.question ? "app-wait" : ""}>{run.status}</span></h3>
-      {children}
+      {!run.question && children}
     </div>
-    {layout !== "evidence" && <>
-      <div class="app-caption flow-caption">Workflow · {progress} of {run.stages.length}</div>
-      <Workflow steps={run.stages} waiting={!!run.question}/>
-    </>}
-    {run.question && <p class="app-question">{run.question}</p>}
+    {!run.question && workflow}
     <div class="app-result">
       <div>
         {run.live != null && <div class="app-live">
@@ -41,6 +41,13 @@ export function AppRun({ run, layout, children }: Props) {
         </div>}
         {layout === "timeline" && <ol>{run.events.map((event,i) => <li key={i}>{event}</li>)}</ol>}
       </div>
+      {run.question && <div class="app-question">
+        <p>{run.question}</p>
+        <div class="app-line">{children}</div>
+      </div>}
+    </div>
+    {run.question && workflow}
+    <div class="app-log">
       {layout === "board" || layout === "list" ? <details><summary>Activity log</summary><ol>{run.events.map((v,i) => <li key={i}>{v}</li>)}</ol></details> : null}
     </div>
   </section>;

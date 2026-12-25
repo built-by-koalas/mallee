@@ -362,6 +362,7 @@ impl RunPage {
         };
         let mut all = vec![(asked, ask.question.as_str(), false), ("What your answer is about", bound.as_str(), false)];
         all.extend(ask.pieces.iter().map(|p| (p.what.title(), p.text.as_str(), false)));
+        if matches!(ask.pieces.first().map(|p| &p.what), Some(factory::PieceKind::Artifact)) { all.swap(1, 2); }
         all.push(("Why, in words of the run and its agents", ask.why.as_str(), false));
         all.push((if ask.cut { "The beginning of the change to look at" } else { "The change to look at" }, ask.diff.as_deref().unwrap_or_default(), true));
         let mut out: Vec<Line> = vec![];
