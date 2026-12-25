@@ -65,6 +65,10 @@ def prepare():
     if os.getenv("BUILD_MODE") in ("first","ended","missing-folder","signed-out","no-agents"):
         return empty_home(os.getenv("BUILD_MODE")=="no-agents")
     ui.make_home()
+    if os.getenv("BUILD_MODE")=="large-search":
+        for i in range(5000):
+            name=f"Catalogue entry {i:04}"
+            ui.Thread(ui.SHOP,f"12345678-0000-4000-8000-{i:012}",name).you(name).says("Recorded").write()
     if os.getenv("BUILD_MODE")=="states":
         ssh=ui.HOME/"bin/ssh"
         assert " " not in str(ssh)
@@ -130,7 +134,22 @@ def play():
             env.pop("FRAME_RUNS")
             env.update(FRAME_STORY="1",FRAME_PANES="1",FRAME_SHELL="1")
         play = ["node","web/src/check.mjs"]
-        if env["BUILD_MODE"]=="paired-settings":
+        if env["BUILD_MODE"]=="large-search":
+            # Screen.keys and Screen.wait include deliberate pauses for pictures.
+            start=time.monotonic()
+            ui.tmux("send-keys","-t",screen.name,"C-k")
+            while "Search anything" not in screen.text():
+                assert time.monotonic()-start<3, screen.text()
+            elapsed=(time.monotonic()-start)*1000
+            print("Search opened in terminal (ms)",round(elapsed,1),flush=True)
+            screen.keys("lit:Catalogue entry 4999")
+            screen.wait("Thread",secs=6)
+            assert any("Catalogue entry 4999" in line and "Thread" in line for line in screen.text().splitlines()),screen.text()
+            screen.shot("large-search")
+            screen.keys("Escape")
+            subprocess.run(play,env=env,timeout=90,check=True)
+            assert elapsed<100,elapsed
+        elif env["BUILD_MODE"]=="paired-settings":
             screen.keys("C-z",",")
             screen.wait("Sidebar side",secs=8)
             screen.keys("lit:notices.asks")
