@@ -178,6 +178,18 @@ impl Apps {
                     "{} · {} retries",
                     flow.title, flow.retries
                 )));
+                if flow
+                    .steps
+                    .iter()
+                    .any(|s| s.action == mallee::factory::app::Action::Claude)
+                {
+                    lines.push(
+                        Line::from(
+                            "Sends input and previous results to Claude · uses your account",
+                        )
+                        .yellow(),
+                    );
+                }
                 for step in &flow.steps {
                     lines.push(Line::from(format!(
                         "{} · {} · {}  {}",

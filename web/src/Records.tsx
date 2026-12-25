@@ -76,6 +76,7 @@ export function Records({ app, page, up, ask }: Props) {
         onClick={() => confirm({op:"start",id:row.id,factory:f.id,stamp:row.previews[f.id]!,request:crypto.randomUUID()})}>Preview {f.title}</button>)}
       {preview && factory && <div>
         <h3>{factory.title} · {factory.retries} automatic retries</h3>
+        {factory.steps.some(s => s.action === "claude") && <p>Claude will receive the record, prior results and feedback using your account.</p>}
         <ol>{factory.steps.map(s => <li key={s.id}>{s.title} · {s.owner} · {s.text} {s.back && "↩ " + s.back}</li>)}</ol>
         <button class="b" disabled={busy || !up} onClick={() => void send(preview)}>Start run</button>
         <button class="b" onClick={() => confirm(undefined)}>Cancel</button>

@@ -1,4 +1,5 @@
 //! Local applications. Installed definitions are snapshots, never executable code.
+mod agent;
 mod builder;
 pub use builder::{Draft, Edit, GUIDE};
 mod repository;
@@ -23,6 +24,7 @@ pub enum Permission {
     Records,
     Factories,
     Engineering,
+    Claude,
 }
 
 mod ui;
@@ -87,6 +89,11 @@ impl Manifest {
             }
             let mut prior = std::collections::HashSet::new();
             for t in &f.steps {
+                if t.action == crate::factory::app::Action::Claude
+                    && !m.permissions.contains(&Permission::Claude)
+                {
+                    return Err("Claude steps require the claude permission".into());
+                }
                 if !identifier(&t.id)
                     || !label(&t.owner)
                     || !label(&t.title)
@@ -209,6 +216,21 @@ fn inspect(folder: &Path) -> Result<(PathBuf, String, Manifest)> {
 #[derive(clap::Parser)]
 #[command(name = "mallee apps")]
 enum Command {
+    /// Ask Claude to edit the shared draft. Sends current source and request.
+    Design {
+        request: String,
+    },
+    #[command(hide = true)]
+    Drive {
+        app: String,
+        run: String,
+        revision: u64,
+    },
+    /// Restart an interrupted Claude step.
+    Resume {
+        app: String,
+        run: String,
+    },
     List,
     Attach {
         id: String,
@@ -262,6 +284,12 @@ pub fn run(args: &[String]) -> Result<()> {
     use clap::Parser;
     let command = Command::parse_from(args);
     let result = match command {
+        Command::Design { request } => return agent::design(request),
+        Command::Drive { app, run, revision } => return agent::drive(app, run, revision),
+        Command::Resume { app, run } => {
+            let revision = Registry::open()?.show(&app, &run)?.revision;
+            return agent::drive(app, run, revision);
+        }
         Command::Events { id } => {
             use std::io::Write;
             let mut reg = Registry::open()?;

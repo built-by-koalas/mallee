@@ -28,6 +28,7 @@ pub struct Task {
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Worker,
+    Claude,
     Compose,
     Require,
     Review,
@@ -188,6 +189,10 @@ impl Job {
             ));
             let previous = self.artifacts.last().unwrap_or(&self.source);
             match task.action {
+                Action::Claude => {
+                    self.events.push(format!("Claude · {}", task.owner));
+                    return Ok(());
+                }
                 Action::Worker => {
                     self.events.push(format!("Waiting for {}", task.owner));
                     return Ok(());
@@ -252,13 +257,21 @@ impl Job {
         Ok(())
     }
 
+    pub(crate) fn agent(&self) -> Option<&Task> {
+        let task = self.factory.steps.get(self.run.index()?)?;
+        (self.run.state == RunState::Working && task.action == Action::Claude).then_some(task)
+    }
+
     pub(crate) fn submit(&mut self, revision: u64, output: String) -> Result<(), String> {
         let r = &mut self.run;
         if r.revision != revision
             || r.state != RunState::Working
-            || !r
-                .index()
-                .is_some_and(|i| self.factory.steps[i].action == Action::Worker)
+            || !r.index().is_some_and(|i| {
+                matches!(
+                    self.factory.steps[i].action,
+                    Action::Worker | Action::Claude
+                )
+            })
         {
             return Err("No matching worker step".into());
         }

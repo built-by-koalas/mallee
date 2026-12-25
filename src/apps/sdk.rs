@@ -166,12 +166,16 @@ impl Snapshot {
                 if !m.permissions.contains(&Permission::Factories) {
                     return Err("Factory permission required".into());
                 }
-                self.record(&id)?
+                let job = self
+                    .record(&id)?
                     .runs
                     .iter_mut()
                     .find(|j| j.run.id == run)
-                    .ok_or("Unknown run")?
-                    .submit(revision, output)?;
+                    .ok_or("Unknown run")?;
+                if job.agent().is_some() {
+                    return Err("Claude owns this step".into());
+                }
+                job.submit(revision, output)?;
             }
             Action::Stop { id, run } => {
                 if !m.permissions.contains(&Permission::Factories) {
@@ -200,7 +204,7 @@ impl Snapshot {
 }
 
 impl Registry {
-    fn access(&mut self, id: &str, change: Option<Change>) -> Result<Snapshot> {
+    fn access(&mut self, id: &str, change: Option<Change>) -> Result<(Manifest, Snapshot)> {
         let tx = self
             .0
             .transaction_with_behavior(if change.is_some() {
@@ -220,7 +224,35 @@ impl Registry {
             .map_err(err)?
             .unwrap_or_default();
         if let Some(change) = change {
+            let before: std::collections::HashSet<_> = snap
+                .jobs()
+                .filter(|j| j.agent().is_some())
+                .map(|j| (j.run.id.clone(), j.run.revision))
+                .collect();
+            let mut failure = None;
             match change {
+                Change::Finish(run, revision, result) => {
+                    let job = snap
+                        .records
+                        .iter_mut()
+                        .flat_map(|r| &mut r.runs)
+                        .find(|j| j.run.id == run)
+                        .ok_or("Unknown run")?;
+                    if !permitted(&m) || job.run.revision != revision || job.agent().is_none() {
+                        return Err("Agent step changed".into());
+                    }
+                    // A later compose step can fail after submit has advanced this run.
+                    let saved = job.clone();
+                    if let Err(e) = result.and_then(|text| job.submit(revision, text)) {
+                        *job = saved;
+                        job.events.push(format!(
+                            "Agent failed · {e} · mallee apps resume {id} {run}"
+                        ));
+                        job.run.revision += 1;
+                        failure = Some(e);
+                    }
+                    snap.revision += 1;
+                }
                 Change::Attach(record, link) => {
                     if !m.permissions.contains(&Permission::Engineering) {
                         return Err("Engineering permission required".into());
@@ -257,14 +289,51 @@ impl Registry {
                 params![id, serde_json::to_string(&snap).map_err(err)?],
             )
             .map_err(err)?;
+            let next = snap
+                .jobs()
+                .filter(|j| j.agent().is_some())
+                .map(|j| (j.run.id.clone(), j.run.revision))
+                .find(|pair| !before.contains(pair));
+            if next.is_some() && !permitted(&m) {
+                return Err("Claude permission required".into());
+            }
             tx.commit().map_err(err)?;
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            if let Some((run, rev)) = next
+                && let Err(e) = agent::launch(id, &run, rev)
+            {
+                self.finish(id, run, rev, Err(e))?;
+            }
         }
         if !m.permissions.contains(&Permission::Engineering) {
             for r in &mut snap.records {
                 r.linked.clear();
             }
         }
-        Ok(snap)
+        Ok((m, snap))
+    }
+    pub(super) fn pending(&mut self, app: &str, run: &str, revision: u64) -> Result<Job> {
+        let (m, snap) = self.access(app, None)?;
+        if !permitted(&m) {
+            return Err("Claude permission required".into());
+        }
+        snap.records
+            .into_iter()
+            .flat_map(|r| r.runs)
+            .find(|j| j.run.id == run && j.run.revision == revision && j.agent().is_some())
+            .ok_or("Agent step changed".into())
+    }
+    pub(super) fn finish(
+        &mut self,
+        app: &str,
+        run: String,
+        revision: u64,
+        result: Result<String>,
+    ) -> Result<()> {
+        self.access(app, Some(Change::Finish(run, revision, result)))?;
+        Ok(())
     }
     pub fn attach(&mut self, app: &str, record: &str, folder: &Path, id: String) -> Result<()> {
         if id.len() != 8 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -279,10 +348,10 @@ impl Registry {
         Ok(())
     }
     pub fn read(&mut self, id: &str) -> Result<Snapshot> {
-        self.access(id, None)
+        Ok(self.access(id, None)?.1)
     }
     pub fn act(&mut self, id: &str, action: Action) -> Result<Snapshot> {
-        self.access(id, Some(Change::Act(action)))
+        Ok(self.access(id, Some(Change::Act(action)))?.1)
     }
     pub fn waiting(&mut self) -> Result<Vec<factory::Run>> {
         let mut runs = vec![];
@@ -317,13 +386,18 @@ impl Registry {
             app,
             Some(Change::Answer(key.clone(), pick, reason.into(), screen)),
         )?
+        .1
         .jobs()
         .find(|j| j.run.id == key.run)
         .map(|j| j.run.clone())
         .ok_or_else(|| "Run unavailable".into())
     }
 }
+fn permitted(m: &Manifest) -> bool {
+    m.permissions.contains(&Permission::Claude) && m.permissions.contains(&Permission::Factories)
+}
 enum Change {
+    Finish(String, u64, Result<String>),
     Attach(String, RepositoryRun),
     Act(Action),
     Answer(factory::AskKey, factory::Pick, String, factory::Screen),

@@ -33,6 +33,26 @@ Open Inbox to approve, send back with a reason or stop. Use `mallee apps events 
 
 A compose step produces a text artifact using {title}, {source}, {previous} and {feedback}. A require step checks for literal text in the latest artifact and can return to a previous step at most twice automatically. A worker step persists a pending task for an external worker to read and submit by revision. It never runs a shell command from the manifest. A review step pauses for a person. Immediate steps commit together, so closing the client between requests leaves no partial work. A worker can continue independently of the page. The SDK does not automatically launch a model for a role name.
 
+## Running an agent
+
+Use a signed-in Claude Code CLI with support for safe mode. To have Claude design an app, open Apps → Build an app and run this from another terminal on the same host.
+
+```sh
+mallee apps design 'Create a reading desk with a Claude summarizer and a human review step.'
+```
+
+This sends the current draft source and request to Claude. Mallee validates the returned TOML and saves it only if the draft revision still matches. Inspect the updated preview before installing. Undo restores the previous source.
+
+To run a text task automatically, add `"claude"` alongside `"records"` and `"factories"` in permissions and use `action = "claude"` for the step. Keep `action = "worker"` for external submissions. Existing roles keep their behavior.
+
+```toml
+{ id = "draft", title = "Draft copy", owner = "Writer", action = "claude", text = "Draft an invitation using only the supplied facts." }
+```
+
+Each Claude step uses a fresh tool-free turn in a temporary directory. Starting a run authorizes sending the step instructions, record title and fields, previous artifact, recent events and latest reviewer feedback to Claude. Calls and revisions consume your account allowance. Installation and simulation make no calls. Use the repository factory for tasks requiring a checkout or test commands.
+
+The host saves the run before launching a background process. Results advance the run only while the step revision and permissions still match. Stop cancels the active turn. On failure or interruption, inspect `mallee apps read APP` and use `mallee apps resume APP RUN` to retry the current step. A second driver cannot run the same revision concurrently. A retry after a process crash can repeat a provider call. Each turn times out after five minutes.
+
 ## Shared pages
 
 Declare a page once in mallee.toml or construct the corresponding typed `mallee::apps::Page`. The host builds a View from the installed manifest and the current Snapshot. The two native renderers keep their own search text, selected record ID and unsaved form.
