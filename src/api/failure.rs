@@ -14,11 +14,23 @@ pub enum Kind {
     Broken,
 }
 
+// Only the write itself can make this promise. A later refresh can fail after a successful save.
+pub(super) fn setting_error(message: String) -> String {
+    if describe(&message).0 == Kind::Full {
+        format!("{message}. Nothing was lost so far.")
+    } else {
+        message
+    }
+}
+
 pub fn describe(message: &str) -> (Kind, Option<&'static str>) {
     use Kind::*;
     let text = message.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    let kind = if has(&[
+    // Keep recovery details visible if even the rollback failed.
+    let kind = if has(&["could not restore undo:", "could not remove unused undo:"]) {
+        Broken
+    } else if has(&[
         "no space left on device",
         "disk is full",
         "disk quota exceeded",
@@ -76,7 +88,7 @@ pub fn describe(message: &str) -> (Kind, Option<&'static str>) {
     } else {
         Broken
     };
-    let undo = ["Nothing was sent.", "Nothing was started.", "Undo skipped."]
+    let undo = ["Nothing was sent.", "Nothing was started.", "Undo skipped.", "Nothing was lost so far."]
         .into_iter()
         .find(|p| message.ends_with(p));
     (kind, undo)
@@ -101,6 +113,13 @@ fn legacy_failures_keep_their_message_and_only_confirm_known_outcomes() {
         describe("The agent changed. Nothing was sent."),
         (Conflict, Some("Nothing was sent."))
     );
+    let full = "No space left on device (os error 28)";
+    assert_eq!(
+        describe(&setting_error(full.into())),
+        (Full, Some("Nothing was lost so far."))
+    );
+    let rollback = format!("{full}. Could not restore undo: {full}. Backup in /tmp/example");
+    assert_eq!(describe(&setting_error(rollback)), (Broken, None));
     let old: super::Outcome =
         serde_json::from_str(r#"{"error":{"code":"rejected","message":"Unknown thread"}}"#)
             .unwrap();
