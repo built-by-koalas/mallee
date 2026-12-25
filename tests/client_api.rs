@@ -16,26 +16,29 @@ impl Drop for Client {
 }
 impl Client {
     fn new(root: &Path) -> Self {
+        Self::at(root, root)
+    }
+    fn at(root: &Path, home: &Path) -> Self {
         let mut c = Command::new(env!("CARGO_BIN_EXE_mallee"))
             .arg("api")
             .current_dir(root)
-            .env("HOME", root)
-            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
-            .env("CODEX_HOME", root.join(".codex"))
+            .env("HOME", home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("CODEX_HOME", home.join(".codex"))
             .env(
                 "PATH",
                 std::env::join_paths(
-                    [root.to_owned(), root.join("bin")]
+                    [home.to_owned(), home.join("bin")]
                         .into_iter()
                         .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
                 )
                 .unwrap(),
             )
             .env("SHELL", "/bin/sh")
-            .env("XDG_CONFIG_HOME", root)
-            .env("XDG_DATA_HOME", root)
-            .env("MALLEE_MUX_TMUX_SOCKET", root.join("private"))
-            .env("TMUX_TMPDIR", root)
+            .env("XDG_CONFIG_HOME", home)
+            .env("XDG_DATA_HOME", home)
+            .env("MALLEE_MUX_TMUX_SOCKET", home.join("private"))
+            .env("TMUX_TMPDIR", home)
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .stdout(Stdio::piped())
@@ -577,6 +580,22 @@ fn personal_tools_use_private_state_and_a_real_terminal() {
         c.call(ws(json!({"op":"private_drafts","thread":""}))),
         json!([])
     );
+    use sha2::{Digest, Sha256};
+    let dir = root.join("mallee/terminal-drafts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let name: String = Sha256::digest(format!("{}\0c1", root.display()).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let draft = dir.join(name);
+    std::fs::write(&draft, br#"["private",[]]"#).unwrap();
+    let active = std::fs::File::open(&draft).unwrap();
+    active.try_lock().unwrap();
+    let recover = ws(json!({"op":"private_drafts","thread":"c1"}));
+    assert_eq!(c.call(recover.clone()), json!([]));
+    drop(active);
+    assert_eq!(c.call(recover)[0]["text"], "private");
+    assert!(draft.exists());
     assert!(
         c.request(ws(json!({"op":"helper","agent":"claude","task":"--new"})))
             .get("error")
@@ -677,4 +696,63 @@ fn all_driver_providers_get_a_named_standalone_tab() {
             .get("error")
             .is_some()
     );
+}
+
+#[test]
+fn desk_and_native_terminal_share_the_open_threads_tab() {
+    let (_tmp, root) = project();
+    let slug: String = root
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let home = root.parent().unwrap();
+    let dir = home.join(".claude/projects").join(slug);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = json!({"type":"user","cwd":root,"sessionId":"c1","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"Read the plan"}});
+    std::fs::write(dir.join("c1.jsonl"), format!("{line}\n")).unwrap();
+    let mut a = Client::at(&root, home);
+    let mut b = Client::at(&root, home);
+    let mut desk = |action: Value| a.call(json!({"op":"desk","action":action}));
+    desk(json!({"op":"connect"}));
+    let request =
+        |method: &str, params: Value| json!({"op":"request","method":method,"params":params});
+    let t = "claude:c1";
+    for _ in 0..32 {
+        let ev = desk(json!({"op":"next","wait_ms":400}));
+        if ev["event"] == "home"
+            && ev["threads"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|item| item["thread"] == t))
+        {
+            break;
+        }
+    }
+    let opened = desk(request("open", json!({"thread":t})));
+    assert_eq!(opened["result"], true, "{opened}");
+    let mut ready = false;
+    for _ in 0..40 {
+        let event = desk(json!({"op":"next","wait_ms":250}));
+        if event["event"] == "state" && event["thread"] == t {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready);
+    assert_eq!(desk(request("read", json!({"thread":t})))["result"], true);
+    let mut create = request("terminal_tab", json!({"thread":t,"op":"create"}));
+    create["key"] = json!("create-test-tab");
+    let tabs = desk(create.clone());
+    let id = tabs["result"][0]["id"].clone();
+    assert!(id.is_string(), "{tabs}");
+    let repeat = desk(create);
+    let native = b.term(json!({"op":"screen","tab":id}));
+    let mut end = request("terminal_tab", json!({"thread":t,"op":"end","tab":id}));
+    end["key"] = json!("close-test-tab");
+    let closed = desk(end);
+    assert_eq!(closed["result"], json!([]), "{closed}");
+    assert_eq!(repeat, tabs);
+    assert!(native.is_string());
+    assert_eq!(desk(request("home", json!({})))["result"], true);
+    desk(json!({"op":"close"}));
 }
