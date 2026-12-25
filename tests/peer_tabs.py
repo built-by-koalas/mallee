@@ -15,6 +15,10 @@ def prepare(home, root, binary):
     tools = peer / ".local/bin"
     tools.mkdir(parents=True)
     (tools / "mallee").symlink_to(binary)
+    for provider in ("claude","codex","pi","opencode","agy","grok","gh"):
+        path=tools/provider
+        path.write_text("#!/bin/sh\nexit 1\n")
+        path.chmod(0o700)
     (peer / "config/mallee").mkdir(parents=True)
     (peer / "config/mallee/tui.toml").write_text("new-layout=true\n")
     subprocess.run(["git", "clone", "-q", "--local", str(root), str(dest)], check=True)
@@ -108,6 +112,9 @@ def check(home, binary):
                 assert (dest/"first").read_text()==(dest/"second").read_text()
             term("detach",connection=conn)
             term("close",tab=tab,sure=True)
+        tab=call("open_offer",checkout=str(root),opens=tabs["workspace"])["tab"]
+        until(lambda:"Search" in term("screen",tab=tab) or "New thread" in term("screen",tab=tab))
+        term("close",tab=tab,sure=True)
         assert not any((root/n).exists() for n in ["edited","first","second"])
         print("Remote editor and shell, same process after reconnect, local checkout untouched")
 
@@ -123,6 +130,6 @@ if __name__=="__main__":
         try:
             check(home,Path(sys.argv[1]).resolve())
         finally:
-            for socket in home.rglob("pty-*"):
+            for socket in [*home.rglob("pty-*"), home/"peer/private"]:
                 if socket.is_socket():
                     subprocess.run(["tmux","-S",socket,"kill-server"],check=False,stderr=subprocess.DEVNULL)
