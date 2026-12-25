@@ -215,7 +215,7 @@ impl Strip {
 }
 
 impl App {
-    fn checkout_jobs(&self) -> impl Iterator<Item = &Job> {
+    pub(super) fn checkout_jobs(&self) -> impl Iterator<Item = &Job> {
         let here = self.checkout();
         self.tabs.jobs.iter().filter(move |j| Path::new(&j.run.wt) == here)
     }
@@ -351,6 +351,7 @@ impl App {
 
     /// The tab shown, the one in front, else the one beside the thread.
     fn shown_tab(&self) -> Option<Tab> {
+        if let Some(tab) = self.frame_job() { return Some(tab.clone()); }
         let row = &self.tabs.strip;
         match &row.open[row.active] {
             t @ (Tab::Terminal(_) | Tab::Job(_) | Tab::Preview(_)) => Some(t.clone()),

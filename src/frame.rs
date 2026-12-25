@@ -3,6 +3,7 @@ mod begin;
 mod picker;
 mod focus;
 mod decision;
+mod jobs;
 use mallee::api::{actions::Focus, offers::PaneSide as OfferSide};
 use mallee::api::offers::{Offer, Opens};
 use crate::{App, Overlay, pages, view};
@@ -226,6 +227,8 @@ enum Target {
     Strip(bool),
     Answer(usize),
     SendAnswer,
+    Job(crate::tabs::Tab),
+    JobAction(crate::tabs::Tab, crate::terminals::Act),
     Search,
     Inbox,
     Koala,
@@ -247,6 +250,7 @@ pub(super) struct Window {
     data: Option<Snapshot>,
     focus: focus::State,
     decision: decision::Draft,
+    job: Option<crate::tabs::Tab>,
     hidden: bool,
     opening: Option<String>,
     begun: Option<(String, mallee::api::ThreadKey)>,
@@ -624,6 +628,10 @@ impl App {
             Target::Strip(strip) => self.focus_strip(strip),
             Target::Answer(i) => self.choose_answer(i),
             Target::SendAnswer => self.submit_decision(),
+            Target::Job(tab) => self.show_frame_job(tab),
+            Target::JobAction(tab, action) => {
+                if self.frame_job() == Some(&tab) { self.term_act(action); }
+            }
             Target::Model(id, i) => {
                 if let Some(d) = self.frame.drafts.get_mut(&id) {
                     d.pick(i)
@@ -927,6 +935,8 @@ impl App {
             if let Some(t) = current(&data.panes.right) {
                 self.frame_choose(Target::Close(t.clone()))
             }
+        } else if self.frame.right && matches!(current(&data.panes.right), Some(self::Tab::Page { page: Page::Jobs })) {
+            return self.job_key(key);
         } else {
             return false;
         }
@@ -974,6 +984,7 @@ impl App {
             "workspace.new_worktree" => self.new_conversation(self.checkout().to_string_lossy().into_owned(), true),
             "workspace.mode" => self.frame_mode(),
             "workspace.inbox" => self.frame_choose(Target::Inbox),
+            "workspace.jobs" => self.frame_choose(Target::Tool(Page::Jobs)),
             "workspace.usage" => self.frame_choose(Target::Tool(Page::Usage)),
             "workspace.find" | "pane.commands" => self.open_palette(),
             "pane.all_documents" => self.frame_choose(Target::Add(true)),
@@ -1037,7 +1048,7 @@ impl App {
             "workspace.right_sidebar" => {
                 let open = !self.frame.right;
                 let kind = current(&data.panes.right).and_then(page_kind);
-                let terminal = matches!(current(&data.panes.right), Some(Tab::Terminal { .. }));
+                let terminal = matches!(current(&data.panes.right), Some(Tab::Terminal { .. } | Tab::Page { page: Page::Jobs }));
                 if !open && !self.leave_page() {
                     return;
                 }
@@ -1516,6 +1527,9 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
     let Rect { x, y, width: w, height: h } = area;
     if front && app.frame.picker.as_ref().is_some_and(|p| p.right) {
         return picker::draw(&mut app.frame, f, area);
+    }
+    if matches!(tab, Some(Tab::Page { page: Page::Jobs })) {
+        return jobs::draw(app, f, area, front);
     }
     let body = Rect::new(x + 2, y + 3, w - 4, h - 4);
     if let Some(Tab::Terminal { tab }) = tab

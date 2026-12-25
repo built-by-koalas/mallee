@@ -57,6 +57,7 @@ impl App {
                     ("≡", "Notes", Page::Notes),
                     ("▦", "Apps", Page::Apps),
                     ("⧉", "Designs", Page::Designs),
+                    ("$", "Jobs, servers", Page::Jobs),
                     ("◷", "Usage", Page::Usage),
                 ] {
                     rows.push(Offer {

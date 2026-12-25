@@ -881,6 +881,19 @@ def frame_terminal():
 
 
 @scene
+def frame_jobs():
+    mallee("run", "server", "--", "sh", "-c", "echo ready http://localhost:45678; exec sleep 90", cwd=HOME / "code/sydney")
+    s = new_frame()
+    s.keys("C-z", "j")
+    s.wait("Preview :45678", secs=10)
+    s.shot("frame-jobs")
+    s.keys("Right")
+    s.wait("Enter open in browser", secs=8)
+    s.shot("frame-preview")
+    return s
+
+
+@scene
 def frame_focus():
     s = new_frame()
     s.keys("C-q", "F")

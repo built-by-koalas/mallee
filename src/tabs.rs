@@ -418,6 +418,9 @@ impl App {
 
     pub(super) fn show_tab(&mut self, tab: Tab) {
         if self.mid_comment() || !self.leave_page() { return; }
+        if self.uses_frame() && matches!(tab, Tab::Job(_) | Tab::Preview(_)) {
+            return self.show_frame_job(tab);
+        }
         let tab = match tab {
             Tab::File(path) => Tab::File(mallee::tab::normalize(Path::new(&path)).to_string_lossy().into_owned()),
             tab => tab,
