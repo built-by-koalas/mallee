@@ -39,3 +39,41 @@ Use draft, edit and simulate with the current draft revision. Edit takes an Edit
 Use repository actions list, preview, start and stop for a Git workflow. Pass the complete preview back unchanged to start only after approval. Omit app on repository decisions. On conflicts, resync and ask the user about the current evidence.
 
 The serializable enums in src/api.rs and src/apps/sdk.rs define the wire fields. See tests/client_api.rs for a runnable two-client example. Run cargo test --test client_api --test session_api --test apps in an isolated test environment.
+
+## Streaming clients
+
+Use `mallee api --rpc` for newline-delimited JSON-RPC 2.0 over stdio. Use `mallee api --ws` to keep one shared host for multiple trusted clients. Run it in the workspace, keep its stdin open and read one JSON line from a **private** stdout pipe. The launcher gets a loopback URL and a random token. Send the token alone as the first text frame within five seconds. Wait for the `ready` notification before sending requests. Keep the token out of URLs, logs and storage. The bearer can execute programs as the local user. Only hand it to trusted code. Browser origins must be local HTTP or HTTPS on localhost or 127.0.0.1. Closing launcher stdin ends the host. Each launch has a fresh secret and replay epoch.
+
+Each message is a single JSON object, up to 12 MiB inbound. Use a unique id for every operation and consume notifications even while awaiting replies. Batches are unsupported. The `call` method takes a v1 command directly. The result has the same kind and data fields as v1. A rejected command returns error code -32000. Do not blindly retry writes after transport failure.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"subscribe","params":{"topics":["workspace","workflows","notifications","git","files"]}}
+{"jsonrpc":"2.0","id":2,"method":"call","params":{"op":"agent","provider":"claude"}}
+{"jsonrpc":"2.0","id":3,"method":"call","params":{"op":"terminal","action":{"op":"attach","tab":"TAB_ID","cols":120,"rows":36}}}
+{"jsonrpc":"2.0","id":4,"method":"watch_terminal","params":{"connection":"CONNECTION_ID"}}
+```
+
+### State and recovery
+
+One subscription per connection. Omit topics to receive all. A new subscribe replaces the filter. Use unsubscribe to stop workspace changes. The first `changes` notification has `params.reset` true. Clear subscribed state, apply each entry in `params.updates`, then save `params.position` alongside that state. Each topic replaces its previous value. On reconnect send the saved position as `params.after` in subscribe with the same topics. A current position waits for the next event. Gaps between sequence numbers are normal with filters.
+
+- `workspace` includes tasks, threads, worktrees, tabs, repository runs, recipients and links.
+- `workflows` holds the complete installed app list. Use the run ID to look up a streaming preview in streams. Committed outputs supersede previews.
+- `notifications` contains pending decisions and agent questions. Use the decision key with decide. Open the indicated pane or terminal for an agent prompt and review the current screen before answering.
+- `git` lists dirty paths with branch and head. Null means no Git repository.
+- `files` invalidates relative paths. Request the current listing with `call` and `{"op":"files"}` on rescan. If watching is false, refresh manually. Filesystem events can be coalesced.
+- `unavailable` reports a failed sample. Retain existing data until recovery. `recovered` clears the error.
+
+The host keeps up to 256 updates and 8 MiB of serialized history in memory. A client outside this window, on another epoch or changing filters gets a reset. State is sampled, so intermediate provider tokens and rapid transitions may coalesce. Only emitted state changes are replayable. No client polling is required.
+
+### Terminal and transcript streams
+
+A watched attachment emits `output` with connection, zero-based seq, base64 data and closed. Send writes and resizes via call using their separate input sequence. Detach to stop. Reattach by tab after reconnect and start the emulator with the fresh redraw. Raw PTY bytes and keystrokes are excluded from shared history.
+
+Use `watch_thread` with agent, id and cwd from workspace. Its reply contains thread and turns. For each `turns` notification truncate the array to length from and append turns. This captures edits, tool requests, results and summaries recorded by the provider. A new watch replaces the previous thread. On `thread_unavailable` or reconnect, obtain a new snapshot with watch_thread. Stop with unwatch_thread. For immediate interactive CLI output use watch_terminal.
+
+### Rust and verification
+
+Create one `mallee::api::stream::Feed::open` per workspace. Clone it for each consumer and call subscribe with a topic set and optional position. Receive typed batches with recv on a worker thread. Use Backend for commands. The JSON-RPC Session uses the same feed and its own attachment handles.
+
+Run `cargo test --offline --test stream_api` in an isolated tmux environment. The explicit `live_gatherly_reconnect` ignored test uses signed-in Claude and Codex accounts for two billable turns on a synthetic Book Exchange record. It stops at approval.
