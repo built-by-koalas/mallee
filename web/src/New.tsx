@@ -1,3 +1,4 @@
+import { Opening } from "./ui/Pane.tsx";
 import {disconnected} from "./words.ts";
 import type { ComponentChildren, VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -165,6 +166,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
             </div>
           </div>
           {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); setMine(model); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
+          {frame && starting && at?.agent && <Opening text={`Starting ${at.agent.name}…`}/>}
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
           {dropped !== undefined && <p class="note bad" role="alert">{dropped}</p>}
           {begin.at === "failed" && <p class="note bad" role="alert">{begin.error} Your words are kept.</p>}
