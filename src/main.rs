@@ -17,6 +17,7 @@ mod ask_card;
 mod browser;
 mod cut;
 mod factory_cli;
+mod frame;
 mod grid;
 mod hosted;
 mod in_hand;
@@ -884,6 +885,7 @@ struct App {
     /// the agent followed and its conversation: mallee's core, which the screen shows
     session: mallee::Session,
     tabs: tabs::Tabs,
+    frame: frame::Window,
     /// Only the private tmux host reserves space around its panes.
     host_socket: Option<String>,
     /// ⌃O and ⌃T: tool calls and thinking shown whole
@@ -1233,6 +1235,7 @@ impl App {
         App {
             session,
             tabs: Default::default(),
+            frame: Default::default(),
             host_socket: own_host(),
             opened: Instant::now(),
             repo: String::new(),
@@ -2497,7 +2500,7 @@ impl App {
                 return self.session.note = format!("Cannot switch · draft not saved: {e}");
             }
             let dir = path.to_string_lossy();
-            let hosted = std::env::var_os("TMUX").is_some();
+            let hosted = !self.layout.new_layout && std::env::var_os("TMUX").is_some();
             let agent = thread.as_ref().and_then(|id| mux::panes(&dir).into_iter()
                 .find(|p| p.alive != Some(false) && if p.agent_session.is_empty() { &p.conv == id } else { &p.agent_session == id }));
             if hosted && !anew && review.is_none() {
@@ -7161,6 +7164,7 @@ impl App {
     }
 
     fn mouse(&mut self, m: MouseEvent) {
+        if self.frame_mouse(m) { return; }
         // (a click beside it would take away what can't be shown again)
         if self.address.is_some() { return; }
         let card = self.sub_card.clone();
@@ -7686,6 +7690,7 @@ impl App {
         if self.tabs_listed() { return self.tab_list_key(key); }
         if self.halting.is_some() { return self.halt_key(key); }
         if self.stop.is_some() { return self.stop_key(key); }
+        if self.frame_key(key) { return; }
         if std::mem::take(&mut self.prefix) {
             if !self.keys.starts_panes(key) {
                 if !(key.modifiers - KeyModifiers::SHIFT).is_empty() { return; }
@@ -9238,6 +9243,7 @@ fn run() -> Result<(), String> {
         } else {
             cmd.current_dir(path).arg("--here");
         }
+        if app.frame.begin && thread.is_none() && review.is_none() { cmd.arg("--new"); }
         if let Some(id) = thread { cmd.args(["--thread", &id]); }
         if let Some(slug) = review { cmd.args(["--review", &slug]); }
         let why = cmd.exec();
@@ -9407,6 +9413,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         app.goes_on();
         app.drain();
         app.goes_on();
+        app.frame_tick();
         app.page_tick();
         if pages::factory::turn(app) { app.session.dirty = true; }
         if app.picking {

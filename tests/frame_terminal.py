@@ -1,0 +1,76 @@
+"""Exercise the opt-in terminal frame. Run with python3 tests/frame_terminal.py target/debug/mallee."""
+import os
+from pathlib import Path
+import sys
+
+os.environ["MALLEE_SCREENS_TEXT"] = "1"
+os.environ["MALLEE_SCREENS_SIZE"] = "200x50"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "design"))
+import screens as ui
+
+
+def play():
+    ui.make_home()
+    screen = ui.new_frame()
+    try:
+        def resize(width, height):
+            ui.tmux("resize-window", "-t", screen.name, "-x", str(width), "-y", str(height))
+
+        def wait(text, gone=None):
+            return screen.wait(text, gone, secs=8)
+
+        wait("PROJECTS")
+        screen.keys("C-z", "b")
+        wait("Both tests pass", "PROJECTS")
+        screen.keys("C-q", "e")
+        wait("j k move")
+        screen.keys("Escape", "C-z", "l")
+        wait("THREADS")
+        screen.keys("C-z", "p")
+        wait("PROJECTS")
+        screen.keys("C-z", "i")
+        assert "Both tests pass" in wait("Esc back to the agent")
+        for width, height in [(120, 30), (80, 30)]:
+            resize(width, height)
+            wait("Esc back to the agent", "Both tests pass")
+        screen.keys("Escape")
+        wait("Both tests pass", "Esc back to the agent")
+        screen.keys("C-z", "e")
+        wait("PROJECTS", "Both tests pass")
+        screen.keys("Escape", "C-z", "i", "j", "j", "Enter")
+        wait("Apps")
+        resize(200, 50)
+        assert "Apps" in wait("Both tests pass")
+        resize(59, 17)
+        wait("Make the window at least 60 by 18.")
+        resize(200, 50)
+        assert "Apps" in wait("Both tests pass")
+        screen.keys("Escape")
+        wait("Both tests pass", "Esc back to the agent")
+        screen.keys("C-z", "i")
+        wait("Esc back to the agent")
+        assert "Apps" in screen.text().splitlines()[0], screen.text()
+        # A real SGR press and release inside this fixture's private outer pty.
+        def click(x, y):
+            ui.tmux("send-keys", "-t", screen.name, "-l", f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+
+        click(5, 45)
+        wait("Notes ×")
+        click(5, 46)
+        wait("Apps ×")
+        first = screen.text().splitlines()[0]
+        click(first.rindex("×") + 1, 1)
+        wait("Notes ×", "Apps ×")
+        print("Frame grouping, resize, reopen and mouse controls passed")
+    finally:
+        screen.close()
+
+
+if __name__ == "__main__":
+    with ui.TEMP:
+        try:
+            play()
+        finally:
+            for socket in [*ui.ROOT.glob("tmux-*/mallee-ui-*"), ui.SOCK, ui.HOME / "private.sock"]:
+                if socket.is_socket():
+                    ui.sh("tmux", "-S", str(socket), "kill-server", env=ui.env(), check=False)

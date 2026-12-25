@@ -138,7 +138,7 @@ def agents():
     (HOME / "bin/claude").write_text(r'''#!/bin/sh
 sid=""
 while [ $# -gt 0 ]; do case "$1" in --session-id|--resume|-r) sid="$2"; shift;; esac; shift; done
-[ -n "$sid" ] && tmux set -p -t "$TMUX_PANE" @mallee_session "$sid"
+[ -n "$sid" ] && tmux -S "$MALLEE_MUX_TMUX_SOCKET" set -p -t "$TMUX_PANE" @mallee_session "$sid"
 printf '\n \033[38;5;173m✻\033[0m Welcome to \033[1mClaude Code\033[0m\n\n   /help for help, /status for your current setup\n\n   cwd: ~%s\n\n' "${PWD#$HOME}"
 printf ' \033[38;5;246m> \033[0mmake an empty search return nothing, and test it\n\n'
 printf ' \033[38;5;173m●\033[0m Update(src/search.js)\n   └  Updated src/search.js with 2 additions\n\n'
@@ -821,6 +821,36 @@ def right_sidebar():
 # each page's scenes are in a file of their own beside this one, written as if they stood here
 for more in sorted(Path(__file__).resolve().parent.glob("scenes_*.py")):
     exec(compile(more.read_text(), more, "exec"))
+
+
+def new_frame():
+    settings = HOME / "config/mallee/tui.toml"
+    settings.write_text("new-layout = true\n")
+    projects = HOME / "config/mallee/projects"
+    projects.write_text(f"{SHOP}\n")
+    for name in ("codex", "pi", "opencode", "agy", "grok"):
+        agent = HOME / "bin" / name
+        if not agent.exists():
+            agent.write_text("#!/bin/sh\nexit 1\n")
+            agent.chmod(0o755)
+    s = Screen(HOME / "code/sydney", "claude", "--thread", "a1b2c3d4-fix-empty")
+    s.wait("Both tests pass", secs=15)
+    s.wait("Empty search", secs=10)
+    return s
+
+@scene
+def frame_agent():
+    s = new_frame()
+    s.shot("frame-agent")
+    return s
+
+@scene
+def frame_tools():
+    s = new_frame()
+    s.keys("C-z", "i")
+    s.wait("Esc back to the agent", secs=6)
+    s.shot("frame-tools")
+    return s
 
 
 def main():

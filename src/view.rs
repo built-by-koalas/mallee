@@ -3318,6 +3318,26 @@ pub(crate) fn parts(note: &str, room: usize) -> &str {
 /// out whole, the least important first; who waits on you and the agent always stay.
 fn resting(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16) {
     let width = |s: &[Span]| s.iter().map(Span::width).sum::<usize>() as u16;
+    if app.layout.new_layout {
+        let (agent,_) = controls(app,w);
+        let right=width(&agent).min(w);
+        put(frame,x+w-right,y,right,Line::from(agent));
+        let mut at=x;
+        if app.layout.hints {
+            for (keys,description) in [("up","look back"),("esc","move around"),("prefix n","next tab"),("ctrl-z","menu"),("prefix","panes"),("ctrl-k","find")] {
+                if keys=="esc" && !app.layout.vim_keys {continue}
+                let text=if keys=="prefix" {
+                    let Some(prefix)=app.keys.pane_prefix() else {continue};
+                    format!("{} {description}",crate::keys::label(prefix))
+                }else{app.keys.hint(keys,description)};
+                let n=Span::raw(&text).width() as u16;
+                if at+n+2>x+w-right {break}
+                put(frame,at,y,n,Line::styled(text,HOME_META));
+                at+=n+2;
+            }
+        }
+        return
+    }
     let waiting = app.dash_rows().iter().filter(|r| r.needs_you() && r.state == "asks").count();
     let key = |binding: &str, label: &str| {
         let text = app.keys.hint(binding, label);
@@ -6039,6 +6059,9 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
     if app.overlay == Overlay::NewWorktree { return new_wt_card(app, frame); }
     if app.page.is_none() && let Some(says) = opening(app) {
         return loading_screen(frame, &says);
+    }
+    if app.uses_frame() {
+        return crate::frame::draw(app, frame);
     }
     crate::right::draw(app, frame);
 }
