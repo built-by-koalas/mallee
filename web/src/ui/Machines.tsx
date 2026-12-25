@@ -4,6 +4,7 @@ import type {World} from "../world.ts";
 import type {Places} from "../wire.ts";
 import {nameOf} from "../list.ts";
 import {failureText} from "../words.ts";
+import {clock} from "../stop/words.ts";
 import {Opening} from "./Pane.tsx";
 
 export function Machines({world,does,add,up}:{world:World;does:Does;add:()=>void;up:boolean}){
@@ -39,7 +40,7 @@ export function Machines({world,does,add,up}:{world:World;does:Does;add:()=>void
           <span aria-hidden="true">{online?"●":"○"}</span>
           <strong>{name}</strong>
           <span class="machine-folders">{machine.projects.map(p=>p.name).join(", ")}</span>
-          <span>{online?threads.length+(threads.length===1?" thread":" threads"):machine.state==="connecting"?"Connecting…":"No answer"}</span>
+          <span>{online?threads.length+(threads.length===1?" thread":" threads"):machine.state==="connecting"?"Connecting…":machine.offline_since!==undefined?"No answer since "+clock(machine.offline_since*1000):"No answer"}</span>
         </button>
         {open&&<div class="machine-detail">
           {machine.projects.map(project=><button key={project.id} disabled={!online}

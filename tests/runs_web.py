@@ -56,6 +56,12 @@ def prepare():
     if os.getenv("BUILD_MODE")=="first":
         return empty_home()
     ui.make_home()
+    if os.getenv("BUILD_MODE")=="states":
+        ssh=ui.HOME/"bin/ssh"
+        assert " " not in str(ssh)
+        ssh.write_text("#!/bin/sh\nexit 255\n")
+        ssh.chmod(0o700)
+        (ui.HOME/"config/mallee/runtimes.json").write_text('[{"name":"attic","ssh":"attic.invalid"}]')
     (ui.HOME/"bin/claude").write_text(CLAUDE)
     pi = ui.HOME/"bin/pi"
     pi.write_text("""#!/bin/sh
