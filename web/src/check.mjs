@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","states","first"].includes(process.env.BUILD_MODE)){
+  if(["around","game","states","first","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -115,6 +115,28 @@ if (process.env.FRAME_URL) {
       const marker=process.env.PROJECT+"/popup-result";
       const pop=p.locator(".popup-card");
       const probe=pop.getByRole("button",{name:/probe/});
+      if(process.env.BUILD_MODE==="paired-settings"){
+        await box.waitFor();
+        await chord(",");
+        const settings=p.getByRole("dialog",{name:"Settings"});
+        await settings.getByRole("textbox").fill("notices.asks");
+        const ask=settings.getByRole("switch",{name:"Questions"});
+        await ask.waitFor();
+        assert.equal(await ask.getAttribute("aria-checked"),"true");
+        const {writeFileSync}=await import("node:fs");
+        writeFileSync(process.env.PROJECT+"/browser-time",String(Date.now()));
+        await ask.click();
+        const changed=on=>p.waitForFunction(v=>document.querySelector('[aria-label="Questions"][role=switch]')?.getAttribute("aria-checked")===v,on,{timeout:3000});
+        await changed("false");
+        await changed("true");
+        const elapsed=Date.now()-Number(readFileSync(process.env.PROJECT+"/terminal-time","utf8"));
+        console.log("Terminal to Chrome",elapsed,"ms");
+        assert(elapsed<1000);
+        await shot("paired");
+        assert.deepEqual(errors,[]);
+        await browser.close();
+        process.exit(0);
+      }
       if(process.env.BUILD_MODE==="states"){
         await box.waitFor();
         const lost=p.getByText("Not connected. Your words are kept. Trying again…",{exact:true});
