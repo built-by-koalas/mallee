@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from frame_terminal import ui
 from words_terminal import CLAUDE
 
@@ -111,7 +112,29 @@ def play():
             env.pop("FRAME_RUNS")
             env.update(FRAME_STORY="1",FRAME_PANES="1",FRAME_SHELL="1")
         play = ["node","web/src/check.mjs"]
-        if env["BUILD_MODE"]=="shared":
+        if env["BUILD_MODE"]=="paired-settings":
+            screen.keys("C-z",",")
+            screen.wait("Sidebar side",secs=8)
+            screen.keys("lit:notices.asks")
+            screen.wait("‹ on ›",secs=6)
+            with subprocess.Popen(play,env=env) as browser:
+                try:
+                    deadline=time.monotonic()+22
+                    while "‹ off ›" not in screen.text():
+                        assert browser.poll() is None and time.monotonic()<deadline,screen.text()
+                        time.sleep(.02)
+                    elapsed=time.time_ns()//1_000_000-int((root/"browser-time").read_text())
+                    print("Chrome to terminal",elapsed,"ms")
+                    assert elapsed<1000
+                    screen.shot("terminal-off")
+                    (root/"terminal-time").write_text(str(time.time_ns()//1_000_000))
+                    screen.keys("Right",pause=0)
+                    screen.wait("‹ on ›",secs=4)
+                    assert browser.wait(timeout=15)==0
+                finally:
+                    if browser.poll() is None:
+                        browser.terminate()
+        elif env["BUILD_MODE"]=="shared":
             screen.keys("C-z","e","G","Up","Up","Up","Enter")
             screen.wait("2 steps",secs=10)
             screen.keys("Enter")
