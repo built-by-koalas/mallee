@@ -22,6 +22,7 @@ pub(super) struct Panel {
     results: Vec<find::Row>,
     undo: bool,
     error: Option<String>,
+    save_error: Option<String>,
     reply: Option<mpsc::Receiver<Result<Reply, String>>>,
     writing: bool,
     retry: Option<(String, String)>,
@@ -77,10 +78,12 @@ impl App {
         let Some(p) = &mut self.frame.panel else {
             return;
         };
-        p.retry = match &cmd {
-            Command::Set { id, value } if p.editing.is_none() => Some((id.clone(), value.clone())),
-            _ => None,
-        };
+        if matches!(cmd, Command::Set { .. } | Command::UndoSetting) {
+            p.retry = match &cmd {
+                Command::Set { id, value } if p.editing.is_none() => Some((id.clone(), value.clone())),
+                _ => None,
+            };
+        }
         p.writing = matches!(cmd, Command::Set { .. } | Command::UndoSetting);
         let (tx, rx) = mpsc::channel();
         p.reply = Some(rx);
@@ -109,16 +112,17 @@ impl App {
             p.reply = None;
             let wrote = std::mem::take(&mut p.writing);
             self.session.dirty = true;
-            if p.refresh.is_none() {
+            if wrote || p.refresh.is_none() {
                 match result {
                     Ok(Reply::Settings {
                         pages,
                         problem,
                         can_undo,
                     }) => {
-                        p.retry = None;
                         p.error = problem;
                         if wrote {
+                            p.retry = None;
+                            p.save_error = None;
                             p.editing = None;
                         }
                         if wrote && !p.input.text.is_empty() {
@@ -136,7 +140,7 @@ impl App {
                         }
                     }
                     Err(e) if wrote => {
-                        p.error = Some(
+                        p.save_error = Some(
                             if mallee::api::failure::describe(&e).0
                                 == mallee::api::failure::Kind::Full
                             {
@@ -189,7 +193,7 @@ impl App {
         let Some(p) = &mut self.frame.panel else {
             return false;
         };
-        if !p.writing {
+        if !p.writing || p.editing.is_none() {
             p.field().insert(&text.replace(['\r', '\n'], " "));
             if p.editing.is_none() {
                 p.changed()
@@ -204,7 +208,8 @@ impl App {
             return false;
         };
         self.session.dirty = true;
-        if p.writing {
+        // Keep filter input responsive during a save, without starting a second write.
+        if p.writing && (p.editing.is_some() || !matches!(key.code, Char(_) | Backspace | Delete | Home | End)) {
             return true;
         }
         if key.code == Esc {
@@ -386,7 +391,7 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
     }
     let mut y0 = y + 3;
     p.tabs.clear();
-    if let Some(message) = &p.error {
+    if let Some(message) = p.save_error.as_ref().or(p.error.as_ref()) {
         line(f, x + 2, y0, w - 4, message, view::HOME_TEXT.bold());
         y0 += 1;
     }
@@ -484,7 +489,7 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
     if p.count() == 0
         && p.reply.is_none()
         && (p.settings || p.refresh.is_none())
-        && p.error.is_none()
+        && p.error.is_none() && p.save_error.is_none()
     {
         line(f, x + 3, y0, w - 6, "Nothing matches.", view::HOME_META)
     }
