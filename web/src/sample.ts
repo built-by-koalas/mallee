@@ -1222,6 +1222,7 @@ function sampleUsage(kind: Kind, days: number, by: readonly UsageBy[], counted =
     used = claudeThreads;
   }
   return {
+    askable: ["agy", "grok", "opencode"],
     as_of: asOf,
     days,
     by: [...by],

@@ -368,3 +368,5 @@ Send `{"op":"looks","thread":"<id>"}` on focus and when the visible conversation
 Subscribe to `notifications` for live changes. Its `notifications` update still lists pending prompts. A `news` update contains new events only, never a reset or reconnect backlog. Each event carries id, what (asks, failed or done), who, title, project, opens (a tab) and at (Unix seconds). Use id for deduplication. Open the tab to read the current prompt before answering. The first observation is quiet. For a request/reply session or browser stream, call `news` periodically on the same session instead. The first call establishes the baseline.
 
 Only the last active window gets the event. A displayed thread, a muted thread or a helper finishing stays quiet. A helper asking still counts. A run question has the Inbox ID and opens its step. Keep title inside Mallee. For an outside notification use only who and the event kind, and only if notices.out is on.
+
+With New layout on, usage includes the askable provider names and a reason for each missing limit, even before the first count. Render Ask only for those names.

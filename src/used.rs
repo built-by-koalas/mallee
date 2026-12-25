@@ -20,10 +20,18 @@ pub(crate) fn report(days: u32, mut by: Vec<By>) -> Result<Value, String> {
             let _ = usage::answer(30, &[], &usage::Own::default());
         });
     }
-    let ans = crate::used::so_far(days, &by).map_err(|e| format!("Couldn't read usage: {e}"))?;
+    let mut ans = crate::used::so_far(days, &by).map_err(|e| format!("Couldn't read usage: {e}"))?;
+    let layout=crate::api::side::enabled();
+    if layout {
+        // Before the first count there are no rows, including providers that need an explicit Ask.
+        for &name in mallee_threads::AGENTS {
+            if !ans.agents.iter().any(|a|a.name==name) {ans.agents.push(unreported(name));}
+        }
+    }
     let mut told = serde_json::to_value(&ans).map_err(|e| e.to_string())?;
     told["cache_summary"] = ans.cache_summary().into();
     told["asking"] = usage::asking().into();
+    if layout {told["askable"]=serde_json::json!(usage::ASKED);}
     if let Some(hint) = crate::status_line::hint() { told["claude_hint"] = hint.into(); }
     Ok(told)
 }
@@ -35,11 +43,15 @@ pub(crate) fn limits(agent: &str, ask: bool) -> Result<Value,String> {
         if !usage::ask_one(agent) { return Err("Could not start the limit check. Try again shortly.".into()); }
     }
     let report = so_far(1,&[]).map_err(|e|e.to_string())?;
-    let row = report.agents.into_iter().find(|a| a.name==agent).unwrap_or_else(|| Agent {
+    let row = report.agents.into_iter().find(|a| a.name==agent).unwrap_or_else(|| unreported(agent));
+    serde_json::to_value(row).map_err(|e|e.to_string())
+}
+
+fn unreported(agent:&str)->Agent {
+    Agent {
         name:agent.into(), plans:vec![], limits:vec![], ask_failed:None,
         limits_why: Some(if usage::ASKED.contains(&agent) {"Not asked yet"} else {"No limits reported"}.into())
-    });
-    serde_json::to_value(row).map_err(|e|e.to_string())
+    }
 }
 
 /// The order agents appear in the limits list, matching the approved design.
