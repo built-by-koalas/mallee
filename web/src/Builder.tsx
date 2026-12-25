@@ -19,6 +19,7 @@ export function Builder({ask,up,threads,add}:Props) {
   const [selected,choose]=useState("");
   const [sample,setSample]=useState<Record<string,string>>({});
   const [review,grant]=useState(false);
+  const [discard,askDiscard]=useState(false);
   const dirty=draft && text!==draft.source;
   function receive(d:AppDraft) {
     if (d.preview.id !== draft?.preview.id) {
@@ -28,7 +29,7 @@ export function Builder({ask,up,threads,add}:Props) {
       const fields = new Set(d.preview.pages.flatMap(p => p.fields));
       setSample(values => Object.fromEntries(Object.entries(values).filter(([key]) => fields.has(key))));
     }
-    show(d); type(d.source); grant(false); tell("");
+    show(d); type(d.source); grant(false); askDiscard(false); tell("");
   }
   useEffect(()=>{
     if(!up)return;
@@ -77,12 +78,17 @@ export function Builder({ask,up,threads,add}:Props) {
           <section class="app-data">
             {add ? <button class="b" onClick={()=>add(draft.guide+"\nEdit page "+page.id+" in draft revision "+draft.revision+". ")}>Add page context to agent message</button>
               : <details><summary>Build with an agent</summary>{threads.map(t=><p key={t.id}><Go to={{at:"build",thread:t.id}}>{t.title}</Go></p>)}<Go class="b" to={{at:"new"}}>New thread</Go></details>}
-            <label>App source<textarea rows={17} spellcheck={false} value={text} disabled={busy} onInput={e=>{type(e.currentTarget.value);grant(false);}} /></label>
+            <label>App source<textarea rows={17} spellcheck={false} value={text} disabled={busy} onInput={e=>{type(e.currentTarget.value);grant(false);askDiscard(false);}} /></label>
             <div class="app-tools">
               <button class="b pri" disabled={busy||!dirty||!up} onClick={()=>void edit({op:"save",source:text})}>Save draft</button>
               <button class="b" disabled={locked} onClick={()=>void edit({op:"undo"})}>Undo edit</button>
-              <button class="b" disabled={busy} onClick={()=>void edit()}>Reload draft</button>
+              {!discard && <button class="b" disabled={busy||!up} onClick={()=>dirty ? askDiscard(true) : void edit()}>Reload draft</button>}
             </div>
+            {discard && <div class="app-tools" role="group" aria-label="Discard unsaved edits">
+              <p>Reloading the saved draft will discard your unsaved edits.</p>
+              <button class="b" onClick={()=>askDiscard(false)}>Keep editing</button>
+              <button class="b risk" disabled={busy||!up} onClick={()=>void edit()}>Discard and reload</button>
+            </div>}
             <details><summary>Source changes</summary><pre>{draft.original.split("\n").filter(l=>l&&!text.split("\n").includes(l)).map(l=>"- "+l+"\n")}{text.split("\n").filter(l=>l&&!draft.original.split("\n").includes(l)).map(l=>"+ "+l+"\n")}</pre></details>
             {draft.error && <p role="alert">Showing last valid preview. {draft.error}</p>}
             <p>Permissions · {m.permissions.join(", ")}. Installation saves the definition. No commands or agents start.</p>

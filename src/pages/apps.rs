@@ -267,11 +267,12 @@ impl Apps {
         } else {
             "No matches · Esc to clear"
         };
+        let records = m.permissions.contains(&Permission::Records);
         let wide = area.width >= 88
             && area.height >= 12
             && self.form.is_none()
             && self.pending.is_none()
-            && m.permissions.contains(&Permission::Records);
+            && records;
         let mut area = area;
         if wide {
             let [list, body] =
@@ -332,12 +333,14 @@ impl Apps {
         if !self.error.is_empty() {
             lines.push(Line::from(self.error.clone()).red());
         }
-        if !p.text.is_empty() {
-            lines.push(Line::from(p.text.clone()));
-        }
+        lines.extend(p.text.lines().map(Line::from));
         let wrap = Wrap { trim: false };
         let mut cursor = None;
-        if let Some(form) = &self.form {
+        if !records {
+            if p.text.is_empty() {
+                lines.push(Line::from("This page is empty.").dark_gray());
+            }
+        } else if let Some(form) = &self.form {
             lines.push(
                 Line::from(if form.version.is_some() {
                     "Edit record"
@@ -544,7 +547,7 @@ impl Apps {
             }
         }
         let block = Paragraph::new(lines);
-        if self.detail || wide || self.form.is_some() {
+        if !records || self.detail || wide || self.form.is_some() {
             let block = block.wrap(wrap);
             let height = usize::from(area.height);
             let offset = if let Some(end) = cursor {
@@ -651,8 +654,9 @@ impl Apps {
             return Did::Kept;
         }
         let m = &self.apps[self.at];
+        let records = m.permissions.contains(&Permission::Records);
         match key {
-            KeyCode::Char('n' | 'e') if m.permissions.contains(&Permission::Records) => {
+            KeyCode::Char('n' | 'e') if records => {
                 if key == KeyCode::Char('e') && self.row().is_none() {
                     return Did::Kept;
                 }
@@ -709,12 +713,12 @@ impl Apps {
                 self.page = (self.page + 1) % m.pages.len();
                 self.scroll = 0;
             }
-            KeyCode::Down if self.detail => self.scroll = self.scroll.saturating_add(1),
-            KeyCode::Up if self.detail => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down if self.detail || !records => self.scroll = self.scroll.saturating_add(1),
+            KeyCode::Up if self.detail || !records => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Down => self.seek(1),
             KeyCode::Up => self.seek(-1),
             KeyCode::Enter if self.row().is_some() => self.detail = true,
-            KeyCode::Char('/') => {
+            KeyCode::Char('/') if records => {
                 self.detail = false;
                 self.searching = true;
             }
@@ -864,7 +868,19 @@ impl Page for Apps {
         )
     }
     fn hints(&self, app: &App) -> (Line<'static>, Line<'static>) {
-        let hints: &[(&str, &str)] = if self.searching {
+        let hints: &[(&str, &str)] = if self.apps.is_empty() {
+            &[("b", "build")]
+        } else if !self.apps[self.at]
+            .permissions
+            .contains(&Permission::Records)
+        {
+            &[
+                ("b", "build"),
+                ("←→", "app"),
+                ("tab", "page"),
+                ("↑↓", "scroll"),
+            ]
+        } else if self.searching {
             &[("enter", "filter"), ("esc", "clear")]
         } else if self.form.is_some() {
             &[("tab", "field"), ("enter", "save"), ("esc", "cancel")]

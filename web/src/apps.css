@@ -106,3 +106,17 @@
   .app-panel article > section { margin-top:16px; padding-top:12px; }
   .app-data dl,.flow-caption,.app-result { margin-top:12px; }
 }
+.app-library-head { justify-content:space-between; margin-bottom:20px; }
+.app-library-head h2 { font-size:var(--title); font-weight:600; }
+.app-library { margin-top:16px; }
+.app-library a { display:flex; gap:16px; align-items:center; padding:16px 12px; border-top:1px solid var(--line); color:var(--t1); }
+.app-library a:hover { background:var(--hov); }
+.app-initial { display:grid; place-items:center; flex:none; width:40px; height:40px; border-radius:10px; background:var(--tint-s); color:var(--tint-t); font-size:var(--title); font-weight:600; }
+.app-library a > span:nth-child(2) { flex:1; min-width:0; }
+.app-library small,.app-count { display:block; font-size:var(--small); color:var(--t3); }
+.app-count { white-space:nowrap; }
+.app-document { white-space:pre-wrap; max-width:72ch; font-size:var(--read); line-height:var(--read-l); }
+@container (max-width:440px) {
+  .app-library a { padding-inline:0; gap:12px; }
+  .app-count { display:none; }
+}

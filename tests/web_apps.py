@@ -9,8 +9,22 @@ from tui_terminal import BIN, Terminal
 def notebook(browser: Browser, m: Mallee) -> None:
     subprocess.run([BIN, "apps", "install", ROOT / "examples/apps/notebook", "--grant"],
                    cwd=m.repo, env=m.env, check=True, stdout=subprocess.PIPE)
+    guide = m.home / "guide"
+    guide.mkdir()
+    (guide / "mallee.toml").write_text(
+        'version=1\nid="guide"\nname="Member guide"\nentry="home"\npermissions=[]\nfactories=[]\n'
+        '[[pages]]\nid="home"\ntitle="Welcome"\ntext="Bring your library card."')
+    subprocess.check_output([BIN, "apps", "install", guide, "--grant"], cwd=m.repo, env=m.env)
+    (m.home / "config/mallee/tui.toml").write_text("sidebar-open = true\n")
+    t = Terminal(m.home, "guide", cwd=m.repo)
+    t.click("Apps")
+    t.expect("Bring your library card.", absent="No records")
     with window(browser, m) as w:
         page = w.page
+        page.get_by_role("link", name="Apps", exact=True).click()
+        page.get_by_role("link", name="Member guide").click()
+        expect(page.get_by_text("Bring your library card.")).to_be_visible()
+        expect(page.get_by_role("button",name="New record")).to_have_count(0)
         page.get_by_role("link", name="Apps", exact=True).click()
         page.get_by_role("link", name="Notebook").click()
         page.get_by_role("link", name="Reports").click()
@@ -91,6 +105,14 @@ def builder(browser: Browser, m: Mallee) -> None:
         subprocess.run([BIN,"apps","save",str(d["revision"])],input=source,text=True,
                        env=m.env,cwd=m.repo,check=True,stdout=subprocess.PIPE)
         expect(page.get_by_role("heading", name="Lab · Sample preview")).to_be_visible()
+        unsaved = source + "\n# Keep this edit"
+        page.get_by_label("App source").fill(unsaved)
+        page.get_by_role("button", name="Reload draft").click()
+        page.get_by_role("button", name="Keep editing").click()
+        expect(page.get_by_label("App source")).to_have_value(unsaved)
+        page.get_by_role("button", name="Reload draft").click()
+        page.get_by_role("button", name="Discard and reload").click()
+        expect(page.get_by_label("App source")).to_have_value(source)
         page.get_by_label("App source").fill(source.replace('actions = ["summarize"]','actions = ["missing"]'))
         page.get_by_role("button", name="Save draft").click()
         expect(page.get_by_text("Showing last valid preview", exact=False)).to_be_visible()
