@@ -343,35 +343,7 @@ fn document_history_links_and_stale_edits() {
 
 #[test]
 fn workspace_client_drives_checkout_board_memory_and_job() {
-    let tmp = tempfile::Builder::new()
-        .prefix("ma-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let root = tmp.path().canonicalize().unwrap().join("project");
-    std::fs::create_dir(&root).unwrap();
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec![
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "init",
-        ],
-    ] {
-        assert!(
-            Command::new("git")
-                .args(args)
-                .current_dir(&root)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    let (_tmp, root) = project();
     let mut c = Client::new(&root);
     let ws = |a: Value| json!({"op":"workspace","action":a});
     std::fs::write(root.join("story.txt"), "opening\n").unwrap();
@@ -431,4 +403,68 @@ fn workspace_client_drives_checkout_board_memory_and_job() {
     assert!(c.call(job("logs")).to_string().contains("job-output"));
     c.call(job("clear"));
     assert_eq!(c.call(ws(json!({"op":"jobs"}))), json!([]));
+}
+
+fn project() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::Builder::new()
+        .prefix("ma-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    (tmp, root)
+}
+#[test]
+fn review_finding_survives_a_second_client() {
+    let (_tmp, root) = project();
+    std::fs::write(root.join("story.txt"), "Hello\n").unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "story.txt"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut c = Client::new(&root);
+    let opened = c.call(json!({"op":"review","action":{"op":"open","target":"worktree"}}));
+    let review = |a: Value| json!({"op":"review","slug":opened["slug"],"action":a});
+    c.call(review(
+        json!({"op":"add","finding":{"file":"story.txt","line":1,"body":"question: greeting?"}}),
+    ));
+    let mut other = Client::new(&root);
+    let state = other.call(review(json!({"op":"state"})));
+    let id = &state["threads"][0]["id"];
+    assert!(id.is_string(), "{state}");
+    other.call(review(json!({"op":"reply","id":id,"words":"Yes"})));
+    let state = c.call(review(json!({"op":"state"})));
+    assert_eq!(state["threads"][0]["posts"].as_array().unwrap().len(), 2);
+    assert!(
+        c.request(review(json!({"op":"reply","id":"missing","words":"oops"})))
+            .get("error")
+            .is_some()
+    );
 }

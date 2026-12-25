@@ -12,6 +12,7 @@ fn err(e: impl ToString) -> String {
     e.to_string()
 }
 pub mod documents;
+pub mod review;
 pub mod rpc;
 pub mod stream;
 pub mod workspace;
@@ -20,6 +21,7 @@ const METHODS: &[&str] = &[
     "hello",
     "desk",
     "workspace",
+    "review",
     "note",
     "design",
     "sync",
@@ -49,6 +51,10 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Hello,
+    Review {
+        slug: Option<String>,
+        action: review::Action,
+    },
     Workspace {
         action: workspace::Action,
     },
@@ -265,6 +271,7 @@ pub struct Changes {
 pub enum Reply {
     Hello { methods: Vec<String>, version: u32 },
     Desk(serde_json::Value),
+    Review(serde_json::Value),
     Workspace(serde_json::Value),
     Document(serde_json::Value),
     Changes(Box<Changes>),
@@ -406,6 +413,9 @@ impl Backend {
             }
             Command::Note { mine, action } => Reply::Document(action.execute(&self.root, mine)?),
             Command::Design { action } => Reply::Document(action.execute(&self.root)?),
+            Command::Review { slug, action } => {
+                Reply::Review(action.execute(&self.root, slug).map_err(err)?)
+            }
             Command::Workspace { action } => Reply::Workspace(action.execute(&self.root)?),
             Command::Hello => Reply::Hello {
                 methods: METHODS.iter().map(|s| s.to_string()).collect(),

@@ -47,7 +47,7 @@ fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> s
 }
 
 /// A review's state: what it is of, its files, its findings, its reading path, its verdict and gates.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
     #[serde(deserialize_with = "nullable")]
@@ -81,7 +81,7 @@ pub struct State {
 }
 
 /// What a review is of: the working tree, a range of commits, or a pull request.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Target {
     /// worktree, range or pr
@@ -94,7 +94,7 @@ pub struct Target {
     pub worktree: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct File {
     pub path: String,
@@ -111,7 +111,7 @@ pub struct File {
 }
 
 /// A finding and what was said on it.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Thread {
     pub id: String,
@@ -266,7 +266,7 @@ impl Thread {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Post {
     pub author: String,
@@ -278,7 +278,7 @@ pub struct Post {
 }
 
 /// A stop on the reading path.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Stop {
     #[serde(deserialize_with = "nullable")]
@@ -296,7 +296,7 @@ pub struct Stop {
     pub detached: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Verdict {
     /// approve, changes, comment, or empty
@@ -314,7 +314,7 @@ pub struct Verdict {
 }
 
 /// What must hold before merging (.mallee/gates.md), and what was judged of it.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Gate {
     pub name: String,
@@ -322,7 +322,7 @@ pub struct Gate {
     pub gate: Option<Judged>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Judged {
     /// pass, warn or fail
@@ -334,7 +334,7 @@ pub struct Judged {
 }
 
 /// A rule of the repository (.mallee/rules.md): one line a reviewer checks a change against, and the paths it reaches.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rule {
     pub text: String,
@@ -343,7 +343,7 @@ pub struct Rule {
 }
 
 /// A pull request's title, body and who wrote it.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Description {
     pub number: u64,
@@ -356,7 +356,7 @@ pub struct Description {
 }
 
 /// A line of a file in the review, old and new numbers as it is on each side.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Row {
     /// context, add or del
@@ -438,7 +438,7 @@ pub fn pairs(rows: &[Row]) -> Vec<Option<usize>> {
 }
 
 /// A review kept in this repository, as `mallee review list` gives it.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Listed {
     pub slug: String,
@@ -453,7 +453,7 @@ pub struct Listed {
 }
 
 /// An open pull request of the repository's forge.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Pr {
     pub number: u64,
     pub title: String,
@@ -473,19 +473,22 @@ pub enum Open {
 }
 
 /// A finding to file.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Add {
     pub file: String,
     pub line: u64,
     /// the last line, for a range
     pub end: Option<u64>,
     /// on the old side (a deleted line)
+    #[serde(default)]
     pub old: bool,
     pub body: String,
     /// issue, suggestion, note, praise, question; none lets the body's first word say it
     pub kind: Option<String>,
     pub severity: Option<String>,
     /// who it is for: everyone, author, me, or an agent's name
+    #[serde(rename = "for")]
     pub for_: Option<String>,
     /// a command that passes once it is fixed
     pub check: Option<String>,
@@ -494,7 +497,7 @@ pub struct Add {
 }
 
 /// A stop to put on the reading path: where, and why it is read there.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NewStop {
     pub file: String,
     pub line: u64,

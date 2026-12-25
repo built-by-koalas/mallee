@@ -144,7 +144,7 @@ impl Action {
                     Self::Diff { uncommitted: true, .. } => alone::uncommitted_diff(root, path)?,
                     _ => alone::checkout_diff(root, path)?,
                 };
-                Value::Array(rows.into_iter().map(|r| json!({"kind":r.kind,"text":r.text,"old":r.old,"new":r.new,"threads":r.threads})).collect())
+                json!(rows)
             }
             Self::Edits => Value::Array(
                 alone::checkout_edits(root)?
