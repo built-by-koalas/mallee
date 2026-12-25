@@ -76,7 +76,7 @@ struct Worker {
     started: mpsc::Receiver<(String, begin::Update)>,
     checkout: String,
     send: mpsc::Sender<Request>,
-    receive: mpsc::Receiver<Result<Snapshot, String>>,
+    receive: mpsc::Receiver<(bool, Result<Snapshot, String>)>,
 }
 impl Worker {
     fn start(checkout: String) -> Self {
@@ -87,7 +87,7 @@ impl Worker {
             let mut backend = match Backend::open(std::path::Path::new(&root)) {
                 Ok(b) => b,
                 Err(e) => {
-                    let _ = updates.send(Err(e));
+                    let _ = updates.send((false, Err(e)));
                     return;
                 }
             };
@@ -119,6 +119,7 @@ impl Worker {
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     };
                 }
+                let refresh = matches!(request, Request::Refresh | Request::Place(..));
                 let launched = matches!(request, Request::Launch(_));
                 let result = (|| {
                     let mut mode = None;
@@ -269,7 +270,7 @@ impl Worker {
                 } else {
                     Duration::from_secs(2)
                 };
-                if updates.send(result).is_err() {
+                if updates.send((refresh, result)).is_err() {
                     break;
                 }
                 request = match requests.recv_timeout(interval) {
@@ -318,6 +319,7 @@ enum Target {
 #[derive(Default)]
 pub(super) struct Window {
     install_help: bool,
+    pub(super) missing_folder: bool,
     panel: Option<panels::Panel>,
     around: around::Local,
     program: program::Local,
@@ -460,8 +462,9 @@ impl App {
                 }
             }
         }
-        while let Some(reply) = self.frame.worker.as_ref().and_then(|w| w.receive.try_recv().ok()) {
+        while let Some((refresh, reply)) = self.frame.worker.as_ref().and_then(|w| w.receive.try_recv().ok()) {
             self.session.dirty = true;
+            self.frame.missing_folder = mallee::api::panes::missing_checkout(self.checkout());
             let mut data = match reply {
                 Ok(d) => d,
                 Err(e) => {
@@ -470,7 +473,7 @@ impl App {
                     self.frame.pending_shell = false;
                     self.frame.opening = None;
                     self.frame.pending_thread = None;
-                    self.session.note = e;
+                    if !refresh || !self.frame.missing_folder { self.session.note = e; }
                     continue;
                 }
             };
@@ -1599,6 +1602,14 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
     let Rect { x, y, width: w, .. } = area;
     let h=documents::caption(app,f,area);
     let h=runs::preview(app,f,Rect::new(x,y,w,h));
+    let h = if app.frame.missing_folder && h >= 8 {
+        let folder = view::middle(&view::home_path(app.checkout()), w.saturating_sub(26) as usize);
+        line(f, x+5, y+h-2, w.saturating_sub(6), &format!("The folder {folder} is gone."), view::HOME_TEXT);
+        let label = "Enter Find it";
+        line(f, x+5, y+h-1, w.saturating_sub(6), label, view::home_key());
+        app.frame.targets.push((Rect::new(x+5,y+h-1,label.len() as u16,1),Target::OpenFolder));
+        h-2
+    } else { h };
     let count = app.waiting_comments();
     let h = if count > 0 && h > 6 {
         let note = format!("With {count} comment{}   ⌃Z V show", if count==1 {""} else {"s"});

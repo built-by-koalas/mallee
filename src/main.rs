@@ -3450,6 +3450,10 @@ impl App {
     }
 
     fn submit(&mut self) {
+        if self.uses_frame() && mallee::api::panes::missing_checkout(self.checkout()) {
+            self.pending_projects = Some(projects::Start::Folder);
+            return;
+        }
         // words taken back are kept by no other command
         let first = self.input.text.split_whitespace().next().unwrap_or_default();
         if self.next_taken.is_some() && first.starts_with('/') && !matches!(first, "/next" | "/all") {

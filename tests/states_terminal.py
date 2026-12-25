@@ -1,4 +1,4 @@
-"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside | --first | --signed-out | --no-agents | --peers]
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--outside | --first | --missing-folder | --signed-out | --no-agents | --peers]
 For PNGs set MALLEE_SCREENS_TEXT=0, MALLEE_SCREENS_OUT and MALLEE_SCREENS_THEME (dark, light or mono).
 """
 import os
@@ -24,7 +24,7 @@ def play():
         finally:
             s.close()
         return
-    if "--first" in sys.argv or "--signed-out" in sys.argv:
+    if any(mode in sys.argv for mode in ("--first","--signed-out","--missing-folder")):
         from runs_web import empty_home
         empty_home()
         s=ui.Screen(ui.HOME,start="koala")
@@ -62,6 +62,28 @@ def play():
             import json
             messages=(ui.HOME/"told").read_text().splitlines()
             assert [json.loads(m)[1] for m in messages]==["Describe the library"]
+            if "--missing-folder" in sys.argv:
+                s.keys("lit:Keep this question")
+                s.wait("Keep this question",secs=5)
+                (ui.HOME/"Library demo").rename(ui.HOME/"Moved library")
+                s.wait("Enter Find it",secs=10)
+                assert "Done: Describe the library" in s.text()
+                assert "The folder ~/Library demo is gone." in s.text(),s.text()
+                assert "Enter Send" not in s.text() and "os error 2" not in s.text(),s.text()
+                s.shot("missing-folder")
+                if "--mouse" in sys.argv:
+                    y,line=next((n,line) for n,line in enumerate(s.text().splitlines(),1) if "Enter Find it" in line)
+                    x=line.index("Find it")+2
+                    s.keys(f"lit:\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m")
+                else:
+                    s.keys("Enter")
+                s.wait("Open folder",secs=6)
+                s.keys("lit:~/Moved library","Enter")
+                s.wait("What should claude work on?",secs=14)
+                assert "Keep this question" not in s.text()
+                assert (ui.HOME/"told").read_text().splitlines()==messages
+                s.shot("replacement")
+                return
             s.keys("lit:work on the catalogue","Enter")
             s.wait("Esc stop",secs=10)
             s.keys("Escape")
