@@ -983,6 +983,11 @@ class Host {
       return { result: { panes, stale: false } } as Told<M>;
     }
     if (method === "looks") return { result:true } as Told<M>;
+    if (method === "find") return {result:{rows:[],pending:false}} as Told<M>;
+    if (method === "settings" || method === "set" || method === "undo_setting") {
+      const result:Calls["settings"]["result"]={pages:[{name:"Window",rows:[{id:"theme",name:"Theme",value:"dark",choices:[["dark","dark"],["light","light"]],kind:"few",only:null}]}],problem:null,can_undo:false};
+      return {result} as Told<M>;
+    }
     if (method === "news") return { result:[] } as Told<M>;
     if (method === "popups") {
       const result:Calls["popups"]["result"]=[{name:"type",hint:"Typing game",from:"built_in",trusted:true,open:null},

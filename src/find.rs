@@ -76,7 +76,7 @@ fn around(text: &str, words: &[String]) -> String {
 
 /// The latest place in each of these conversations that says every word, by the conversation's number, and how many were looked
 /// through: until the time is over or enough was found.
-fn look(all: &[Conversation], words: &[String], time: Duration) -> (Vec<(usize, Value)>, usize) {
+pub(crate) fn look(all: &[Conversation], words: &[String], time: Duration) -> (Vec<(usize, Value)>, usize) {
     let (began, mut said, mut looked) = (Instant::now(), vec![], 0);
     for some in all.chunks(AT_ONCE) {
         for (conv, hits) in search_limited(some, words, usize::MAX) {

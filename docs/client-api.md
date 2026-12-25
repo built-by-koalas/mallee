@@ -370,3 +370,13 @@ Subscribe to `notifications` for live changes. Its `notifications` update still 
 Only the last active window gets the event. A displayed thread, a muted thread or a helper finishing stays quiet. A helper asking still counts. A run question has the Inbox ID and opens its step. Keep title inside Mallee. For an outside notification use only who and the event kind, and only if notices.out is on.
 
 With New layout on, usage includes the askable provider names and a reason for each missing limit, even before the first count. Render Ask only for those names.
+
+### Settings, machines and Find
+
+Use `{"op":"settings","words":"sidebar"}` for matching rows, or omit words for all five pages. Present the label of each choice but send its value as a string, for example `{"op":"set","id":"canvas.tools","value":"expanded"}`. Each edit uses the latest file under a writer lock. `undo_setting` restores the previous file only while the saved version still matches. Each reply carries pages, problem and can_undo. Keep displaying the last working values when problem is set. Read again when settings_revision changes on the workspace topic.
+
+A workspace lists machines with name, answers, since (Unix seconds when the machine stopped answering), projects and thread keys. The first machine is local. While a probe is pending a new machine has no since time. Keep cached rows readable when it goes away. The workspace remote_worktrees action returns the current snapshot without waiting for SSH in New layout.
+
+Send `find` with words, place (the same context as actions) and limit. Each row opens a tab or names an action. Show blocked instead of running a disabled action. While pending is true, repeat the same request on the same connection for additional rows. The previous rows stay in order. A different search replaces this one. Start with an empty string for the current context.
+
+A rejected command may include kind (offline, signed_out, gone, limit, conflict, not_allowed, full or broken) and undo, a sentence describing a confirmed outcome. Missing undo does not guarantee a write was rolled back. Keep unsent text and check the state before retrying.

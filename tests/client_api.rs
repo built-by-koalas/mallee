@@ -2626,3 +2626,32 @@ esac
     assert_eq!(after[2]["answers"],false);
     assert!(after[2]["since"].is_number(),"{after}");
 }
+
+#[test]
+fn find_appends_late_sources_and_returns_open_targets() {
+    let (tmp,root)=project();
+    let config=tmp.path().join("mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("tui.toml"),"new-layout = true\n").unwrap();
+    std::fs::write(root.join("inbox.txt"),"sample").unwrap();
+    let mut c=Client::at(&root,tmp.path());
+    let place=json!({"checkout":root,"sides":1});
+    let mut find=|words:&str|{
+        let mut before=vec![];
+        for _ in 0..100 {
+            let result=c.call(json!({"op":"find","words":words,"place":place,"limit":100}));
+            let rows=result["rows"].as_array().unwrap();
+            assert!(rows.starts_with(&before));
+            if result["pending"]==false{return rows.clone()}
+            before=rows.clone();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("lookup did not finish")
+    };
+    let rows=find("inbox");
+    for kind in ["page","file"]{
+        assert!(rows.iter().any(|r|r["opens"]["tab"]["kind"]==kind),"{rows:?}");
+    }
+    assert!(find("split").iter().any(|r|r["opens"]["kind"]=="action"));
+    assert!(find("xyznotaword").is_empty());
+}

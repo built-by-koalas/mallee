@@ -13,6 +13,7 @@ fn err(e: impl ToString) -> String {
 }
 pub mod actions;
 pub mod failure;
+pub mod find;
 pub mod machines;
 pub mod composer;
 pub mod documents;
@@ -59,6 +60,7 @@ const METHODS: &[&str] = &[
     "used",
     "limits",
     "looks",
+    "find",
     "settings", "set", "undo_setting",
     "news",
     "popups",
@@ -100,6 +102,7 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Find { words: String, place: actions::Where, limit: usize },
     Settings { words: Option<String> },
     Set { id: String, value: String },
     UndoSetting,
@@ -423,6 +426,7 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Found { rows: Vec<find::Row>, pending: bool },
     Settings { pages: Vec<crate::tui::settings::SettingsPage>, problem: Option<String>, can_undo: bool },
     Graph(Box<graph::Graph>),
     Documents(Vec<documents::Summary>),
@@ -498,6 +502,7 @@ pub enum Outcome {
     },
 }
 pub struct Backend {
+    pub(crate) finder: find::Finder,
     pub(crate) last_layout: Option<crate::tui::Layout>,
     pub(crate) notices: news::Client,
     all: bool,
@@ -517,6 +522,7 @@ impl Backend {
             return Err("Expected a workspace directory".into());
         }
         Ok(Self {
+            finder: Default::default(),
             last_layout: None,
             all: false,
             background: None,
@@ -663,9 +669,10 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Find {words,place,limit} => self.find(words,place,limit)?,
             Command::Settings { words } => self.settings(words)?,
             Command::Set { id, value } => {
-                crate::tui::settings::change(&[id,value])?;
+                crate::tui::settings::set(id,value)?;
                 self.settings(None)?
             }
             Command::UndoSetting => {
@@ -813,7 +820,7 @@ impl Backend {
                     .filter(|s| {
                         !matches!(
                             **s,
-                            "places"
+                            "find" | "places"
                                 | "say"
                                 | "begin"
                                 | "story"

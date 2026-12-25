@@ -132,15 +132,31 @@ fn pages(layout: &Layout, words: &str) -> Result<Vec<SettingsPage>, String> {
     Ok(pages)
 }
 
+pub(crate) fn set(id: String, value: String) -> Result<(), String> {
+    let _lock = lock_file()?;
+    let text = source()?;
+    let layout = parse(&text)?;
+    if !pages(&layout, "")?
+        .iter()
+        .flat_map(|p| &p.rows)
+        .any(|r| r.id == id)
+    {
+        return Err("Choose a setting on the Settings page.".into());
+    }
+    apply(&text, &layout, &[id, value]).map(drop)
+}
 pub(crate) fn change(args: &[String]) -> Result<bool, String> {
     let _lock = lock_file()?;
     let text = source()?;
     let layout = parse(&text)?;
-    let after = setting(&layout, args)?;
-    if layout == after {
+    apply(&text, &layout, args)
+}
+fn apply(text: &str, layout: &Layout, args: &[String]) -> Result<bool, String> {
+    let after = setting(layout, args)?;
+    if *layout == after {
         return Ok(false);
     }
-    save_locked(&text, edited(&text, &layout, &after)?)?;
+    save_locked(text, edited(text, layout, &after)?)?;
     Ok(true)
 }
 

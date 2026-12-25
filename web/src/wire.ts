@@ -573,7 +573,15 @@ type ReadRevision = {op:"read";slug:string} | {op:"version";slug:string;version:
   | {op:"revert";slug:string;version:number;base:number};
 export type TextEdit = {op:"text";slug:string;base:number;frame:string;path:number[];tags:string[];seen:string;text:string};
 
+export type Setting = {id:string;name:string;value:string;choices:[string,string][];kind:"switch"|"few"|"many"|"text";only:"terminal"|"web"|null};
+export type Settings = {pages:{name:string;rows:Setting[]}[];problem:string|null;can_undo:boolean};
+export type FindResult = {group:string;icon:string;name:string;note:string;key:string;blocked:string|null;opens:{kind:"tab";tab:PaneTab}|{kind:"action";id:string}};
+export type FailureKind = "offline"|"signed_out"|"gone"|"limit"|"conflict"|"not_allowed"|"full"|"broken";
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  settings: {params:{words?:string};result:Settings};
+  set: {params:{id:string;value:string};result:Settings};
+  undo_setting: {params:Record<string,never>;result:Settings};
+  find: {params:{words:string;place:ActionWhere;limit:number};result:{rows:FindResult[];pending:boolean}};
   graph: {params:{of:GraphOf};result:Graph};
   graph_answer: {params:{run:string;key:string;seen:string;pick:string;reason?:string};result:Graph};
   graph_control: {params:{run:string;revision:string;action:{op:"stop_run"}|{op:"step";step:string;attempt:number;command:"stop"|"go_on"|"start_over"|{message:{text:string}}}};result:Graph};
@@ -816,8 +824,8 @@ export type Code =
   /** mallee was started again, or this window never had its key: the address it printed has to be opened */
   | "key";
 /** What `POST /api/file` answers. */
-export type Uploaded = { result: Added } | { error: string; code?: Code };
-export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code };
+export type Uploaded = { result: Added } | { error: string; code?: Code;kind?:FailureKind;undo?:string };
+export type Told<M extends Method> = { result: Calls[M]["result"] } | { error: string; code?: Code;kind?:FailureKind;undo?:string };
 
 export type UsageBy = "agent" | "project" | "model" | "day" | "thread";
 export interface UsageLimit {
