@@ -1663,7 +1663,7 @@ fn with_files(line: &str) -> Option<String> {
 
 pub(crate) fn current_layout() -> Value {
     let file = |name: &str| std::fs::read_to_string(crate::config_file(name)).unwrap_or_default();
-    layout_told(&file("tui.toml"), &file("write"))
+    layout_told(&crate::tui::display_source().unwrap_or_default(), &file("write"))
 }
 
 /// Of tui.toml, only what the page follows too: which layout, and in each what is folded or hidden. Only these words go
