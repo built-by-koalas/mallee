@@ -905,6 +905,15 @@ class Host {
       const result:Calls["apply"]["result"] = {revision:2,source:"",original:"",problems:[],undo_count:1};
       return {result} as Told<M>;
     }
+    if (method === "app_edit" || method === "app_draft") {
+      const result:Calls["app_draft"]["result"]={
+        source:'version=1\nid="sample"\nname="Sample"\nentry="home"\npermissions=["records"]\nfactories=[]\npages=[{id="home",title="Home",fields=["notes"]}]',
+        original:"",revision:1,guide:"",problems:[],undo_count:0,
+        preview:{id:"sample",name:"Sample",entry:"home",permissions:["records"],factories:[],
+          pages:[{id:"home",title:"Home",text:"",layout:"list",fields:["notes"],actions:[]}]}
+      };
+      return {result} as Told<M>;
+    }
     if (method === "installing") {
       const result: Calls["installing"]["result"] = {added:["Lint"],removed:[],changed:[],reordered:[],may_run:["npm run lint"],may_use:["claude","codex"],new_permissions:[],running:1};
       return {result} as Told<M>;

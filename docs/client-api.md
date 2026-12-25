@@ -326,6 +326,8 @@ Read one attempt with `story` and `of: {"kind":"step","run":"app-0123456789abcde
 
 Read `draft` (`app_draft` on the web). `problems` lists step, field and words for each issue. An empty step identifies the source as a whole. Use the current revision for each `edit` (`app_edit` on the web). Opening another app saves the current work and its undo history. Reopening it returns a fresh revision. On conflict, reload before sending any more edits.
 
+To import a local app, send `{"op":"import","source":"…"}` as the edit. Read only the selected mallee.toml as UTF-8, up to 1 MiB. Import validates a new draft and rejects duplicate IDs. It never installs or runs the app.
+
 Send `{"op":"installing","revision":3}` before offering Install. Both transports return added, removed, changed and reordered step titles, may_run, may_use, new_permissions and a count of running jobs. This starts nothing. To confirm, send `{"op":"edit","revision":3,"edit":{"op":"install"}}` with the same revision. An invalid draft or a changed revision prevents installation.
 
 Use `edit` with a factory ID and one of these operations. The first addition in a blank app makes the factory and links its page.
