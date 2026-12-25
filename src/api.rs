@@ -14,10 +14,12 @@ fn err(e: impl ToString) -> String {
 pub mod documents;
 pub mod rpc;
 pub mod stream;
+pub mod workspace;
 pub const VERSION: u32 = 1;
 const METHODS: &[&str] = &[
     "hello",
     "desk",
+    "workspace",
     "note",
     "design",
     "sync",
@@ -47,6 +49,9 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Hello,
+    Workspace {
+        action: workspace::Action,
+    },
     Note {
         #[serde(default)]
         mine: bool,
@@ -260,6 +265,7 @@ pub struct Changes {
 pub enum Reply {
     Hello { methods: Vec<String>, version: u32 },
     Desk(serde_json::Value),
+    Workspace(serde_json::Value),
     Document(serde_json::Value),
     Changes(Box<Changes>),
     Files(Vec<String>),
@@ -400,6 +406,7 @@ impl Backend {
             }
             Command::Note { mine, action } => Reply::Document(action.execute(&self.root, mine)?),
             Command::Design { action } => Reply::Document(action.execute(&self.root)?),
+            Command::Workspace { action } => Reply::Workspace(action.execute(&self.root)?),
             Command::Hello => Reply::Hello {
                 methods: METHODS.iter().map(|s| s.to_string()).collect(),
                 version: VERSION,

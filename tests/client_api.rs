@@ -340,3 +340,95 @@ fn document_history_links_and_stale_edits() {
         assert_eq!(b.call(read)["comments"], json!([]));
     }
 }
+
+#[test]
+fn workspace_client_drives_checkout_board_memory_and_job() {
+    let tmp = tempfile::Builder::new()
+        .prefix("ma-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let mut c = Client::new(&root);
+    let ws = |a: Value| json!({"op":"workspace","action":a});
+    std::fs::write(root.join("story.txt"), "opening\n").unwrap();
+    assert_eq!(
+        c.call(ws(json!({"op":"file","path":"story.txt"})))[0]["text"],
+        "opening"
+    );
+    assert!(
+        c.request(ws(json!({"op":"file","path":"../story.txt"})))
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        c.call(ws(
+            json!({"op":"diff","path":"story.txt","uncommitted":true})
+        ))[0]["text"],
+        "opening"
+    );
+    let n = c.call(ws(json!({"op":"add_task","what":"check"})));
+    let done = ws(json!({"op":"done","n":n,"result":"passed"}));
+    assert_eq!(c.call(done.clone())["done"], true);
+    assert!(c.request(done).get("error").is_some());
+    c.call(ws(
+        json!({"op":"remember","global":false,"fact":"test locally"}),
+    ));
+    let facts = c.call(ws(json!({"op":"memory"})));
+    let forget = ws(json!({"op":"forget","global":false,"expected":facts[0][1]}));
+    c.call(forget.clone());
+    assert!(c.request(forget).get("error").is_some());
+    let target = c.call(ws(json!({"op":"new","branch":"feature"})));
+    let plan = c.call(ws(json!({"op":"removal","target":target})));
+    assert!(
+        c.request(ws(json!({"op":"remove","target":target,"stamp":"wrong"})))
+            .get("error")
+            .is_some()
+    );
+    assert!(Path::new(target.as_str().unwrap()).is_dir());
+    c.call(ws(
+        json!({"op":"remove","target":target,"stamp":plan["stamp"]}),
+    ));
+    assert!(!Path::new(target.as_str().unwrap()).exists());
+    let j = c.call(ws(
+        json!({"op":"launch","name":"check","argv":["printf","job-output"]}),
+    ));
+    let job = |op: &str| ws(json!({"op":op,"name":"check","run":j["id"]}));
+    assert!(
+        c.request(ws(json!({"op":"stop","name":"check","run":"old"})))
+            .get("error")
+            .is_some()
+    );
+    for _ in 0..50 {
+        if c.call(job("logs")).to_string().contains("job-output") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(c.call(job("logs")).to_string().contains("job-output"));
+    c.call(job("clear"));
+    assert_eq!(c.call(ws(json!({"op":"jobs"}))), json!([]));
+}
