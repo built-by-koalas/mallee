@@ -6,8 +6,9 @@
 .docs-index button {display:flex;align-items:center;gap:12px;text-align:left;width:100%;padding:10px 8px;border-radius:var(--row-radius)}
 .docs-index strong,.doc-toolbar strong,.docs-card strong {color:var(--t1);font-weight:600;min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .docs-index small {margin-left:auto;font-size:var(--small);flex:none;color:var(--t3)}
-.docs-empty {text-align:center;margin:18% auto}
-.docs-empty p {color:var(--t2);margin-top:6px}
+.docs-empty {margin-inline:8px}
+.docs-empty h2 {margin:0 0 6px;color:var(--t1);font:600 15px/23px var(--sans)}
+.docs-empty p {color:var(--t2);margin:0}
 .doc-tab {display:flex;flex-direction:column;overflow:hidden}
 .doc-tab [role=alert] {padding:10px 16px;background:var(--side);margin:0}
 .doc-toolbar,.doc-conflict {display:flex;align-items:center;min-height:48px;flex-wrap:wrap;gap:8px;padding:6px 16px;border-bottom:1px solid var(--line);flex:none}

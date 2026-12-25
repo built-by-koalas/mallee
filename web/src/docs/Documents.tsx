@@ -19,9 +19,15 @@ export const Documents=createContext<Place|undefined>(undefined);
 
 export function DocumentTab({tab}:{tab:Document|"docs"|"notes"|"designs"}) {
   const place=useContext(Documents)!;
-  if(typeof tab==="string")return <Index page={tab} place={place}/>;
+  if(typeof tab==="string")return <Index key={tab} page={tab} place={place}/>;
   return tab.kind==="design"?<Canvas name={tab.name} place={place}/>:<Note name={tab.name} place={place}/>;
 }
+
+const empty={
+  docs:["No notes or designs yet","Ask an agent to write or draw one."],
+  notes:["No notes yet","Ask an agent to write one."],
+  designs:["No designs yet","Ask an agent to draw one."],
+} as const;
 
 const clock=new Intl.DateTimeFormat(undefined,{hour:"numeric",minute:"2-digit"});
 function Index({page,place}:{page:"docs"|"notes"|"designs";place:Place}){
@@ -42,7 +48,7 @@ function Index({page,place}:{page:"docs"|"notes"|"designs";place:Place}){
   },[checkout,thread?.agent,thread?.id,page,ask]);
   return <div class="docs-index">
     {error?<p role="alert">{error}</p>:!items?<Opening text="Opening documents…"/>:!items.length?
-      <div class="docs-empty"><strong>No notes or designs yet</strong><p>Ask an agent to write or draw one.</p></div>:
+      <div class="docs-empty"><h2>{empty[page][0]}</h2><p>{empty[page][1]}</p></div>:
       [true,false].map(here=>{
         const list=items.filter(i=>i.here===here);
         return list.length>0&&<section key={String(here)}>
