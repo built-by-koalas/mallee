@@ -222,7 +222,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
     : name === "koala" ? "Ask koala…"
     : desk.newLayout ? `Message ${told}, or type / to run an app` : `Message ${told}…`;
   const says =
-    !up ? desk.newLayout?disconnected:"Not connected. Your words are kept."
+    !up ? desk.newLayout?undefined:"Not connected. Your words are kept."
     : !typed ? undefined
     : two ? "Kept here until you’ve chosen which agent stays."
     : going ? "Kept here until it has switched."
@@ -257,6 +257,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
         <button onClick={()=>go({at:"changes",thread})}>Show</button>
         <button onClick={()=>void waiting.change({op:"clear"})}>Remove</button>
       </div>}
+      {!up&&desk.newLayout&&<p class="note" role="status">{disconnected}</p>}
       {box.error !== undefined && <p class="note bad" role="alert">{box.error}</p>}
       {moding?.note !== undefined && <p class="note bad" role="alert">{moding.note}</p>}
       <div role="status">

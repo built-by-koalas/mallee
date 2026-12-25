@@ -96,12 +96,17 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
         && <RestPlan thread={open.thread} state={state} target={state.target} ask={ask} up={up} />}
       {story?.page && state?.busy && !state.asks && !state.sign_in && up
         ? <span class="story-busy" role="status" aria-label={state.agent+" is working"}>●</span>
+        : desk.newLayout && state?.interrupted && !state.busy && !state.held && !state.asks && !state.sign_in && !open.refused ?
+          <div class="ending"><p>■ Stopped.</p>
+            {sent.length===0&&!goes?.length&&state.pending===undefined&&goesFrom(open)!==undefined&&
+              <button class="b" disabled={!up||!mayWrite(open)} onClick={()=>desk.goOn(open)}>Continue</button>}
+          </div>
         : state && <Now open={open} koala={koala} now={now} live={up && !open.refused} />}
-      {failed && state?.busy === false && !open.refused && (
+      {failed && !(desk.newLayout && state?.interrupted) && state?.busy === false && !open.refused && (
         <div class="ending">
           <p><b><span class="failed" aria-hidden="true">✕</span> {state.agent} ended before it was done</b></p>
           <p>The files it changed are kept.</p>
-          {sent.length === 0 && !goes?.length && state.pending === undefined && goesFrom(open) !== undefined && <button class="b pri" disabled={!up || !mayWrite(open)} onClick={() => desk.goOn(open)}>Go on from here</button>}
+          {sent.length === 0 && !goes?.length && state.pending === undefined && goesFrom(open) !== undefined && <button class="b pri" disabled={!up || !mayWrite(open)} onClick={() => desk.goOn(open)}>{desk.newLayout?"Go on":"Go on from here"}</button>}
         </div>
       )}
   </>;

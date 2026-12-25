@@ -148,6 +148,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
             : page === "machines" ? <Machines world={world} does={does} up={up} add={()=>setAdds(true)}/>
             : page === "start" ? <Start {...(world.os && {os:world.os})} agents={world.agents} ask={does.ask} up={up} go={does.go} /> : undefined} />
         <FolderDialog open={adds} ask={does.ask} up={up} onClose={() => setAdds(false)} onAdded={(project) => { setAdds(false); does.go({ at: "new", project }); }} />
+        {status.at==="updated"&&<div class="lost" role="alert" style={{left:0,top:0,zIndex:10}}>Mallee was updated. Reload to go on. <button class="b" onClick={()=>location.reload()}>Reload</button></div>}
         {status.at==="full"&&<Lost status={status} known={world.threads !== undefined} os={world.os} retry={does.retry} />}
       </> : <div class="frame" data-at={none && (route.at === "list" || route.at === "start") ? "none" : route.at} data-lost={status.at === "lost" || status.at === "full" || undefined}>
         <button class="skip" onClick={() => document.querySelector<HTMLElement>(".main .scroll, .main h1, .main")?.focus()}>Skip the list</button>
@@ -335,11 +336,12 @@ const shut = (open: Open): string | undefined => (open.refused?.code === "gone" 
 function Refused({ open, does, whole = false }: { open: Open; does: Does; whole?: boolean }) {
   const code = open.refused?.code;
   const [title, why, button] =
-    code === "gone" ? ["This thread can’t be found on this computer any more", undefined, "Try again"]
+    code==="gone" && does.desk.newLayout ? ["That isn't here any more.",undefined,"Back"]
+    : code === "gone" ? ["This thread can’t be found on this computer any more", undefined, "Try again"]
     : open.refused?.taken ? ["This thread is open on your phone or in another app", "Close it there to go on here.", "Try again"]
     : code === "occupied" ? ["This thread is open in another window", "Only one of them can follow it at a time.", "Use it here"]
     : ["This thread can’t be shown now", open.refused?.error, "Try again"];
-  const act = button && <button class="plain" onClick={() => does.open(open.thread, code === "occupied" && !open.refused?.taken)}>{button}</button>;
+  const act = button && <button class="plain" onClick={() => button==="Back"?does.go({at:"list"}):does.open(open.thread, code === "occupied" && !open.refused?.taken)}>{button}</button>;
   // Nothing can be written to it any more: the words come back, and there is a way on.
   if (code === "gone") {
     return (

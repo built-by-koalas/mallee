@@ -32,7 +32,27 @@ def long_run():
     return REPAIR.split("steps=")[0]+"steps=["+",\n".join(steps)+"]"
 
 
+def empty_home():
+    config=ui.HOME/"config/mallee"
+    config.mkdir(parents=True)
+    (config/"tui.toml").write_text("new-layout = true\n")
+    (ui.HOME/"bin").mkdir()
+    # Publish the pretend process's session id as the real Claude CLI does.
+    fake=CLAUDE.replace("def told(words):", """sessions=home/".claude/sessions"
+ions.mkdir(parents=True,exist_ok=True)
+sions/f"{os.getpid()}.json").write_text(json.dumps(dict(sessionId=sid)))
+told(words):""")
+    for name in ("claude","opencode","pi","codex","grok","agy"):
+        exe=ui.HOME/"bin"/name
+        exe.write_text(fake if name=="claude" else "#!/bin/sh\nexit 1\n")
+        exe.chmod(0o700)
+    (ui.HOME/"Library demo").mkdir()
+    return ui.HOME
+
+
 def prepare():
+    if os.getenv("BUILD_MODE")=="first":
+        return empty_home()
     ui.make_home()
     (ui.HOME/"bin/claude").write_text(CLAUDE)
     pi = ui.HOME/"bin/pi"
@@ -43,6 +63,8 @@ if grep -q 'Check spaces too'; then sleep 1; echo 'Spaces handled'; else sleep 1
     pi.chmod(0o755)
     root = ui.HOME/"code/sydney"
     source = REPAIR
+    if os.getenv("BUILD_MODE")=="frame":
+        ui.Thread(root, "b2345678-other", "Check inventory").you("Count products").says("Twelve products").write()
     if os.getenv("BUILD_MODE") in ("around","game"):
         popup = root/".mallee/popups/probe"
         popup.parent.mkdir(parents=True,exist_ok=True)
@@ -77,12 +99,16 @@ def play():
         def reply(steps):
             return json.dumps(dict(is_error=False,result=json.dumps(steps)))
         (ui.HOME/"bin/claude").write_text("#!/bin/sh\nif grep -q 'Draft a sample'; then\ncat <<'END'\n"+reply(blank)+"\nEND\nelse\ncat <<'END'\n"+reply(edits)+"\nEND\nfi\n")
+    cwd = ui.HOME if os.getenv("BUILD_MODE")=="first" else ui.SHOP
     screen = None
     try:
-        screen=ui.new_frame()
-        url=re.search(r'https?://\S+',ui.mallee("web","--no-open")).group()
+        if os.getenv("BUILD_MODE")!="first":screen=ui.new_frame()
+        url=re.search(r'https?://\S+',ui.mallee("web","--no-open",cwd=cwd)).group()
         env={**ui.env(),"BUILD_MODE":os.getenv("BUILD_MODE",""),"FRAME_BUILDER":os.getenv("FRAME_BUILDER",""),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
              "PW":os.environ.get("PW","playwright-core"),"OUT":str(ui.OUT),"BIN":ui.BIN,"PROJECT":str(root)}
+        if env["BUILD_MODE"]=="frame":
+            env.pop("FRAME_RUNS")
+            env.update(FRAME_STORY="1",FRAME_PANES="1",FRAME_SHELL="1")
         play = ["node","web/src/check.mjs"]
         if env["BUILD_MODE"]=="shared":
             screen.keys("C-z","e","G","Up","Up","Up","Enter")
@@ -107,7 +133,7 @@ def play():
         else:
             subprocess.run(play,env=env,timeout=165,check=True)
     finally:
-        ui.mallee("web","stop",check=False)
+        ui.mallee("web","stop",cwd=cwd,check=False)
         if screen:
             screen.close()
         for so in [*ui.ROOT.glob("tmux-*/mallee-ui-*"), *ui.ROOT.rglob("pty-*"), ui.SOCK, ui.HOME/"private.sock"]:
