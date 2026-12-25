@@ -416,8 +416,15 @@ impl Action {
                 };
                 json!(rows)
             }
-            Self::Edits => Value::Array(
-                alone::checkout_edits(root)?
+            Self::Edits => {
+                let mut counts = std::collections::HashMap::new();
+                let layout = super::side::enabled();
+                if layout {
+                    for finding in super::remarks::findings(root)?.into_iter().filter(|f| f.state == "open") {
+                        *counts.entry(finding.file).or_insert(0usize) += 1;
+                    }
+                }
+                Value::Array(alone::checkout_edits(root)?
                     .into_iter()
                     .map(|f| {
                         use mallee_branches::Change;
@@ -426,10 +433,12 @@ impl Action {
                             Change::Modified => "modified",
                             Change::Deleted => "deleted",
                         };
-                        json!({"path": f.path, "kind": kind, "added": f.added, "deleted": f.deleted})
+                        let mut row = json!({"path": f.path, "kind": kind, "added": f.added, "deleted": f.deleted});
+                        if layout { row["findings"] = json!(counts.get(f.path.to_string_lossy().as_ref()).copied().unwrap_or(0)); }
+                        row
                     })
-                    .collect(),
-            ),
+                    .collect())
+            },
             Self::Inbox => json!(alone::inbox(&[wt.to_string()])),
             Self::Jobs => json!(jobs_in(wt)?),
             Self::Launch { name, argv, cwd } => json!(jobs::launch(wt, &name, Some(cwd.as_deref().unwrap_or(".")), &[], &argv)?),

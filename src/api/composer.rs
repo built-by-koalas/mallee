@@ -121,6 +121,8 @@ pub struct Say {
     #[serde(default)]
     pub comments: Vec<Comment>,
     #[serde(default)]
+    pub remarks: Vec<String>,
+    #[serde(default)]
     pub pictures: Vec<String>,
     pub how: How,
     pub step: Option<Step>,
@@ -145,17 +147,37 @@ const CONTEXT: &str = "Mallee context: ";
 #[serde(deny_unknown_fields)]
 struct Context {
     about: Option<About>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     comments: Vec<Comment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blocks: Vec<usize>,
 }
 
 /// The same context suffix for the embedded composer and remote clients.
 pub fn pack(mut text: String, about: Option<About>, comments: Vec<Comment>) -> Result<String> {
     if about.is_some() || !comments.is_empty() {
+        // Lengths keep multiline comments reversible without giving the agent a second copy in JSON.
+        let mut blocks = Vec::new();
+        for c in comments {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            let start = text.len();
+            text.push_str(&format!("{}:{}\n> {}\n{}", c.file, c.line, c.was, c.text));
+            blocks.push(text.len() - start);
+        }
         if !text.is_empty() {
-            text.push_str("\n\n")
+            text.push_str("\n\n");
         }
         text.push_str(CONTEXT);
-        text.push_str(&serde_json::to_string(&Context { about, comments }).map_err(super::err)?);
+        text.push_str(
+            &serde_json::to_string(&Context {
+                about,
+                comments: vec![],
+                blocks,
+            })
+            .map_err(super::err)?,
+        );
     }
     Ok(text)
 }
@@ -166,7 +188,36 @@ pub(super) fn unpack(text: &str) -> (&str, Option<About>, Vec<Comment>) {
         .strip_prefix(CONTEXT)
         .and_then(|v| serde_json::from_str::<Context>(v).ok())
     {
-        return (words, ctx.about, ctx.comments);
+        let mut words = words;
+        let mut comments = ctx.comments;
+        let legacy = comments.len();
+        for len in ctx.blocks.into_iter().rev() {
+            let Some((before, block)) = words
+                .len()
+                .checked_sub(len)
+                .and_then(|i| words.split_at_checked(i))
+            else {
+                return (text, None, vec![]);
+            };
+            let Some(((file, line), (was, body))) = block
+                .split_once("\n> ")
+                .and_then(|(head, tail)| Some((head.rsplit_once(':')?, tail.split_once('\n')?)))
+            else {
+                return (text, None, vec![]);
+            };
+            let Ok(line) = line.parse() else {
+                return (text, None, vec![]);
+            };
+            comments.push(Comment {
+                file: file.into(),
+                line,
+                was: was.into(),
+                text: body.into(),
+            });
+            words = before.strip_suffix("\n\n").unwrap_or(before);
+        }
+        comments[legacy..].reverse();
+        return (words, ctx.about, comments);
     }
     (text, None, vec![])
 }
@@ -330,4 +381,25 @@ pub(crate) fn before(cwd: &str, text: &str) -> Result<Option<Value>> {
         1 => Ok(cards.pop()),
         _ => Err("Choose the app in the list. More than one has that name.".into()),
     }
+}
+
+#[test]
+fn comment_blocks_preserve_multiline_text_and_legacy_messages() {
+    let comment = |line| Comment {
+        file: "café:search.js".into(),
+        line,
+        was: "return '✓';".into(),
+        text: "One\n\nTwo".into(),
+    };
+    let packed = pack("Read".into(), None, vec![comment(2), comment(3)]).unwrap();
+    let (body, _, comments) = unpack(&packed);
+    assert_eq!(body, "Read");
+    assert_eq!(comments.len(), 2);
+    assert_eq!(comments[0].line, 2);
+    assert_eq!(comments[1].file, comment(3).file);
+    assert_eq!(comments[1].text, comment(3).text);
+    let old = "Read\n\nMallee context: {\"about\":null,\"comments\":[{\"file\":\"a\",\"line\":1,\"was\":\"x\",\"text\":\"why\"}]}";
+    assert_eq!(unpack(old).2[0].text, "why");
+    let broken = "✓\n\nMallee context: {\"blocks\":[1]}";
+    assert_eq!(unpack(broken).0, broken);
 }

@@ -17,6 +17,7 @@ pub mod documents;
 pub mod panes;
 pub mod offers;
 pub mod review;
+pub mod remarks;
 pub mod rpc;
 pub mod side;
 pub use rpc::ThreadKey;
@@ -75,6 +76,9 @@ pub struct Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    Findings { checkout: String },
+    Remarks { thread: ThreadKey },
+    Remark { thread: ThreadKey, action: remarks::RemarkAction },
     Offers {
         checkout: String,
         thread: Option<ThreadKey>,
@@ -365,6 +369,8 @@ pub struct Changes {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
+    Findings(Vec<review::Finding>),
+    Remarks(Vec<remarks::Remark>),
     Offers(Vec<offers::Offer>),
     Tab(panes::Tab),
     Editor(Option<terminal::Editor>),
@@ -567,6 +573,9 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Findings { checkout } => Reply::Findings(remarks::findings(&self.checkout_dir(&checkout)?)?),
+            Command::Remarks { thread } => Reply::Remarks(self.remarks(&thread, None)?),
+            Command::Remark { thread, action } => Reply::Remarks(self.remarks(&thread, Some(action))?),
             Command::Places { project } => Reply::Places(self.places(&project)?),
             cmd @ (Command::Say(_) | Command::Begin(_)) => {
                 let (method, key) = match &cmd {

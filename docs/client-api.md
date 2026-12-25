@@ -226,6 +226,20 @@ Connect the desk and wait for its home event. Use a fresh client key per press, 
 
 Places lists a name, explanation and optional blocking reason for each choice. Use `"own"` for a fresh worktree, `"folder"` for the project itself or `{"worktree":"search"}` for an existing checkout. A successful Begin returns a thread to open and remembers the project's last place, agent and model. A warning about saving that preference does not mean the send failed. A definite startup failure rolls back its new checkout and branch if still clean. Changes, including ignored files, are preserved. On uncertain delivery, inspect the thread before taking any further action. The older `start` call retains its original retry behavior.
 
+### Comments waiting for a message
+
+Use `findings` with `checkout` to read the current review. Resolve through the existing review action. With New layout on, workspace `edits` includes the open finding count per file.
+
+Use `remarks` with the full thread key to read waiting comments. Send `remark` with the same thread and one action. Each reply lists the comments in file and line order. For example, send the following to add a comment.
+
+```json
+{"op":"remark","thread":{"agent":"claude","id":"c1","cwd":"/projects/shop"},"action":{"op":"add","key":"press-7","file":"src/search.js","line":4,"text":"Keep the capital letters?"}}
+```
+
+Use a fresh key for each add and reuse it on retry. The backend captures the original line in `was` and checks `outdated` whenever you read. Use `edit` with `id` and `text`, `remove` with `id`, or `clear`. Use `fix` with a `finding` ID to copy an open finding into the list. This leaves the review open.
+
+Pass the selected IDs in the `remarks` array on `say`. Acceptance removes just those IDs. Failure or a workflow preview keeps them waiting. Retry the identical request with the same key. Use a new key if you change the message or target.
+
 For Say, open the thread on the desk and wait for the matching state event. Use the full thread key including checkout. Upload pictures first on that thread (on `new` for Begin), at most 20 MB each. Send the returned IDs. A comment or picture is enough even without words.
 
 ```json

@@ -32,10 +32,22 @@ export type ActionWhere = {checkout:string; thread?:ThreadKey;tab?:PaneTab;sides
 export type FocusChoice = {mode:"everything"|"prompt"|"code"|"review";name:string;note:string};
 export type FrameAction = {choices?:FocusChoice[];id:string;name:string;group:string;menu:"space"|"q"|"none";key:string;leader:string;aliases:string[];blocked:string|null;screen:boolean;target:string|null};
 export type SideGroup = "project" | "state";
+export type CheckoutFinding = {
+  id:string; file:string; line:number; state:string; outdated:string|null; kind:string; first:string; by:string;
+  replies:[string,string][]; suggest:string; severity:string; for_who:string; remote:boolean;
+  sender:string; to:string; tray:string; has_evidence:boolean;
+};
+export type Remark = StoryComment & {id:string;finding:string|null;outdated:boolean};
+export type RemarkAction =
+  | {op:"add";key:string;file:string;line:number;text:string}
+  | {op:"edit";id:string;text:string}
+  | {op:"fix";finding:string}
+  | {op:"remove";id:string}
+  | {op:"clear"};
 export type StorySay = {
   step?:{app:string;record:string;target:{thread:string;run:string;step:string;attempt:number;revision:number}};
   thread:ThreadKey;key:string;text:string;how:"now"|"steer"|"after_turn";
-  about?:StoryAbout;comments?:StoryComment[];pictures?:string[];target?:Target;
+  about?:StoryAbout;comments?:StoryComment[];remarks?:string[];pictures?:string[];target?:Target;
   from?:Choice;model?:Choice;never_asks?:true;ends_programs?:true;goes_on?:string;again?:number;
   draft?:string;over?:string[];seen?:number;done?:string[];n?:number;
 };
@@ -507,6 +519,9 @@ export type AppView = { revision: number; rows: AppRow[] };
 export type TerminalTab = { id: string; n: number; title: string; provider?:string; cwd:string; running:string|null; ended:number|null; ours:boolean };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  findings: {params:{checkout:string}; result:CheckoutFinding[]};
+  remarks: {params:{thread:ThreadKey}; result:Remark[]};
+  remark: {params:{thread:ThreadKey; action:RemarkAction}; result:Remark[]};
   offers: {params:{checkout:string;thread?:ThreadKey;side:"left"|"right"|"review";words:string};result:Offer[]};
   open_offer: {params:{checkout:string;opens:Opens};result:PaneTab};
   editor: {params:{checkout?:string;tab:string};result:EditorPlace|null};

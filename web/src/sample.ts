@@ -897,6 +897,17 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "findings") {
+      const result:Calls["findings"]["result"]=[{id:"f1",file:"src/search.js",line:6,state:"open",outdated:null,kind:"issue",
+        first:"A product without a name would throw here.",by:"codex",replies:[],suggest:"",severity:"minor",
+        for_who:"",remote:false,sender:"codex",to:"me",tray:"for_you",has_evidence:false}];
+      return {result} as Told<M>;
+    }
+    if (method === "remarks" || method === "remark") {
+      const result:Calls["remarks"]["result"]=[{id:"r1",file:"src/search.js",line:4,was:"const q = query.trim().toLowerCase();",
+        text:"Can we keep the capital letters in the result?",finding:null,outdated:false}];
+      return {result} as Told<M>;
+    }
     if (method === "offers") return {result:[{group:"Open",icon:"$",name:"Terminal",note:"A shell in sydney",opens:{kind:"run",argv:[]}}]} as Told<M>;
     if (method === "open_offer") return {result:{kind:"terminal",tab:"sample-terminal"}} as Told<M>;
     if (method === "terminals" || method === "terminal_tab") {

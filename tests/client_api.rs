@@ -862,7 +862,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 70);
+    assert_eq!(count, 73);
 }
 
 #[test]
@@ -905,9 +905,7 @@ fn all_driver_providers_get_a_named_standalone_tab() {
     );
 }
 
-#[test]
-fn story_messages_keep_comments_and_pictures_once_across_restart() {
-    let (_tmp, root) = project();
+fn story_fixture(root: &Path) {
     let slug: String = root
         .to_string_lossy()
         .chars()
@@ -918,49 +916,148 @@ fn story_messages_keep_comments_and_pictures_once_across_restart() {
     std::fs::create_dir_all(&dir).unwrap();
     let line = json!({"type":"user","cwd":root,"sessionId":"c1","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"Read the plan"}});
     std::fs::write(dir.join("c1.jsonl"), format!("{line}\n")).unwrap();
-    use std::os::unix::fs::PermissionsExt;
     let config = home.join("mallee");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("tui.toml"), "new-layout=true").unwrap();
     std::fs::write(config.join("projects"), format!("{}\n", root.display())).unwrap();
-    for name in ["claude", "codex", "opencode", "pi", "agy", "grok"] {
-        let path = home.join(name);
-        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    pretend_tools(home);
+}
+
+fn open_story(a: &mut Client) {
+    let mut desk = |action: Value| a.call(json!({"op":"desk","action":action}));
+    desk(json!({"op":"connect"}));
+    let request =
+        |method: &str, params: Value| json!({"op":"request","method":method,"params":params});
+    let t = "claude:c1";
+    for _ in 0..32 {
+        let ev = desk(json!({"op":"next","wait_ms":400}));
+        if ev["event"] == "home"
+            && ev["threads"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|item| item["thread"] == t))
+        {
+            break;
+        }
     }
+    let opened = desk(request("open", json!({"thread":t})));
+    assert_eq!(opened["result"], true, "{opened}");
+    let mut ready = false;
+    for _ in 0..40 {
+        let event = desk(json!({"op":"next","wait_ms":250}));
+        if event["event"] == "state" && event["thread"] == t {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready);
+    assert_eq!(desk(request("read", json!({"thread":t})))["result"], true);
+}
+
+#[test]
+fn waiting_fix_uses_the_checkout_review() {
+    let (_tmp, root) = project();
+    story_fixture(&root);
+    let home = root.parent().unwrap();
+    let mut a = Client::at(&root, home);
+    let mut b = Client::at(&root, home);
+    std::fs::write(root.join("story.txt"), "Hello\n").unwrap();
+    assert!(Command::new("git").args(["add","story.txt"]).current_dir(&root).status().unwrap().success());
+    let opened = a.call(json!({"op":"review","action":{"op":"open","target":"worktree"}}));
+    let review = |action: Value| json!({"op":"review","slug":opened["slug"],"action":action});
+    a.call(review(json!({"op":"add","finding":{"file":"story.txt","line":1,"body":"question: greeting?"}})));
+    let findings = b.call(json!({"op":"findings","checkout":root}));
+    let id = &findings[0]["id"];
+    assert!(id.is_string(),"{findings}");
+    let edits = json!({"op":"workspace","action":{"op":"edits"}});
+    assert_eq!(b.call(edits.clone())[0]["findings"],1);
+    let fix = json!({"op":"remark","thread":{"agent":"claude","id":"c1","cwd":root},"action":{"op":"fix","finding":id}});
+    let waiting = b.call(fix.clone());
+    assert_eq!(waiting[0]["was"], "Hello");
+    assert_eq!(waiting[0]["finding"], *id);
+    assert_eq!(a.call(fix), waiting);
+    a.call(review(json!({"op":"resolve","id":id})));
+    assert_eq!(b.call(edits)[0]["findings"],0);
+}
+
+#[test]
+fn waiting_comments_across_two_connections() {
+    let (_tmp, root) = project();
+    story_fixture(&root);
+    let home = root.parent().unwrap();
+    let thread = json!({"agent":"claude","id":"c1","cwd":root});
+    let change = |action: Value| json!({"op":"remark","thread":thread,"action":action});
+    let read = json!({"op":"remarks","thread":thread});
+    let add = |key: &str, file: &str| change(json!({"op":"add","key":key,"file":file,"line":1,"text":"Why?"}));
+    std::fs::write(root.join("a.txt"), "First\nSecond\n").unwrap();
+    std::fs::write(root.join("b.txt"), "Last").unwrap();
+    std::os::unix::fs::symlink(home.join("claude"), root.join("outside")).unwrap();
+    let mut a = Client::at(&root, home);
+    let mut b = Client::at(&root, home);
+    for file in ["outside", "../claude"] {
+        assert!(a.request(add("bad", file)).get("error").is_some());
+    }
+    std::thread::scope(|s| {
+        s.spawn(|| a.call(add("b", "b.txt")));
+        b.call(add("a", "a.txt"));
+    });
+    let items = a.call(add("a", "a.txt"));
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert!(b.request(add("a","b.txt")).get("error").is_some());
+    let first = &items[0]["id"];
+    b.call(change(json!({"op":"edit","id":first,"text":"Keep it"})));
+    a.call(add("extra", "b.txt"));
+    std::fs::write(root.join("a.txt"), "New\nFirst\nSecond\n").unwrap();
+    let moved = b.call(read.clone());
+    assert_eq!(moved[0]["outdated"],true);
+    assert_eq!(moved[0]["was"],"First");
+    assert_eq!(moved[0]["text"],"Keep it");
+    let mut msg = json!({"op":"say","key":"send-comments","thread":thread,"text":"","how":"after_turn","remarks":[items[1]["id"], first]});
+    for c in [&mut a, &mut b] {
+        open_story(c);
+    }
+    let web = b.call(json!({"op":"desk","action":{"op":"request","method":"remarks","params":{"thread":thread}}}));
+    assert_eq!(web["result"], moved);
+    assert!(a.call(msg.clone()).get("error").is_some());
+    assert_eq!(b.call(read.clone()), moved);
+    msg["key"] = json!("queue-comments");
+    msg["target"] = json!({"agent":"claude","conv":"c1","pane":"%9999","pid":9999});
+    let (one, two) = std::thread::scope(|s| {
+        let one = s.spawn(|| a.call(msg.clone()));
+        let two = b.call(msg.clone());
+        (one.join().unwrap(), two)
+    });
+    assert_eq!(one["result"]["id"],"queue-comments","{one}");
+    assert_eq!(one,two);
+    let kept = a.call(json!({"op":"desk","action":{"op":"request","method":"kept","params":{"thread":"claude:c1"}}}));
+    let queue = kept["result"]["queue"].as_array().unwrap();
+    assert_eq!(queue.len(),1);
+    assert!(queue[0]["text"].as_str().unwrap().starts_with("a.txt:1\n> First\nKeep it\n\nb.txt:1\n> Last\nWhy?"),"{queue:?}");
+    assert_eq!(b.call(read.clone()),json!([moved[2]]));
+    a.call(change(json!({"op":"remove","id":moved[2]["id"]})));
+    assert_eq!(b.call(read.clone()),json!([]));
+    a.call(add("more","a.txt"));
+    b.call(change(json!({"op":"clear"})));
+    assert_eq!(a.call(read),json!([]));
+    for c in [&mut a, &mut b] {
+        c.call(json!({"op":"desk","action":{"op":"close"}}));
+    }
+}
+
+#[test]
+fn story_messages_keep_comments_and_pictures_once_across_restart() {
+    let (_tmp, root) = project();
+    story_fixture(&root);
+    let home = root.parent().unwrap();
     let mut picture = Value::Null;
     for first in [true, false] {
         let mut a = Client::at(&root, home);
         let places = a.call(json!({"op":"places","project":root}));
         assert_eq!(places["choices"][0]["place"], "own", "{places}");
+        open_story(&mut a);
         let mut desk = |action: Value| a.call(json!({"op":"desk","action":action}));
-        desk(json!({"op":"connect"}));
         let request =
             |method: &str, params: Value| json!({"op":"request","method":method,"params":params});
         let t = "claude:c1";
-        for _ in 0..32 {
-            let ev = desk(json!({"op":"next","wait_ms":400}));
-            if ev["event"] == "home"
-                && ev["threads"]
-                    .as_array()
-                    .is_some_and(|ts| ts.iter().any(|item| item["thread"] == t))
-            {
-                break;
-            }
-        }
-        let opened = desk(request("open", json!({"thread":t})));
-        assert_eq!(opened["result"], true, "{opened}");
-        let mut ready = false;
-        for _ in 0..40 {
-            let event = desk(json!({"op":"next","wait_ms":250}));
-            if event["event"] == "state" && event["thread"] == t {
-                ready = true;
-                break;
-            }
-        }
-        assert!(ready);
-        assert_eq!(desk(request("read", json!({"thread":t})))["result"], true);
-
         if first {
             let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
             let added = desk(json!({"op":"upload","thread":t,"name":"sample.png","data":png}));

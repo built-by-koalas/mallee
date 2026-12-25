@@ -190,11 +190,14 @@ impl Backend {
             files.sort();
             if git {
                 let count = files.len();
+                let open = super::remarks::findings(&dir)?.into_iter().filter(|f| f.state == "open").count();
+                let mut note = format!("{count} file{}", if count == 1 { "" } else { "s" });
+                if open > 0 { note.push_str(&format!(", {open} finding{}", if open == 1 { "" } else { "s" })); }
                 add(
                     "Open",
                     "±",
                     "Changes",
-                    &format!("{count} file{}", if count == 1 { "" } else { "s" }),
+                    &note,
                     page(Page::Changes),
                 );
             }
