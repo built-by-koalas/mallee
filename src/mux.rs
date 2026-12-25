@@ -2284,6 +2284,25 @@ mod tests {
     }
 
     #[test]
+    fn a_factory_helper_uses_the_same_slot_as_other_helpers() {
+        apart("a_factory_helper_uses_the_same_slot_as_other_helpers", || {
+            let root = std::env::var("MALLEE_NO").unwrap();
+            let mut pane = resting("owner", "");
+            pane.session = tmux::session(&root);
+            pane.parent = "-".into();
+            pane.factory = "example".into();
+            crate::kept::set_value("sub-limit", &pane.session, Some("1")).unwrap();
+            let room = || crate::sub::factory_room(&root, std::slice::from_ref(&pane)).unwrap();
+            tag(&pane.id, "pending", "task");
+            let full = !room();
+            untag(&pane.id, "pending");
+            let ready = room();
+            let _ = tmux::run(&["kill-server"]);
+            assert!(full && ready);
+        });
+    }
+
+    #[test]
     fn a_task_goes_to_a_helper_that_is_not_at_its_limit() {
         apart("a_task_goes_to_a_helper_that_is_not_at_its_limit", || {
             let shop = std::path::Path::new(&std::env::var("MALLEE_NO").unwrap()).join("shop");
@@ -2372,6 +2391,8 @@ mod tests {
             ("src/sidebar/worktrees.rs", 1),
             ("src/sub/back.rs", 1),
             ("src/subs.rs", 1),
+            // Workspace server and PTY client both pass an explicit private socket.
+            ("src/terminal.rs", 2),
             ("src/terminal_link.rs", 1),
             ("src/tmux.rs", 2),
         ].map(|(path, n)| (path.to_string(), n)).into();

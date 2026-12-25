@@ -4,7 +4,7 @@ import { leave, turnOn, want, wants } from "./browser.ts";
 import { NEWS, type News } from "./tells.ts";
 import "./tells.css";
 
-const SAYS: Record<News, string> = { asks: "When an agent asks", failed: "When one ended early", done: "When one is done" };
+const SAYS: Record<News, string> = { asks: "Agent needs input", failed: "Agent stopped early", done: "Agent finished" };
 
 /** What the person wants to be told outside the page. Kept for this browser. */
 export function Tell({ onClose }: { onClose: () => void }) {
@@ -18,24 +18,24 @@ export function Tell({ onClose }: { onClose: () => void }) {
   };
   const no = may === "denied" || may === "none";
   return (
-    <Over class="tl" label="Tell me on this computer" onClose={onClose}>
-      <header><h2>{no ? "This browser doesn’t let mallee tell you" : "Tell me on this computer"}</h2><button type="button" class="link" onClick={onClose}>Close</button></header>
+    <Over class="tl" label="Notifications" onClose={onClose}>
+      <header><h2>Notifications</h2><button type="button" class="link" onClick={onClose}>Close</button></header>
       {no ? (
         <>
-          <p>{may === "none" ? "It has no notifications." : "To change that, open this page’s settings, beside the address, and allow notifications."}</p>
-          <p>Until then the tab’s title says who waits for you.</p>
+          <p>{may === "none" ? "This browser doesn’t support desktop notifications." : "Notifications are blocked. Allow them in this site’s settings beside the address bar."}</p>
+          <p>The tab title still shows who needs your input.</p>
         </>
       ) : may === "default" || on === undefined ? (
         <>
-          <p>mallee can tell you when an agent asks or ended early, while you’re elsewhere. Your browser asks you first whether it may.</p>
-          <p><button type="button" class="b pri" onClick={() => void turnOn().then((now) => { setMay(now); setOn(wants()); setAsked(true); })}>Turn on</button></p>
-          <p role="status">{asked ? "Your browser hasn’t said yes. Press Turn on and it asks again." : ""}</p>
+          <p>Get desktop alerts when an agent needs your input or stops early.</p>
+          <p><button type="button" class="b pri" onClick={() => void turnOn().then((now) => { setMay(now); setOn(wants()); setAsked(true); })}>Enable notifications</button></p>
+          <p role="status">{asked ? "Permission wasn’t granted. Try again to allow alerts." : ""}</p>
         </>
       ) : (
         <>
-          <p>Not while you’re looking at the thread.</p>
+          <p>Choose when to get desktop alerts.</p>
           {NEWS.map((of) => <label key={of}>{SAYS[of]}<input type="checkbox" role="switch" checked={on.includes(of)} onChange={(e) => turn(of, e.currentTarget.checked)} /></label>)}
-          <p class="tl-more">It works while a mallee page is open somewhere, even behind others. A muted thread never tells. If nothing comes, look whether your computer holds back what this browser tells.</p>
+          <p class="tl-more">Keep Mallee open in a tab. Muted threads and threads you’re viewing stay quiet.</p>
         </>
       )}
     </Over>

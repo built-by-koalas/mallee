@@ -17,9 +17,11 @@ import type { Row, ThreadId } from "../wire.ts";
 import { find, type Open } from "../world.ts";
 import { lettersOn } from "../letters.ts";
 import { groupInbox, inboxAgo, inboxHeadline, inboxMeta, nextHere, opensHere } from "./inbox.ts";
+import { Factory } from "./Factory.tsx";
 import "./inbox.css";
 
 export interface InboxProps {
+  runs: readonly import("../wire.ts").FactoryRun[];
   /** All rows of all projects; missing until the first list. */
   threads: readonly Row[] | undefined;
   now: Date;
@@ -125,7 +127,7 @@ function Section(props: {
 }
 
 /** Across all projects: what waits, ended early, and finished unread. A question opens here, all else in its thread. */
-export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, goOn }: InboxProps): JSX.Element {
+export function Inbox({ runs, threads, now, host, thread, open, refused, ask, up, go, goOn }: InboxProps): JSX.Element {
   const nowMs = now.getTime();
   const groups = threads ? groupInbox(threads) : undefined;
   const [, again] = useReducer((n: number) => n + 1, 0);
@@ -195,8 +197,8 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
     had.current = some;
   }, [some]);
 
-  const waitingCount = waiting.length;
-  const empty = groups !== undefined && !done && !stays && waitingCount + groups.failed.length + groups.unread.length === 0;
+  const waitingCount = waiting.length + runs.filter(r => r.ask).length;
+  const empty = !runs.length && groups !== undefined && !done && !stays && waitingCount + groups.failed.length + groups.unread.length === 0;
 
   return (
     <>
@@ -205,6 +207,7 @@ export function Inbox({ threads, now, host, thread, open, refused, ask, up, go, 
       </Top>
       <div class="scroll" tabIndex={0} role="region" aria-label="Inbox">
         <div class="in-col">
+          {runs.map(run => <Factory key={JSON.stringify([run.project, run.id, run.ask?.key])} run={run} ask={ask} up={up} />)}
           {unmarked !== "" && <p class="in-unmarked" role="alert">{unmarked}</p>}
           {groups === undefined && <Rows count={5} label="The inbox is loading" />}
           {empty && (

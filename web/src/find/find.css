@@ -37,16 +37,16 @@
 
 .mn { top: var(--y, 0); left: var(--x, 0); width: 250px; }
 .mn::backdrop { background: none; }
-.mn [role="menu"] { padding: 6px 0; }
-.mn-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 16px; text-align: left; }
-.mn-row:hover, .mn-row:focus-visible { background: var(--sel); }
+.mn [role="menu"] { padding: 4px; max-height: calc(100dvh - 16px); overflow: auto; }
+.mn-row { border-radius: var(--r1); display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 0 16px; text-align: left; }
+.mn-row:not([aria-disabled]):is(:hover, :focus-visible) { background: var(--sel); }
 .mn-row .cut { flex: 1; min-width: 0; }
 .mn-row[aria-disabled] { color: var(--t3); cursor: default; }
 .mn-row small { font-size: var(--small); }
 .mn-says { display: block; padding-bottom: 6px; color: var(--t3); line-height: var(--small-l); white-space: normal; }
 
 .risk, .risk .icon { color: var(--delt); stroke: currentColor; }
-.mn-row.risk { border-top: 1px solid var(--line); }
+
 
 .dl { top: 28vh; left: 50%; width: min(420px, calc(100vw - 32px)); translate: -50%; }
 .dl > div { max-height: 66vh; overflow: hidden auto; padding: 16px 16px 12px; }
@@ -59,9 +59,9 @@
 
 .ks { top: 12vh; left: 50%; width: min(720px, calc(100vw - 32px)); translate: -50%; }
 .ks > div { max-height: 76vh; overflow: hidden auto; padding: 16px; }
-.ks header { display: flex; justify-content: space-between; }
-.ks h2 { font-size: var(--read); line-height: var(--read-l); font-weight: 600; }
-.ks h3 { padding-inline: 0; }
+.ks header, .tl header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ks h2, .tl h2 { font-size: var(--read); line-height: var(--read-l); font-weight: 600; }
+.ks h3 { padding: 16px 0 4px; font-weight: 600; }
 .ks header .link { display: none; }
 .ks-all { columns: 2; column-gap: 24px; }
 .ks section { break-inside: avoid; }
@@ -69,7 +69,7 @@
 .ks dl > div { display: flex; align-items: center; min-height: 28px; }
 .ks dt { flex: 0 0 80px; }
 .ks kbd { color: var(--t1); }
-.ks dd { margin: 0; color: var(--t3); }
+.ks dd { margin: 0; color: var(--t2); }
 .ks label { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-top: 12px; }
 .ks > div > p { color: var(--t3); font-size: var(--ui); }
 
@@ -106,7 +106,7 @@
 @media (min-width: 721px) and (pointer: fine) { .line:has(> .day-dots):is(:hover, :focus-within, :has([aria-current])) > .row { padding-right: 34px; } }
 .line:not(:hover, :focus-within, :has([aria-current])) > .day-dots { opacity: 0; }
 .day-note:empty { display: none; }
-.day-note { position: fixed; z-index: 3; bottom: 45px; left: 8px; display: flex; align-items: center; gap: 10px; width: 320px; padding: 8px 6px 8px 12px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); }
+.day-note { position: fixed; z-index: 3; bottom: 44px; left: 12px; display: flex; align-items: center; gap: 8px; width: 320px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: var(--r2); background: var(--pop); box-shadow: var(--float); }
 .day-note span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .thread:has(.ren) { height: auto; padding-block: 2px; cursor: default; }
 @media (min-width: 721px) { .top .day-dots { display: none; } }
@@ -115,7 +115,7 @@
   .line:has(> .day-dots) > .row { min-height: 44px; padding-right: 46px; }
 }
 @media (max-width: 720px) {
-  .day-note { right: 8px; width: auto; }
+  .day-note { right: 12px; width: auto; }
 }
 /* (a window made very large is as narrow as a phone, and has its keys) */
 @media (max-width: 720px) and (pointer: coarse) { .day-keys { display: none; } }

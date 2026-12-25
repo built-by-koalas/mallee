@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span};
 use super::{Did, Page};
 use crate::readers::{offset, usage};
 use crate::usage_cmd::{
-    NO_PRICE, by_account, days_label, fmt_tokens, fmt_usd, limit_is_amber, limit_time, limit_value,
+    NO_PRICE, by_account, cache_pair, days_label, fmt_tokens, fmt_usd, limit_is_amber, limit_time, limit_value,
     not_counted_lines, ordered_agents, own_cost_line, plan_line, plan_of, rates_note, totals, used_label,
     window_label,
 };
@@ -41,6 +41,7 @@ const HIT_ROW_BASE: u32 = 100;
 use usage::{Agent, Answer, By, Limit, Used};
 
 enum Msg {
+    Decisions(Vec<String>),
     Loaded { seq: u64, days: u32, by: By, checked_count: bool, started_count: bool, answer: Result<Answer, String> },
     Children { seq: u64, days: u32, by: By, answer: Result<Answer, String> },
     Counted(Result<(), String>),
@@ -94,6 +95,7 @@ fn row_id(row: &DisplayRow) -> Option<(bool, String)> {
 }
 
 struct UsagePage {
+    decisions: Option<(Vec<String>, usize)>,
     days: u32,
     by: By,
     picked_days: bool,
@@ -126,6 +128,7 @@ pub fn open(_app: &mut App) -> Option<Box<dyn Page>> {
     let (tx, rx) = mpsc::channel();
     let now = now_secs();
     let mut page = UsagePage {
+        decisions: None,
         days: 30,
         by: By::Agent,
         picked_days: false,
@@ -465,7 +468,7 @@ fn limit_rows(page: &UsagePage, w: u16, agents: &[Agent], offset_fn: &impl Fn(i6
     let lead = |plans: bool| with_limits.iter().flat_map(|a| by_account(&a.limits).into_iter().map(move |(account, _)| (a, account))).map(|(a, account)| {
         let extra = if account.is_empty() { plan_of(a, account).filter(|_| plans).unwrap_or_default() } else { account.to_string() };
         a.name.chars().count() + if extra.is_empty() { 0 } else { 1 + extra.chars().count() }
-    }).max().unwrap_or(0).max(12);
+    }).max().unwrap_or(0).max(if narrow { 8 } else { 12 });
     let (bar_w, plans, win_w) = limit_room(w as usize, bar_w, (lead(true), lead(false)), win_w, val_w, time_w);
     let agent_w = lead(plans);
 
@@ -505,12 +508,19 @@ fn limit_rows(page: &UsagePage, w: u16, agents: &[Agent], offset_fn: &impl Fn(i6
                     head.push(Span::raw(" ".repeat(agent_w - head_w)));
                 }
                 head.push(Span::raw("  "));
-                let wlabel = cut(&window_label(l), win_w);
+                let time = limit_time(l, page.now, offset_fn);
+                let val = limit_value(l);
+                let label = window_label(l);
+                // Without bars, reclaim unused value and timestamp space for long model names.
+                let (win_w, val_w) = if bar_w == 0 && label.chars().count() > win_w {
+                    let room = (w as usize).saturating_sub(agent_w + 6 + time.chars().count() + val.len());
+                    (room.min(label.chars().count()), val.len())
+                } else { (win_w, val_w) };
+                let wlabel = cut(&label, win_w);
                 head.push(Span::styled(format!("{wlabel:<win_w$}"), HOME_META));
                 if bar_w > 0 { head.push(Span::raw("  ")); }
                 head.extend(bar_spans(l, bar_w));
                 head.push(Span::raw("  "));
-                let val = limit_value(l);
                 let val_style = if limit_is_amber(l) {
                     AMBER.bold()
                 } else if l.used_percent.is_none() {
@@ -520,7 +530,6 @@ fn limit_rows(page: &UsagePage, w: u16, agents: &[Agent], offset_fn: &impl Fn(i6
                 };
                 head.push(Span::styled(format!("{val:<val_w$}"), val_style));
                 head.push(Span::raw("  "));
-                let time = limit_time(l, page.now, offset_fn);
                 if !time.is_empty() {
                     head.push(Span::styled(time, if limit_is_amber(l) { AMBER } else { HOME_META }));
                 }
@@ -583,6 +592,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     } else {
         Line::styled("counting…", home_key())
     };
+    let title_room = (w as usize).saturating_sub(status.width() + 9);
     if 7 + (status.width() as u16) <= w {
         right(frame, x, y, w, status);
     }
@@ -600,9 +610,13 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
 
     // Limits
     let (sum_fits, rows_fit) = page.fits();
+    let mut cache = sum_fits.then(|| ans.cache_summary());
+    if cache.as_ref().is_some_and(|s| s.chars().count() <= title_room) {
+        put(frame, x + 7, area.y, title_room as u16, Line::styled(cache.take().unwrap(), HOME_META));
+    }
     let limits = limit_rows(page, w, &ans.agents, offset_fn);
     let under: Vec<(String, Style)> = [(page.error.clone(), AMBER)].into_iter()
-        .chain([(plan_line(&ans.plan_times), HOME_META), (ans.own_prices.clone(), HOME_META), (ans.without.clone(), AMBER), (ans.own_wrong.clone(), AMBER)].into_iter().filter(|_| sum_fits))
+        .chain([(cache, HOME_META), (plan_line(&ans.plan_times), HOME_META), (ans.own_prices.clone(), HOME_META), (ans.without.clone(), AMBER), (ans.own_wrong.clone(), AMBER)].into_iter().filter(|_| sum_fits))
         .filter_map(|(says, style)| Some((says?, style))).collect();
     let mut own_cost = own_cost_line(&ans.own_cost).filter(|_| sum_fits);
     let not_counted = not_counted_lines(&ans.not_counted);
@@ -703,11 +717,11 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     let notes_h = notes.len() as u16;
     let notes_gap = u16::from(gaps[3]);
 
-    // Table header: Agent Project Model Day Thread     [tokens ]in  cached  out  at API rates
+    // Table header: Agent Project Model Day Thread     [tokens ]in  read/write  out  at API rates
     if y >= bottom { return; }
     let in_hdr = if narrow { "In" } else { "Tokens in" };
     let in_w: u16 = if narrow { 6 } else { 9 };
-    let cache_w: u16 = 7;
+    let cache_w: u16 = 11;
     let out_w: u16 = 6;
     let rate_w: u16 = 14;
     let cols_w = in_w + 2 + cache_w + 2 + out_w + 2 + rate_w;
@@ -726,7 +740,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
     if cols_w <= w {
         let hdr = format!(
             "{:>in_w$}  {:>cache_w$}  {:>out_w$}  {:>rate_w$}",
-            in_hdr, "Cached", "Out", "At API rates",
+            in_hdr, "Read/write", "Out", "At API rates",
             in_w = in_w as usize,
             cache_w = cache_w as usize,
             out_w = out_w as usize,
@@ -753,7 +767,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
         vec![
             Span::styled(format!("{:>in_w$}", fmt_tokens(u.input), in_w = in_w as usize), base),
             Span::styled("  ", base),
-            Span::styled(format!("{:>cache_w$}", fmt_tokens(u.cache_read + u.cache_write), cache_w = cache_w as usize), base),
+            Span::styled(format!("{:>cache_w$}", cache_pair(u.cache_read, u.cache_write), cache_w = cache_w as usize), base),
             Span::styled("  ", base),
             Span::styled(format!("{:>out_w$}", fmt_tokens(u.output), out_w = out_w as usize), base),
             Span::styled("  ", base),
@@ -846,7 +860,7 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
             let all_spans = vec![
                 Span::styled(format!("{:>in_w$}", fmt_tokens(tin), in_w = in_w as usize), HOME_TEXT.bold()),
                 Span::raw("  "),
-                Span::styled(format!("{:>cache_w$}", fmt_tokens(tcache), cache_w = cache_w as usize), HOME_TEXT.bold()),
+                Span::styled(format!("{:>cache_w$}", tcache, cache_w = cache_w as usize), HOME_TEXT.bold()),
                 Span::raw("  "),
                 Span::styled(format!("{:>out_w$}", fmt_tokens(tout), out_w = out_w as usize), HOME_TEXT.bold()),
                 Span::raw("  "),
@@ -870,12 +884,21 @@ fn render(page: &mut UsagePage, app: &App, frame: &mut Frame, area: Rect, offset
 
 impl Page for UsagePage {
     fn draw(&mut self, app: &App, frame: &mut Frame, area: Rect) {
+        if let Some((lines, top)) = &mut self.decisions {
+            let rows: Vec<_> = lines.iter().flat_map(|l| crate::view::wrap(l, usize::from(area.width.max(1)))).collect();
+            *top = (*top).min(rows.len().saturating_sub(usize::from(area.height)));
+            for (y, line) in (area.y..area.bottom()).zip(rows.into_iter().skip(*top)) {
+                put(frame, area.x, y, area.width, Line::styled(line, HOME_TEXT));
+            }
+            return;
+        }
         self.now = now_secs();
         render(self, app, frame, area, &offset);
     }
 
     fn hints(&self, _app: &App) -> (Line<'static>, Line<'static>) {
         let mut line = Line::default();
+        if self.decisions.is_some() { return (Line::from("↑ ↓  scroll    Esc  back to Usage"), Line::default()); }
         let by_hint = format!("by {}", by_next_hint(self.by));
         let pairs = [
             ("Enter", "open"),
@@ -883,6 +906,7 @@ impl Page for UsagePage {
             ("↔", "days"),
             ("a", "ask all"),
             ("r", "count again"),
+            ("e", "decisions"),
             ("Esc", "back"),
         ];
         for (i, (k, does)) in pairs.iter().enumerate() {
@@ -897,7 +921,19 @@ impl Page for UsagePage {
     fn key(&mut self, app: &mut App, key: KeyEvent) -> Did {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl { return Did::Passed; }
+        if self.decisions.is_some() {
+            if matches!(key.code, KeyCode::Up | KeyCode::Down) { self.scroll(app, key.code == KeyCode::Down); }
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('e' | 'q')) { self.decisions = None; }
+            return Did::Kept;
+        }
         match key.code {
+            KeyCode::Char('e') => {
+                let root = app.session.root.clone();
+                let tx = self.tx.clone();
+                self.decisions = Some((vec!["Reading decisions…".into()], 0));
+                thread::spawn(move || { let _ = tx.send(Msg::Decisions(mallee::factory::decisions(Some(&root)))); });
+                Did::Kept
+            }
             KeyCode::Esc | KeyCode::Char('q') => Did::Closed,
             KeyCode::Tab => {
                 let i = BY_ALL.iter().position(|b| *b == self.by).unwrap_or(0);
@@ -991,6 +1027,10 @@ impl Page for UsagePage {
     }
 
     fn scroll(&mut self, _app: &mut App, down: bool) {
+        if let Some((_, top)) = &mut self.decisions {
+            *top = if down { top.saturating_add(1) } else { top.saturating_sub(1) };
+            return;
+        }
         if down {
             self.selected = self.selected.saturating_add(1);
         } else {
@@ -1003,6 +1043,10 @@ impl Page for UsagePage {
         let mut dirty = false;
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Msg::Decisions(lines) if self.decisions.is_some() => {
+                    self.decisions = Some((lines, 0));
+                    dirty = true;
+                }
                 Msg::Loaded { seq, days, by, checked_count, started_count, answer } if seq == self.seq && days == self.days && by == self.by => {
                     if checked_count && !started_count {
                         self.count_running = usage::counting().is_some();
@@ -1170,6 +1214,7 @@ mod tests {
     fn blank_page(ans: Answer) -> UsagePage {
         let (tx, rx) = mpsc::channel();
         UsagePage {
+            decisions: None,
             days: ans.days,
             by: By::Agent,
             picked_days: true,

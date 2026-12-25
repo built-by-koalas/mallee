@@ -46,7 +46,7 @@ const rules = {
     assert.deepEqual(all.map(([first]) => first), ["claude", "week", "claude work", "codex Plus", "agy", "pi", "grok", "opencode"]);
     assert.deepEqual(all.map((row) => row.find((c) => /%/.test(c))), ["34%", "58%", "12%", "41%", undefined, undefined, undefined, undefined]);
     assert.deepEqual(all.slice(4).map((row) => row.at(-1)), ["not asked yet", "doesn't say", "not asked yet", "not asked yet"]);
-    for (const row of all.slice(0, 4)) assert.match(row.at(-1), /^resets ((Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?\d\d:\d\d$/);
+    for (const row of all.slice(0, 4)) assert.match(row.at(-1), /^resets ((Sun|Mon|Tue|Wed|Thu|Fri|Sat) )?\d\d:\d\d, as of .* · .+$/);
     assert.equal(await p.locator("progress").count(), 4, "no bar where nothing is known");
   },
   async "it stands in the list with no threads at all, g u opens it, and the list of keys says so"() {
@@ -184,7 +184,7 @@ const rules = {
     await button(p, "Ask all").waitFor();
     const agy = (await limits(p)).find(([first]) => first === "agy");
     assert.equal(agy?.[2], "23%");
-    assert.match(agy?.at(-1) ?? "", /^resets .*\d\d:\d\d, as of .*\d\d:\d\d$/);
+    assert.match(agy?.at(-1) ?? "", /^resets .*\d\d:\d\d, as of .*\d\d:\d\d · CLI$/);
     assert.deepEqual((await limits(p)).filter(([first]) => first === "opencode OpenCode Go").length, 1);
     const [asks, looks] = [await calls(p, "usage_ask"), await calls(p, "usage")];
     await p.waitForTimeout(2500);
@@ -248,10 +248,10 @@ const rules = {
     const p = await open();
     await sum(p, "$217.44");
     assert.deepEqual(await table(p), [
-      ["claude", "5.9M", "68.0M", "1.4M", "$150.48"], ["codex", "3.3M", "26.3M", "760k", "$51.12"], ["agy", "864k", "6.8M", "209k", "$6.84"],
-      ["pi", "324k", "2.2M", "72k", "$5.40"], ["grok", "216k", "1.4M", "54k", "$3.60"], ["opencode", "346k", "1.8M", "112k", "no price known"],
+      ["claude", "5.9M", "68.0M/0", "1.4M", "$150.48"], ["codex", "3.3M", "26.3M/0", "760k", "$51.12"], ["agy", "864k", "6.8M/0", "209k", "$6.84"],
+      ["pi", "324k", "2.2M/0", "72k", "$5.40"], ["grok", "216k", "1.4M/0", "54k", "$3.60"], ["opencode", "346k", "1.8M/0", "112k", "no price known"],
     ]);
-    assert.deepEqual(await cells(p, ".us-table tfoot tr"), [["All", "10.9M", "106.5M", "2.6M", "$217.44"]]);
+    assert.deepEqual(await cells(p, ".us-table tfoot tr"), [["All", "10.9M", "106.5M/0", "2.6M", "$217.44"]]);
     const words = await p.locator(".main").innerText();
     for (const one of ["at API rates", "What the same tokens would cost at the makers’ public API prices of 23 Dec. Not a bill.", "Without GLM 6: no price known.", "Cost the agents give themselves: opencode $6.62, pi $2.10", "Not counted: box, its mallee is older."]) assert.ok(words.includes(one), one);
     assert.doesNotMatch(words, /\b(spent|paid|you pay|your bill)\b/i);

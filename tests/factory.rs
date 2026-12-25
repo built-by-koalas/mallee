@@ -20,8 +20,11 @@ ident = sys.argv[sys.argv.index("--session-id") + 1] if "--session-id" in sys.ar
 log = os.path.join(folder, ident + ".jsonl")
 def keep(kind, content):
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    message = {"role": kind, "content": content}
+    if kind == "assistant":
+        message.update(id=str(uuid.uuid4()), model="scripted", usage={"input_tokens": 10, "output_tokens": 2})
     with open(log, "a") as f:
-        f.write(json.dumps({"type": kind, "uuid": str(uuid.uuid4()), "sessionId": ident, "cwd": cwd, "timestamp": at, "message": {"role": kind, "content": content}}) + "\n")
+        f.write(json.dumps({"type": kind, "uuid": str(uuid.uuid4()), "sessionId": ident, "cwd": cwd, "timestamp": at, "message": message}, separators=(",", ":")) + "\n")
 def state(value):
     subprocess.run(["tmux", "-S", os.environ["MALLEE_MUX_TMUX_SOCKET"], "set", "-pt", os.environ["TMUX_PANE"], "@mallee_state", value], check=True)
 def box(words=""):
@@ -130,7 +133,7 @@ impl Lab {
         for (k, v) in [("user.name", "Lab"), ("user.email", "test@example.invalid"), ("maintenance.auto", "false")] { git(&lab.repo, &["config", k, v]); }
         std::fs::write(lab.repo.join("value"), "wrong\n").unwrap();
         std::fs::write(lab.repo.join("suite.sh"), "test -s value || exit 1\n[ -e \"$HOME/suite\" ] && . \"$HOME/suite\"\nexit 0\n").unwrap();
-        let file = include_str!("../src/factory/bug_fix.toml").replace("regression = { argv = []", "regression = { argv = [\"sh\", \"test.sh\"]").replace("suite = { argv = []", "suite = { argv = [\"sh\", \"suite.sh\"]");
+        let file = include_str!("../src/factory/bug_fix.toml").replace("regression = { argv = []", "regression = { argv = [\"sh\", \"test.sh\"]").replace("suite = { argv = []", "suite = { argv = [\"mallee\", \"queue\", \"--\", \"sh\", \"suite.sh\"]");
         std::fs::write(lab.repo.join(".mallee/factory.toml"), file + LOOK).unwrap();
         if !setup.is_empty() { 
             std::fs::create_dir_all(lab.repo.join(".git/mallee")).unwrap();
@@ -195,6 +198,12 @@ impl Lab {
         let tmux = |args: &[&str]| String::from_utf8_lossy(&Command::new("tmux").arg("-S").arg(self.dir.join("mux")).args(args).output().unwrap().stdout).into_owned();
         let all = tmux(&["list-panes", "-a", "-F", "#{pane_id} #{session_name} dead=#{pane_dead} exit=#{pane_dead_status} signal=#{pane_dead_signal}"]);
         all.lines().map(|l| format!("{l}\n{}\n", tmux(&["capture-pane", "-pt", l.split(' ').next().unwrap()]).trim())).collect()
+    }
+
+    fn event(&self, id: &str) -> Value {
+        let out = self.try_mallee(&["factory", "events", id]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
     }
 
     fn show(&self, id: &str) -> Value { self.json(&["factory", "show", id]) }
@@ -292,7 +301,7 @@ fn the_person_answers() {
     std::fs::write(said, serde_json::to_string(&run.map_err(|e| e.to_string())).unwrap()).unwrap();
 }
 
-/// A run is answered from the page in the terminal, and from nowhere else: whoever adds a caller comes by here.
+/// Only built-in screens answer. Review every new caller here.
 #[test]
 fn only_the_persons_page_answers_a_run() {
     fn calls(dir: &Path, found: &mut Vec<String>) {
@@ -312,7 +321,8 @@ fn only_the_persons_page_answers_a_run() {
     }
     let mut found = vec![];
     for dir in ["src", "crates"] { calls(&Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut found); }
-    assert_eq!(found, ["src/pages/factory.rs"]);
+    found.sort();
+    assert_eq!(found, ["src/pages/factory.rs", "src/web.rs"]);
 }
 
 #[test]
@@ -416,6 +426,7 @@ fn a_failed_setup_starts_no_sub() {
 #[test]
 fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     let lab = Lab::new("");
+    std::fs::write(lab.dir.join("suite"), "echo 'running 50 tests'\nfor i in $(seq 1 50); do echo \"test case_$i ... ok\"; done\necho 'warning: keep this'\necho 'test result: ok. 50 passed; 0 failed'\n").unwrap();
     let main = git(&lab.repo, &["rev-parse", "main"]);
     let id = lab.start();
     // yesterday's click: the plan changes after it is shown
@@ -444,11 +455,46 @@ fn a_fix_ends_in_a_local_change_and_stale_answers_are_refused() {
     assert!(modes.lines().all(|l| ["manual", "acceptEdits", "plan"].contains(&l.split_once(' ').unwrap().1)), "{modes}");
     assert!(lab.told("fix").contains("and nothing else."), "the approved words, not the first ones");
     assert!(lab.told("fix").contains(&format!("of the note {note} as it is. Do not write to it")), "a builder that keeps notes current would undo the approval");
-    assert!(lab.told("fix").contains("runs regression, `sh test.sh`") && lab.told("fix").contains("runs suite, `sh suite.sh`"), "it knows which test it is asked for");
+    assert!(lab.told("fix").contains("runs regression, `sh test.sh`") && lab.told("fix").contains("runs suite, `mallee queue -- sh suite.sh`"), "it knows which test it is asked for");
     let tests = last(&run, "test")["evidence"].as_array().unwrap();
     let shown: Vec<_> = tests.iter().map(|e| (e["name"].as_str().unwrap(), e["exit"].as_i64().unwrap(), e["expected"].as_bool().unwrap())).collect();
     assert_eq!(shown, [("regression", 1, true), ("regression", 0, true), ("suite", 0, true)]);
     assert_ne!(tests[0]["commit"], tests[1]["commit"]);
+    let event = lab.event(&id);
+    assert_eq!(event["commit"], tests[1]["commit"]);
+    let proof = event["steps"].as_array().unwrap().iter().find(|s| s["step"] == "test").unwrap();
+    assert_eq!(proof["evidence"][2]["exit"], 0);
+    assert!(proof["evidence"][2].get("excerpt").is_none());
+    let key = format!("{id}-test-1-3");
+    let command = ["factory", "report", &id, &key];
+    let short = lab.try_mallee(&command);
+    assert!(short.status.success(), "{short:?}");
+    let text = String::from_utf8_lossy(&short.stdout);
+    assert!(text.contains("exit 0 · 50 passing lines omitted") && text.contains("warning: keep this"), "{text}");
+    let full = lab.try_mallee(&["factory", "report", &id, &key, "--raw"]);
+    assert!(full.status.success() && full.stdout.len() > short.stdout.len());
+    assert_eq!(lab.command(&command).env("MALLEE_COMPACT_REPORTS", "0").output().unwrap().stdout, full.stdout);
+    let receipts = std::fs::read_to_string(lab.repo.join(format!(".git/mallee/factory/{id}/reports.jsonl"))).unwrap();
+    let sent: Vec<Value> = receipts.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0]["sent_bytes"], short.stdout.len());
+    assert_eq!(sent[1]["sent_bytes"], full.stdout.len());
+    assert_eq!(sent[1]["setting"], "explicit --raw");
+    let config = lab.repo.join(".git/mallee/config.toml");
+    std::fs::write(&config, "[efficiency]\ncompact_reports = false\n").unwrap();
+    assert_eq!(lab.try_mallee(&command).stdout, full.stdout);
+    std::fs::remove_file(&config).unwrap();
+    let history = lab.try_mallee(&["factory", "decisions"]);
+    let history = String::from_utf8_lossy(&history.stdout);
+    assert!(history.contains("project setting") && history.contains("passing tests"), "{history}");
+    assert!(!lab.try_mallee(&["factory", "report", &id, "../other"]).status.success());
+    let report = lab.json(&["usage", "--tasks"]);
+    let attempts = report["tasks"][format!("factory/{id}")].as_array().unwrap();
+    let checked = attempts.iter().find(|a| a["step"] == "test").unwrap();
+    assert_eq!(checked["checks"][1]["commit"], tests[1]["commit"]);
+    assert_eq!(checked["checks"][1]["exit"], 0);
+    assert_eq!(report["unattributed"], 0, "{report}");
+    assert!(report["total"].as_u64().unwrap() > 0, "{report}");
 
     // the branch moves: that approval, and every check before it, no longer counts
     let wt = PathBuf::from(run["worktree"].as_str().unwrap());
@@ -578,7 +624,7 @@ fn a_blocker_sends_it_back_and_a_wontfix_does_not_clear_it() {
 fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     let lab = Lab::new("");
     lab.play("reproduce", &format!("while [ ! -e \"$HOME/go\" ]; do sleep 0.1; done\n{PASS}"));
-    let id = lab.start();
+    let id = lab.start_with(&[&Lab::BUG[..], &["--model", "sonnet"]].concat());
     lab.until(&id, "sub at work, its thread known", |r| step(r, "reproduce")["attempts"][0]["state"] == "working" && step(r, "reproduce")["attempts"][0]["sub"]["conversation"].is_string());
     assert!(lab.refused(&[&["factory", "start"], &Lab::BUG[..], &["--confirm", "000000000000"]].concat()).contains("changed since"));
     // its process dies, and two windows open it at once
@@ -593,6 +639,11 @@ fn a_dead_process_is_replaced_once_and_nothing_is_launched_twice() {
     std::fs::write(lab.dir.join("go"), "").unwrap();
     let run = lab.asked(&id, "plan", "approve");
     assert_eq!((lab.launched("reproduce"), step(&run, "reproduce")["attempts"].as_array().unwrap().len()), (1, 1));
+    assert_eq!(last(&run, "plan")["sub"]["choice"]["model"], "sonnet");
+    let event = lab.event(&id);
+    assert_eq!(event["question"]["key"], run["ask"]["key"]);
+    assert_eq!(event, lab.event(&id));
+    assert_eq!(lab.launched("plan"), 1);
     // and stopping it leaves its work
     assert!(!lab.alive(&id).is_empty(), "its idle subs are still there");
     lab.json(&["factory", "stop", &id]);
@@ -640,6 +691,7 @@ fn a_tool_permission_waits_for_the_person() {
     let run = lab.until(&id, "permission", |r| r["state"]["kind"] == "needs_you");
     assert_eq!((&last(&run, "reproduce")["state"], &run["ask"]), (&"asking".into(), &Value::Null), "the sub's question, not the run's");
     std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(lab.event(&id)["needs_person"], true);
     assert!(!lab.dir.join("permission").exists(), "nobody answered for them");
     let pane = last(&run, "reproduce")["sub"]["pane"].as_str().unwrap();
     let name = pane.replace('%', "s");
@@ -1055,4 +1107,35 @@ exec {0} "$@"
     assert_eq!(lab.show(&id)["steps"][1]["attempts"], serde_json::json!([]), "it was not waited for to the end");
     lab.asked(&id, "plan", "approve");
     assert_eq!((std::fs::read_to_string(lab.dir.join("tries")).unwrap().lines().count(), lab.launched("reproduce")), (3, 1));
+}
+
+#[test]
+fn engineering_app_follows_a_real_local_repair() {
+    let lab = Lab::new("");
+    let cli = |args: &[&str]| {
+        let out = lab.try_mallee(&[&["apps"], args].concat());
+        assert!(out.status.success(), "{args:?} {out:?}");
+        out.stdout
+    };
+    cli(&["install", concat!(env!("CARGO_MANIFEST_DIR"), "/examples/apps/engineering"), "--grant"]);
+    cli(&["act", "engineering", r#"{"op":"create","id":"issue","title":"value is wrong","fields":{}}"#]);
+    let issue = || serde_json::from_slice::<Value>(&cli(&["view", "engineering"])).unwrap()["rows"][0].clone();
+    let base = git(&lab.repo, &["rev-parse", "main"]);
+    lab.play("fix", &FIX.replace("echo right > value", "if [ ! -e tries ]; then echo wrong > value; else echo right > value; fi"));
+    let id = lab.start();
+    cli(&["attach", "engineering", "issue", &id]);
+    let plan = lab.asked(&id, "plan", "approve");
+    assert_eq!(issue()["status"], "Needs you");
+    lab.answer(&plan, "approve", "");
+    let approval = lab.asked(&id, "accept", "approve");
+    assert_eq!(approval["returns_used"], 1);
+    let linked = &issue()["work"][0];
+    assert_eq!(linked["id"], id);
+    assert_eq!(linked["checkout"], approval["worktree"]);
+    assert!(linked["evidence"].to_string().contains("regression"));
+    assert!(linked["agents"].as_array().unwrap().iter().any(|a| a["name"].as_str().unwrap().contains("review")));
+    lab.answer(&approval, "approve", "");
+    lab.until(&id, "finished", |r| r["state"]["kind"] == "finished");
+    assert_eq!(issue()["status"], "Ready for PR");
+    assert_eq!(git(&lab.repo, &["rev-parse", "main"]), base);
 }

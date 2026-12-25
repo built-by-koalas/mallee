@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
+use mallee::web::terminal::Shared;
 use mallee::job::{Job, Status};
 use mallee::sub::State;
 use ratatui::Frame;
@@ -38,6 +39,7 @@ pub(super) struct Strip {
     pub(super) id: u64,
     // shells a mallee before this one started, by their number
     pub(super) shells: HashMap<u32, String>,
+    pub(super) shared: HashMap<u32, Shared>,
 }
 
 #[derive(Default)]
@@ -51,7 +53,7 @@ struct Saved {
 impl Default for Strip {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None, shells: HashMap::new(), id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+        Self { open: vec![Tab::Thread], active: 0, hidden: HashSet::new(), split: None, shells: HashMap::new(), shared: HashMap::new(), id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 }
 
@@ -105,6 +107,7 @@ pub struct Tabs {
     pub(super) jobs: Vec<Job>,
     pub(super) ports: HashMap<String, u16>,
     designs: Vec<String>,
+    pub(super) available: Option<Vec<Shared>>,
     /// ⌃Q ⏎'s list of every tab, and the row picked in it
     list: Option<usize>,
     /// where the tab line was drawn, for the list under its end
@@ -251,7 +254,7 @@ impl Tabs {
             },
             Tab::Note { title, .. } => Label { prefix: icon("▤"), name: title.clone(), ..Default::default() },
             Tab::Design(name) => Label { prefix: icon("⧉"), name: name.clone(), ..Default::default() },
-            Tab::Terminal(n) => Label { prefix: icon("$"), name: mallee::tab::shell_word(*n), ..Default::default() },
+            Tab::Terminal(n) => Label { prefix: icon("$"), name: self.strip.shell_name(*n), ..Default::default() },
             Tab::Preview(url) => Label {
                 prefix: icon("↗"),
                 name: url.split_once("://").map_or(url.as_str(), |(_, s)| s).trim_end_matches('/').to_owned(),
@@ -529,7 +532,23 @@ impl App {
     }
 
     pub(super) fn open_tab_list(&mut self) {
-        if self.overlay != Overlay::None || self.dash || self.only_thread() || self.mid_comment() { return; }
+        if self.overlay != Overlay::None || self.dash || self.mid_comment() { return; }
+        self.read_shared();
+        if let Some(tabs) = self.tabs.available.clone() {
+            // A shell may have exited in the browser. Its number can already belong to another shell.
+            for i in (1..self.tabs.strip.open.len()).rev() {
+                if let Tab::Terminal(n) = self.tabs.strip.open[i]
+                    && let Some(old) = self.tabs.strip.shared.get(&n)
+                    && !tabs.iter().any(|t| t.id == old.id)
+                {
+                    if self.tabs.strip.active == i { self.tabs.strip.active = 0; }
+                    self.close_shell(n);
+                    self.tabs.strip.close(i);
+                }
+            }
+            for tab in tabs { self.tabs.strip.shared_tab(tab); }
+        }
+        if self.only_thread() && self.tabs.available.is_none() { return; }
         self.tabs.list = Some(self.tabs.strip.active);
     }
 
@@ -540,7 +559,12 @@ impl App {
         match key.code {
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.tabs.list = Some((pick + 1) % n),
             KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.tabs.list = Some((pick + n - 1) % n),
-            KeyCode::Enter if pick != self.tabs.strip.active || self.page.is_some() => self.select_tab(pick),
+            KeyCode::Char('s') if self.tabs.available.is_some() => self.open_shared(None),
+            KeyCode::Enter => {
+                let shared = matches!(self.tabs.strip.open[pick], Tab::Terminal(n) if self.tabs.strip.shared.contains_key(&n));
+                if pick != self.tabs.strip.active || self.page.is_some() { self.select_tab(pick); }
+                if shared && self.tabs.strip.active == pick { self.term_act(crate::terminals::Act::Attach); }
+            }
             KeyCode::Char('x') => {
                 self.close_tab(pick);
                 self.tabs.list = Some(pick.min(self.tabs.strip.open.len() - 1));
@@ -574,7 +598,7 @@ impl App {
         let names = rows.iter().map(|(l, name, _)| width(l) + name.width()).max().unwrap_or(0);
         let area = frame.area();
         // as wide as its longest name, up to a long title's worth: a longer one is cut
-        let w = ((names + kinds + 7) as u16).clamp(30, 46).min(line.width.saturating_sub(1));
+        let w = ((names + kinds + 7) as u16).clamp(if self.tabs.available.is_some() { 40 } else { 30 }, 46).min(line.width.saturating_sub(1));
         let room = area.height.saturating_sub(crate::grid::RULE + 3);
         let shown = (rows.len() as u16).min(room.saturating_sub(4)) as usize;
         if w < 16 || shown == 0 { return; }
@@ -597,7 +621,9 @@ impl App {
             view::put(frame, x + inner - kind_w.min(inner), y, kind_w.min(inner), Line::from(right));
             self.hits.borrow_mut().push((Rect::new(rect.x + 1, y, rect.width - 2, 1), Hit::Document(i)));
         }
-        let footer = vec![Span::styled("Enter", view::home_key()), Span::styled(" go   ", DIM), Span::styled("x", view::home_key()), Span::styled(" close tab", DIM)];
+        let shared = matches!(row.open.get(pick), Some(Tab::Terminal(n)) if row.shared.contains_key(n));
+        let mut footer = vec![Span::styled("Enter", view::home_key()), Span::styled(" go   ", DIM), Span::styled("x", view::home_key()), Span::styled(if shared { " detach" } else { " close tab" }, DIM)];
+        if self.tabs.available.is_some() { footer.extend([Span::styled("   s", view::home_key()), Span::styled(" shared", DIM)]); }
         view::put(frame, x, rect.bottom() - 2, inner, Line::from(footer));
     }
 
@@ -615,6 +641,14 @@ impl App {
             if let Some(p) = self.tabs.ports.get(&j.run.id) {
                 add(format!("Preview · localhost:{p}"), Tab::Preview(format!("http://localhost:{p}")));
             }
+        }
+        if let Some(shared) = &self.tabs.available {
+            for tab in shared {
+                let label = format!("Shared terminal {} · {}", tab.n, tab.title);
+                if fits(&label) { rows.push(crate::Go::Shared(label, Some(tab.clone()))); }
+            }
+            let label = "New shared terminal";
+            if fits(label) { rows.push(crate::Go::Shared(label.into(), None)); }
         }
     }
 

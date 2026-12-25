@@ -186,7 +186,7 @@ pub(super) fn typed(turn: &str, sent: impl Fn(Option<&str>) -> bool) -> Typed {
         },
     };
     // Marks of what mallee or the agent puts around or before the words.
-    const OURS: [&str; 5] = ["Memory koala keeps:", "<system-reminder>", "<command-name>", "/mallee/", "[Image #"];
+    const OURS: [&str; 7] = [crate::context::SOURCES, crate::context::PATHS, "Memory koala keeps:", "<system-reminder>", "<command-name>", "/mallee/", "[Image #"];
     if OURS.iter().any(|mark| own.contains(mark)) {
         return skip(Typed::Held);
     }
@@ -394,6 +394,9 @@ mod tests {
         assert_eq!(typed("fix the cart", sent), words("fix the cart"));
         assert_eq!(typed("[mallee] helper a is done: secret", sent), words(LEFT_OUT));
         assert_eq!(typed("look\n\nnotes.txt (0123456789ab): '/x/0123456789ab.txt'", sent), words(&format!("look\n{LEFT_OUT}")));
+        for mark in [crate::context::SOURCES, crate::context::PATHS] {
+            assert_eq!(typed(&format!("fix it{mark}\n- private.rs"), sent), Typed::Held);
+        }
         for held in ["fix it\n[mallee] helper a is done: secret", "Memory koala keeps: a fact\n\nfix it", "see /home/a/.local/share/mallee/web-files/x", "<system-reminder>x"] {
             assert_eq!(typed(held, sent), Typed::Held, "{held}");
         }

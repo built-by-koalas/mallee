@@ -1,5 +1,5 @@
 //! A factory run and what it asks. The person answers it here: the answer is held to the very question that was drawn,
-//! and a yes to one that was read to its end. Its steps are not drawn yet, and no run is set up here yet.
+//! and a yes to one that was read to its end. Workflow setup remains separate from answering a run.
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -82,14 +82,27 @@ pub fn turn(app: &mut App) -> bool {
         projects.extend(app.world.iter().flat_map(|w| w.projects.iter().cloned()));
         app.factory.read = Some(Instant::now());
         app.factory.reading = Some(std::thread::spawn(move || {
-            projects.into_iter().filter_map(|p| factory::runs(Path::new(&p)).ok().map(|runs| (p, runs))).collect()
+            let pending = mallee::apps::Registry::open().and_then(|mut r|r.waiting()).ok().map(|runs|("apps".into(), runs));
+            pending.into_iter().chain(projects.into_iter().filter_map(|p| factory::runs(Path::new(&p)).ok().map(|runs| (p, runs)))).collect()
         }));
     }
     news
 }
 
-// (its row, its agents under it and where it works come with its page of steps)
-pub fn rows(_app: &App, _project: &str) -> Vec<Run> { vec![] }
+pub fn rows(app: &App, project: &str) -> Vec<Run> {
+    use mallee::sub::State;
+    app.factory.known.get(project).into_iter().flatten().map(|r| {
+        let state = match r.state {
+            RunState::Preparing | RunState::Working | RunState::Stopping => State::Working,
+            RunState::NeedsYou => State::Waiting,
+            RunState::Unknown { .. } | RunState::Stopped { .. } => State::Failed,
+            RunState::Finished { .. } => State::Done,
+        };
+        let agents = app.sidebar.panes.iter().filter(|p| p.factory == r.id && factory::names(r, &p.id))
+            .map(|p| p.id.clone()).collect();
+        Run { id: r.id.clone(), title: name(r), state, agents }
+    }).collect()
+}
 
 pub fn asks(app: &App) -> Vec<Ask> {
     app.factory.all().filter_map(|r| asked(r).map(|a| Ask { run: r.id.clone(), title: name(r), words: a.question.lines().map(plainly).collect::<Vec<_>>().join(" ") })).collect()
@@ -101,7 +114,10 @@ pub fn has(app: &App, pane: &str) -> bool {
 }
 
 /// Where a run works; none once that is gone.
-pub fn checkout(_app: &App, _run: &str) -> Option<PathBuf> { None }
+pub fn checkout(app: &App, run: &str) -> Option<PathBuf> {
+    let path = app.factory.all().find(|r| r.id == run)?.worktree.as_ref()?;
+    Some(PathBuf::from(path)).filter(|p| p.is_dir())
+}
 
 /// What it asks the person now: one being stopped asks nothing more.
 fn asked(run: &factory::Run) -> Option<&factory::Ask> { run.ask.as_ref().filter(|_| run.state == RunState::NeedsYou) }
@@ -346,6 +362,7 @@ impl RunPage {
         };
         let mut all = vec![(asked, ask.question.as_str(), false), ("What your answer is about", bound.as_str(), false)];
         all.extend(ask.pieces.iter().map(|p| (p.what.title(), p.text.as_str(), false)));
+        if matches!(ask.pieces.first().map(|p| &p.what), Some(factory::PieceKind::Artifact)) { all.swap(1, 2); }
         all.push(("Why, in words of the run and its agents", ask.why.as_str(), false));
         all.push((if ask.cut { "The beginning of the change to look at" } else { "The change to look at" }, ask.diff.as_deref().unwrap_or_default(), true));
         let mut out: Vec<Line> = vec![];
@@ -437,10 +454,23 @@ impl Page for RunPage {
         let (top, room) = (y + 2, h as usize - 2);
         let Some(ask) = asked(&self.run).cloned() else {
             let at = self.run.worktree.as_ref().map(|at| format!("It works in {at}"));
-            let lines = std::iter::once(self.standing()).chain(at).chain([format!("Its steps: mallee factory show {}", self.run.id)]).map(|l| plainly(&l));
-            let lines = lines.flat_map(|l| rows_of(vec![Span::styled(l, HOME_META)], w as usize));
-            for (i, line) in lines.take(room).enumerate() { put(frame, x, top + i as u16, w, Line::from(line)); }
-            (self.overflow, self.offset) = (0, 0);
+            let steps = self.run.setup.workflow.steps.iter().map(|step| {
+                let state = self.run.steps.iter().find(|s| s.id == step.id);
+                let mark = if state.is_some_and(|s| s.skipped.is_some()) { "–" }
+                    else if state.is_some_and(|s| s.passed) { "✓" }
+                    else if self.run.at.as_ref() == Some(&step.id) { "▶" } else { "○" };
+                let back = step.on_fail.as_ref().map_or(String::new(), |to| format!("   ↩ {to} on failure"));
+                format!("{mark} {}   {}{back}", step.title, step.owner)
+            });
+            let lines = std::iter::once(self.standing()).chain(steps).chain(at)
+                .chain([format!("Details · mallee factory show {}", self.run.id)])
+                .flat_map(|l| rows_of(vec![Span::styled(plainly(&l), HOME_META)], w as usize)).collect::<Vec<_>>();
+            self.overflow = lines.len().saturating_sub(room);
+            self.offset = self.offset.min(self.overflow);
+            self.page = room.saturating_sub(1);
+            for (i, line) in lines.into_iter().skip(self.offset).take(room).enumerate() {
+                put(frame, x, top + i as u16, w, Line::from(line));
+            }
             return;
         };
         self.shown = Some(ask.clone());
@@ -632,6 +662,22 @@ mod tests {
 
     fn types(page: &mut RunPage, app: &mut App, keys: &str) {
         for c in keys.chars() { page.key(app, if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) }.into()); }
+    }
+
+    #[test]
+    fn a_working_run_has_a_sidebar_row_and_a_step() {
+        let (mut app, _home) = app();
+        let mut r = run(1, "abc", "");
+        r.state = RunState::Working;
+        r.ask = None;
+        app.factory.known.insert(r.root.clone(), vec![r.clone()]);
+        let listed = rows(&app, &r.root);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].state, mallee::sub::State::Working);
+        assert!(rows(&app, "elsewhere").is_empty());
+        let title = r.setup.workflow.steps[0].title.clone();
+        let screen = draw(&mut RunPage::of(r), &mut app, 16);
+        assert!(screen.contains(&format!("▶ {title}")), "{screen}");
     }
 
     #[test]

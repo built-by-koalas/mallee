@@ -8,6 +8,9 @@ pub mod back;
 pub(crate) mod close;
 pub(crate) mod names;
 mod queue;
+mod reuse;
+mod routing;
+mod recovery;
 
 use crate::halt::Who;
 use crate::session::NotSwitched;
@@ -15,8 +18,13 @@ use crate::transcript::{self, SubStanding};
 use crate::{asks, mux, readers, tmux, types::Asks};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--fast|--no-fast] [--terminal] [--mode ask|edits|plan|auto] [--new] [--worktree <branch> [--on <machine>]] <task…>
-    Reuse an idle conversation or start one named from the branch or task.
+const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--model m] [--effort e] [--fast|--no-fast] [--terminal] [--mode ask|edits|plan|auto] [--new] [--independent] [--no-brief] [--worktree <branch> [--on <machine>]] <task…>
+    Prefer an idle helper on the same issue and revision. --new starts fresh.
+    --independent isolates a review. --from THREAD forks or carries a chosen thread.
+    --fresh-from THREAD uses only a short handoff from that thread.
+    --low-risk GROUP records comparable fresh ask tasks for context evaluation.
+    --route CLASS selects among project-approved subscriptions for a local --mode ask task.
+    --coordinate keeps a matching active owner. --no-overlap dismisses suggestions.
     --fast and --no-fast start a fresh Codex terminal with its own speed setting.
     --mode ask uses a local protocol where supported. --terminal forces a fresh screen.
     With --mode, reuse only a helper whose screen confirms that mode.
@@ -46,6 +54,7 @@ mallee sub answer <name> --ask <id> <n | words…>
 mallee sub reply <name>                    answer a specific question using JSON on stdin
 mallee sub terminal <name>                open in its own terminal one that has none (its protocol)
 mallee sub back <name>                    close that terminal and drive it over its protocol again
+mallee sub recover <name> [--to agent:model --checked ID]  inspect a limit or authorize a fresh handoff
 mallee sub interrupt <name>                stop the current turn and leave the sub running
 mallee sub model <agent:model> <name…> | --all | --from <agent:model> [--fresh] [--now] [--and-new] [--json]
                                           keep the same agent’s thread, or use --fresh for a short handoff
@@ -99,6 +108,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         "board" => board(&root, rest),
         "model" => models(&root, rest),
+        "recover" => recovery::run(&root, rest),
         "rename" => {
             let [key, name] = rest else { return Err("mallee sub rename <name|id> <new-name>".into()) };
             println!("{}", rename(key, name)?);
@@ -317,6 +327,7 @@ fn pin(p: &mux::Pane) -> Result<(), String> {
 
 fn assign(p: &mux::Pane, task: &str) -> Result<(), String> {
     pin(p)?;
+    mux::untag(&p.id, "task_head");
     mux::tag(&p.id, "task", &headline(task));
     Ok(())
 }
@@ -1311,6 +1322,11 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     } else if !up {
         Err(format!("{} isn't at its prompt yet. Nothing was sent.", p.agent))
     } else {
+        let message;
+        let task = if p.machine.is_empty() && tag(&p.id, "brief") == "1" {
+            message = crate::context::prepared(p.folder(), &p.agent, task);
+            message.as_str()
+        } else { task };
         mux::tag(&p.id, "giving", &began);
         let goes = if tag(&p.id, "giving").is_empty() { Err("Its terminal doesn't answer. Nothing was sent.".into()) }
             else if tag(&p.id, "typed").is_empty() { tell(p, task) }
@@ -1329,7 +1345,7 @@ pub(crate) fn give_held(p: &mux::Pane, task: &str) -> Result<(), String> {
     let unsure = told.as_ref().is_err_and(|e| maybe_sent(e));
     // followed as one that was told, for it may be at work on it
     if unsure { mux::tag(&p.id, "sent", if left.is_empty() { &began } else { &left }); }
-    if unsure || told.is_ok() { for k in ["pending", "typed", "queued"] { mux::untag(&p.id, k); } }
+    if unsure || told.is_ok() { for k in ["pending", "typed", "queued", "brief"] { mux::untag(&p.id, k); } }
     mux::untag(&p.id, "giving");
     told.map_err(|e| if maybe_sent(&e) { e } else { format!("{e} {} is given it once it can be.", p.name) })
 }
@@ -1787,6 +1803,10 @@ fn wired_rules_in(agent: &str, memory: &str, home: &std::path::Path) -> String {
     if crate::hooks::has_memory_hook_in_home(agent, home) { String::new() } else { memory.to_string() }
 }
 
+pub(crate) fn factory_room(root: &str, panes: &[mux::Pane]) -> Result<bool, String> {
+    queue::room(&tmux::session(root), panes, u128::MAX)
+}
+
 pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
@@ -1901,6 +1921,13 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err(format!("mallee sub: no agent {agent} (one of {})", mux::AGENTS.join(", ")));
     }
     let (mut model, mut effort, mut words, mut new, mut branch, mut machine, mut from) = (String::new(), String::new(), Vec::new(), false, String::new(), String::new(), String::new());
+    let mut share = true;
+    let mut independent = false;
+    let mut summary = false;
+    let mut cohort = None;
+    let mut route = None;
+    let mut coordinate = false;
+    let mut dismiss = false;
     let mut terminal = false;
     let mut fast = None;
     let mut mode = String::new();
@@ -1919,6 +1946,17 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 new = true;
             }
             "--terminal" => { terminal = true; new = true; }
+            "--low-risk" => {
+                let label = it.next().ok_or("--low-risk requires a group")?;
+                names::check(label)?;
+                cohort = Some(label.as_str());
+                new = true;
+            }
+            "--route" => route = Some(it.next().ok_or("--route requires a task class")?),
+            "--coordinate" => coordinate = true,
+            "--no-overlap" => dismiss = true,
+            "--no-brief" => share = false,
+            "--independent" => { independent = true; new = true; }
             "--new" => new = true,
             "--name" => {
                 if explicit.is_some() { return Err("mallee sub start: give one --name".into()); }
@@ -1936,8 +1974,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             // the press in the browser that this one is for: by it that one finds it again
             "--for-press" => press = it.next().cloned().unwrap_or_default(),
             // carries on a thread (mallee thread fork)
-            "--from" => {
-                from = it.next().cloned().unwrap_or_default();
+            "--from" | "--fresh-from" => {
+                if !from.is_empty() { return Err("Choose one thread to carry on".into()); }
+                summary = a == "--fresh-from";
+                from = it.next().filter(|s| !s.trim().is_empty()).ok_or("Choose a thread to carry on")?.clone();
                 new = true;
             }
             "--worktree" | "-w" => {
@@ -1947,6 +1987,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             _ => words.push(a.as_str()),
         }
     }
+    if independent && !from.is_empty() { return Err("An independent helper cannot inherit a thread".into()); }
+    share &= machine.is_empty() && from.is_empty() && mode != "plan";
     let mut task = words.join(" ");
     let resume = task.trim().is_empty() && !from.is_empty();
     if resume {
@@ -1955,6 +1997,30 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if task.trim().is_empty() {
         return Err("mallee sub start: say its task".into());
     }
+    let project = mallee_branches::common_dir(std::path::Path::new(root)).map(|p| p.join("mallee"));
+    let lead = lead_of(&me());
+    model = held_model(root, &lead, agent, &model)?;
+    let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
+    let chosen;
+    let agent = if let Some(class) = route {
+        let flexible = model.is_empty() && effort.is_empty() && fast.is_none() && mode == "ask"
+            && !terminal && !headless && machine.is_empty() && from.is_empty() && group.is_none()
+            && mux::factory_run().is_none() && !coordinate;
+        let selection = project.as_deref().filter(|_| flexible).and_then(|dir| {
+            routing::choose(dir, class, agent, independent, |a, m| {
+                held_model(root, &lead, a, m).is_ok() && crate::models::allow_with(&rules, a, m).is_ok()
+            })
+        });
+        if let Some((provider, approved, reason)) = selection {
+            chosen = provider;
+            model = approved;
+            let _ = writeln!(out, "Route {class} · {chosen} {model} · {reason}");
+            &chosen
+        } else {
+            let _ = writeln!(out, "Kept {agent} · {}", if flexible { "no eligible route with fresh limits" } else { "pinned selection or launch settings" });
+            agent
+        }
+    } else { agent };
     if agent == "pi" && mode == "ask" {
         return Err(format!("mallee sub start: {}. Nothing was started.", crate::agents::asks(agent, &mode)));
     }
@@ -1975,8 +2041,6 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if wired && agent != "claude" && mode.is_empty() { mode = "ask".into(); }
     let headless = headless || wired;
     crate::trace("sub args");
-    model = held_model(root, &lead_of(&me()), agent, &model)?;
-    let rules = crate::models::load().map_err(|e| format!("mallee sub start: {e}"))?;
     let named = model.clone();
     let from_thread = (!from.is_empty() && model.is_empty())
         .then(|| -> Result<crate::readers::Conversation, String> {
@@ -2000,22 +2064,68 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let compare = group.is_some();
     let mut skipped = false;
     let session = tmux::session(root);
+    let reuse = crate::efficiency::reuse(project.as_deref());
+    let revision = if machine.is_empty() && branch.is_empty() && reuse && !independent && !compare {
+        Some(git(root, &["rev-parse", "--verify", "HEAD"])).filter(|s| !s.is_empty())
+    } else { None };
+    if coordinate && (new || compare || dismiss || mode == "plan" || mux::factory_run().is_some()) {
+        return Err("--coordinate requires a single ordinary start without a fresh thread or comparison".into());
+    }
+    if coordinate && !crate::efficiency::overlap(project.as_deref(), true) {
+        return Err("Coordination is disabled. Nothing was started.".into());
+    }
+    if !new && !compare && !dismiss && mode != "plan" && mux::factory_run().is_none()
+        && (coordinate || crate::efficiency::overlap(project.as_deref(), false)) {
+        for p in subs(&mux::try_all_panes()?, root, false) {
+            if !p.machine.is_empty() || !p.worktree.is_empty() || !p.factory.is_empty()
+                || !reuse::overlap(&p.task, &task) || tag(&p.id, "isolated") == "1"
+                || !tag(&p.id, "pending").is_empty() || observe(&p).0 != State::Working { continue; }
+            let name = id_of(&p.id);
+            if coordinate && p.agent == *agent && p.model == model && p.effort == effort
+                && tag(&p.id, "mode") == mode && wired == crate::wired::is(&p.id)
+                && reuse::rank(&p.task, &task, &tag(&p.id, "task_head"), revision.as_deref()) == Some(reuse::Rank::SameTask) {
+                let _ = writeln!(out, "{name} already owns this task. No duplicate started. mallee sub wait {name}");
+                return Ok(out);
+            }
+            let _ = writeln!(out, "Possible overlap with {name}. Consider keeping {name} on the common investigation. Work proceeds independently. --no-overlap dismisses this hint.");
+            if !coordinate { break; }
+        }
+    }
     if !new && !compare && mode != "plan" && queue::limit(&session).is_none() {
-        for (p, _taken) in free(root, agent, &model)? {
+        let mut candidates = Vec::new();
+        if reuse {
+            for (p, lock) in free(root, agent, &model)? {
+                if !p.machine.is_empty() || !p.worktree.is_empty() || !p.factory.is_empty()
+                    || !effort.is_empty() && p.effort != effort || tag(&p.id, "isolated") == "1" { continue; }
+                if let Some(rank) = reuse::rank(&p.task, &task, &tag(&p.id, "task_head"), revision.as_deref()) {
+                    candidates.push((rank, p, lock));
+                }
+            }
+        }
+        candidates.sort_by_key(|(rank, _, _)| *rank);
+        let mut candidates = candidates.into_iter();
+        while let Some((rank, p, _taken)) = candidates.next() {
             if wired != crate::wired::is(&p.id) { continue; }
             let input = if mode.is_empty() { None } else {
                 let Some(input) = mode_input(&p, &mode) else { skipped = true; continue };
                 Some(input)
             };
+            drop(candidates);
             // once told, nothing may fail: tried again, it would be told twice
             pin(&p)?;
             let by = crate::halt::asked(&p.id)?;
-            tell_with_input(&p, &task, by, input)?;
+            let mut message = task.clone();
+            if share && p.machine.is_empty() { message = crate::context::prepared(p.folder(), agent, &task); }
+            tell_with_input(&p, &message, by, input)?;
             by.went(&p.id);
+            mux::tag(&p.id, "task_head", revision.as_deref().unwrap_or_default());
             mux::tag(&p.id, "task", &headline(&task));
+            let _ = writeln!(out, "Reuse {} · {}", p.name, rank.reason());
             let _ = writeln!(out, "{} {} was idle and took the task (its thread goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
             return Ok(out);
         }
+        let reason = if reuse { "no eligible matching helper" } else { "reuse disabled" };
+        let _ = writeln!(out, "New thread · {reason}");
     }
     // Check before creating a checkout, then check again under the lock after git and SSH.
     if !compare && let Some(name) = explicit && !branch.is_empty() {
@@ -2063,11 +2173,19 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         };
         if resume && !c.asked.is_empty() { shown = headline(&c.asked); }
         forked = c.id.clone();
-        match crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
-            Some(fork) => then = fork,
-            None => task = carried_on(&crate::threads::carry(c), &task),
-        }
-        let _ = writeln!(out, "carrying on {} ({} · {}){}", headline(&c.asked), c.agent, crate::threads::id_of(c), if then.is_empty() { ", given as words" } else { ", its own fork" });
+        let how = if summary {
+            let turns = readers::Follower::new(c.clone()).changes();
+            let brief = crate::handoff::brief(&turns).ok_or("No readable task to hand over. Nothing was sent.")?;
+            task = format!("{brief}{}{task}", crate::handoff::SAID);
+            "short handoff"
+        } else if let Some(fork) = crate::threads::fork_argv(c, agent, &cwd).filter(|_| machine.is_empty()) {
+            then = fork;
+            "its own fork"
+        } else {
+            task = carried_on(&crate::threads::carry(c), &task);
+            "given as words"
+        };
+        let _ = writeln!(out, "carrying on {} ({} · {}), {how}", headline(&c.asked), c.agent, crate::threads::id_of(c));
     }
     // memory: claude and codex take it in through mallee's hook, pi and opencode its plugins, grok as
     // --rules; agy, or one on another machine (where this repository's memory is not), has it at the
@@ -2111,9 +2229,22 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     let (pane, name, stream) = names::with_claim(group, || {
         let panes = mux::try_all_panes()?;
         let name = names::choose(&panes, explicit, &shown, &branch, agent, compare)?;
-        let queued = mux::factory_run().is_none() && !queue::room(&session, &panes, u128::MAX)?;
+        let queued = !queue::room(&session, &panes, u128::MAX)?;
+        if queued && mux::factory_run().is_some() {
+            return Err("The last helper slot was taken. Nothing was started. Recheck the run before retrying.".into());
+        }
         if queued && given {
             return Err("Helper limit reached. This start takes its task at launch and cannot queue. Nothing was started.".into());
+        }
+        if share && headless && !queued {
+            if let (Some(label), Some(dir)) = (cohort, project.as_deref())
+                && !independent && !compare && mode == "ask" && !model.is_empty() && mux::factory_run().is_none()
+            {
+                let group = crate::context::trials::Group { label, agent, model: &model, effort: &effort, wired };
+                let (message, note) = crate::context::trials::prepare(dir, &cwd, &task, group)?;
+                if let Some(note) = note { let _ = writeln!(out, "{note}"); }
+                task = message;
+            } else { task = crate::context::prepared(&cwd, agent, &task); }
         }
         // headless: what it is told goes in as lines of in.jsonl (followed), what it does comes out as
         // lines of out.jsonl, read by mallee as they are written; its pane only holds it
@@ -2181,6 +2312,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 let rules = wired_rules(agent, &memory);
                 if !rules.is_empty() { task = format!("{rules}\n{task}"); }
             }
+            if share { mux::tag(&pane, "brief", "1"); }
             if let Err(e) = keep(&pane, &task) {
                 // one that ended at once can have taken its pane with it: that is why, then
                 crate::check_started(&pane, agent)?;
@@ -2198,6 +2330,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 mux::tag(&pane, k, v);
             }
         }
+        if independent || compare { mux::tag(&pane, "isolated", "1"); }
+        if let Some(head) = &revision { mux::tag(&pane, "task_head", head); }
         for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked), ("press", press)] {
             mux::tag(&pane, k, &v);
         }
@@ -2442,7 +2576,7 @@ fn worktree(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 /// still stand in its box.
 fn idle(p: &mux::Pane) -> bool {
     let (sent, reported) = (tag(&p.id, "sent"), tag(&p.id, "reported"));
-    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting | Phase::Limit(_)) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
+    !mux::starting(&p.id) && matches!(phase(p).0, Phase::Resting) && !recovery::held(p) && tag(&p.id, "pending").is_empty() && (sent.is_empty() || reported.starts_with(&format!("{sent}:")) && !reported.ends_with(":unsure"))
 }
 
 /// Idle helpers of this agent and, if named, model. Hold each until it is told or skipped so two starts cannot both take it.
@@ -3353,8 +3487,10 @@ impl Watch {
             Phase::Limit(says) => {
                 // on its pane, as claude's hook says it: every queue asks there. (without hooks nothing would take it off again)
                 if tag(&p.id, "state") == "busy" { mux::tag(&p.id, "state", "failed"); }
+                if !sent.is_empty() && p.factory.is_empty() { mux::tag(&p.id, "limit_hold", &sent); }
                 (self.state, self.said) = ("ended", says.clone());
-                Some((format!("{sent}:limit"), format!("{name} {agent} ended: {says}")))
+                let hint = if p.factory.is_empty() { recovery::waiting(p) } else { String::new() };
+                Some((format!("{sent}:limit"), format!("{name} {agent} ended: {says}{hint}")))
             }
         }
     }

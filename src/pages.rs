@@ -13,6 +13,8 @@ use std::time::Instant;
 use crate::App;
 use crate::tabs::Tab;
 
+mod apps;
+mod builder;
 mod designs;
 pub mod factory;
 mod inbox;
@@ -47,6 +49,8 @@ pub enum Kind {
     /// all worktrees of a project across machines
     Worktrees(String),
     /// plan limits and token counts at API rates
+    Apps,
+    Builder,
     Usage,
 }
 
@@ -66,6 +70,8 @@ impl Kind {
             Kind::SignIn => ("⚇", "Mallee Relay · Sign in"),
             Kind::Team => ("◇", "Team"),
             Kind::Worktrees(_) => ("⑂", "Worktrees"),
+            Kind::Builder => ("▦", "App builder"),
+            Kind::Apps => ("▦", "Apps"),
             Kind::Usage => ("", "Usage"),
         }
     }
@@ -108,6 +114,7 @@ pub trait Page {
     /// Once a turn of the screen's loop while it is shown: what its own threads have read since. Whether to draw
     /// again, and where it leads now. That is followed only while the page has the keys, so it says it again each time.
     fn tick(&mut self, _app: &mut App) -> (bool, Did) { (false, Did::Kept) }
+    fn streaming(&self) -> bool { false }
     /// Words here that are not yet kept anywhere: mallee does not end by itself meanwhile.
     fn unsaved(&self) -> bool { false }
     /// Before it goes: its words are kept (drafts::keep), so that they are there again. false, with a note that
@@ -148,6 +155,8 @@ impl App {
             Kind::SignIn => sign_in::open(self),
             Kind::Team => team::open(self),
             Kind::Worktrees(project) => worktrees::open(self, project),
+            Kind::Builder => builder::open(self),
+            Kind::Apps => apps::open(self),
             Kind::Usage => usage::open(self),
         };
         let Some(page) = made else { return false };

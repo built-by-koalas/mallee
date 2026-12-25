@@ -47,10 +47,10 @@ test("limitTimeText matches approved wording for resets, goes on and unknown end
   const now = new Date(2026, 11, 23, 12, 0);
   const sameDay = new Date(2026, 11, 23, 23, 10).toISOString();
   const laterDay = new Date(2026, 11, 25, 9, 0).toISOString();
-  assert.equal(limitTimeText({ name: "5 hours", reached: false, resets_at: sameDay, from: "t", as_of: sameDay }, now), "resets 23:10");
-  assert.equal(limitTimeText({ name: "week", reached: false, resets_at: laterDay, from: "t", as_of: sameDay }, now), "resets Fri 09:00");
-  assert.equal(limitTimeText({ name: "week", reached: true, resets_at: laterDay, from: "t", as_of: sameDay }, now), "goes on Fri 09:00");
-  assert.equal(limitTimeText({ name: "week", reached: true, from: "t", as_of: sameDay }, now), "end not known");
+  assert.equal(limitTimeText({ name: "5 hours", reached: false, resets_at: sameDay, from: "t", as_of: sameDay }, now), "resets 23:10, as of 23:10");
+  assert.equal(limitTimeText({ name: "week", reached: false, resets_at: laterDay, from: "t", as_of: sameDay }, now), "resets Fri 09:00, as of 23:10");
+  assert.equal(limitTimeText({ name: "week", reached: true, resets_at: laterDay, from: "t", as_of: sameDay }, now), "goes on Fri 09:00, as of 23:10");
+  assert.equal(limitTimeText({ name: "week", reached: true, from: "t", as_of: sameDay }, now), "end not known, as of 23:10");
   const askedAt = new Date(2026, 11, 23, 12, 4).toISOString();
   assert.equal(
     limitTimeText({ name: "week", reached: false, resets_at: laterDay, from: "opencode's own answer", as_of: askedAt }, now),
@@ -72,11 +72,11 @@ test("a day further off than the next five is said by its date, and so is one th
   assert.equal(says(new Date(2027, 0, 20, 1, 0), new Date(2026, 11, 22, 10, 40)), "resets 20 Jan, as of 22 Dec 10:40");
 });
 
-test("a limit read off agy's own screen says when it goes on, and no 'as of'", () => {
+test("a limit read off agy's own screen says when it goes on, and when observed", () => {
   const now = new Date(2026, 11, 23, 12, 0);
   const menu = { name: "limit", reached: true, models: ["Gemini Neon"], from: "agy's own screen", as_of: now.toISOString() };
-  assert.equal(limitTimeText({ ...menu, resets_at: new Date(2026, 11, 27, 18, 40).toISOString() }, now), "goes on Sun 18:40");
-  assert.equal(limitTimeText(menu, now), "end not known");
+  assert.equal(limitTimeText({ ...menu, resets_at: new Date(2026, 11, 27, 18, 40).toISOString() }, now), "goes on Sun 18:40, as of 12:00");
+  assert.equal(limitTimeText(menu, now), "end not known, as of 12:00");
 });
 
 test("an answer stands only under the days and the grouping it is of", () => {
@@ -127,7 +127,7 @@ test("totals, labels, prices date and footers match approved strings", () => {
       { input: 100, cache_read: 500, cache_write: 20, output: 30, replies: 1 },
       { input: 200, cache_read: 300, output: 40, replies: 1 },
     ]),
-    { input: 300, cached: 820, output: 70 },
+    { input: 300, cache_read: 800, cache_write: 20, output: 70 },
   );
   assert.equal(rowLabel({ project: "", input: 0, output: 0, replies: 0 }, "project", now), "Other folders");
   assert.equal(rowLabel({ input: 0, output: 0, replies: 0 }, "model", now), "requests that name no model");

@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use mallee::web::terminal::{self, Shared};
 use mallee::job::{Job, Status};
 use mallee::places::host_label;
 use ratatui::Frame;
@@ -174,6 +175,18 @@ fn summary(jobs: &[(Option<&str>, &str, &Status)], ports: &[u16]) -> Vec<Span<'s
 }
 
 impl Strip {
+    pub(super) fn shell_name(&self, n: u32) -> String {
+        self.shared.get(&n).map_or_else(|| mallee::tab::shell_word(n), |tab| format!("shared {}", tab.n))
+    }
+
+    pub(super) fn shared_tab(&mut self, tab: Shared) -> Tab {
+        let n = self.shared.iter().find(|(_, t)| t.id == tab.id).map(|(&n, _)| n)
+            .unwrap_or_else(|| (1..).find(|i| !self.open.contains(&Tab::Terminal(*i))).unwrap());
+        self.shared.insert(n, tab);
+        self.open(Tab::Terminal(n));
+        Tab::Terminal(n)
+    }
+
     /// Every job of the checkout has a tab, unless it was closed; a job gone takes its tab with it.
     pub(super) fn keep_jobs(&mut self, ids: &[&str]) {
         let shown = self.open.get(self.active).cloned();
@@ -228,6 +241,26 @@ impl App {
         (machine, dir)
     }
 
+    pub(super) fn read_shared(&mut self) {
+        self.tabs.available = if self.place().0.is_some() { None } else {
+            match terminal::list(self.checkout()) {
+                Ok(tabs) => Some(tabs),
+                Err(e) => { self.session.note = e; None }
+            }
+        };
+    }
+
+    pub(super) fn open_shared(&mut self, tab: Option<Shared>) {
+        if self.place().0.is_some() || self.mid_comment() || !self.leave_page() { return; }
+        let tab = match tab.map_or_else(|| terminal::new_tab(self.checkout()), Ok) {
+            Ok(tab) => tab,
+            Err(e) => return self.session.note = e,
+        };
+        let tab = self.tabs.strip.shared_tab(tab);
+        self.show_tab(tab);
+        self.term_act(Act::Attach);
+    }
+
     /// The tmux session of this thread's n-th terminal.
     pub(super) fn shell(&self, n: u32) -> String { self.shell_of(&self.tabs.strip, n) }
 
@@ -242,7 +275,16 @@ impl App {
         let (machine, dir) = self.place();
         let mut args: Vec<String> = ["new-session", "-d", "-P", "-F", "#{session_id}", "-s", &session, "-x", "140", "-y", "40"].map(String::from).into();
         match &machine {
-            None => { crate::mux::folder(&dir)?; args.extend(["-c".into(), dir.clone()]) }
+            None => {
+                crate::mux::folder(&dir)?;
+                args.extend(["-c".into(), dir.clone()]);
+                // Only the attached client belongs to the thread. Closing it leaves the shared shell running.
+                if let Some(tab) = self.tabs.strip.shared.get(&n) {
+                    args.extend(["env", "-u", "TMUX", "-u", "TMUX_PANE", "tmux"].map(String::from));
+                    args.extend(terminal::attach(self.checkout(), &tab.id)?);
+                }
+            }
+            Some(_) if self.tabs.strip.shared.contains_key(&n) => return Err("Shared terminals are local".into()),
             Some(m) => {
                 let mut ssh = mallee::remote::prefix(m).ok_or_else(|| format!("{m} is not a machine mallee knows"))?;
                 ssh.insert(1, "-t".into());
@@ -273,6 +315,7 @@ impl App {
         end(&session);
         self.tabs.shells.retain(|s| *s != session);
         self.tabs.strip.shells.remove(&n);
+        self.tabs.strip.shared.remove(&n);
     }
 
     /// As mallee quits: the shells it started, every thread's, and no one else's session.
@@ -478,7 +521,7 @@ impl App {
         let lines: Vec<String> = match tab {
             Tab::Terminal(n) => {
                 let session = self.shell(*n);
-                head.push(Span::styled(if *n == 1 { "shell".into() } else { format!("shell {n}") }, view::HOME_TEXT));
+                head.push(Span::styled(self.tabs.strip.shell_name(*n), view::HOME_TEXT));
                 let target = format!("={session}:");
                 if let Some(t) = self.tabs.typing.as_mut().filter(|t| t.session == session) {
                     typing = true;
@@ -502,6 +545,7 @@ impl App {
                         head.extend([format!(" · {}", view::home_path(Path::new(&dir))), format!(" · {}", host_label(&host))].map(|s| Span::styled(s, DIM)));
                         lines.collect()
                     }
+                    None if self.tabs.strip.shared.contains_key(n) => vec!["Shared terminal disconnected · Enter to reconnect".into()],
                     None => vec![format!("The shell ended · {}", self.keys.hint("enter", "start it again"))],
                 }
             }

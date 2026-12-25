@@ -441,6 +441,7 @@ pub enum Go {
     /// a note: what is shown, its .md file
     Note(String, PathBuf),
     Document(String, tabs::Tab),
+    Shared(String, Option<mallee::web::terminal::Shared>),
 }
 
 /// A checkout keeps its identity when the diagnostics above it reflow or refresh.
@@ -1046,6 +1047,8 @@ struct App {
     /// the dashboard is up: every worktree's agent, in place of the conversation
     pub dash: bool,
     /// a page in the thread's place (pages.rs)
+    app_location: (String,String),
+    app_record: String,
     pub(crate) page: Option<(pages::Kind, Box<dyn pages::Page>)>,
     /// The note a page gave to its last key, click or paste: the next one takes it off, and no other note.
     page_said: String,
@@ -1297,6 +1300,8 @@ impl App {
             selection: None,
             world: None,
             dash: false,
+            app_location: Default::default(),
+            app_record:String::new(),
             page: None,
             page_said: String::new(),
             factory: Default::default(),
@@ -2687,6 +2692,7 @@ impl App {
         if self.left_at.is_none() { self.sidebar.switching.clear(); }
         // (typing there finds these too)
         self.tabs.read_designs(&self.session.common);
+        self.read_shared();
         self.left_at = None;
         self.draft_choices.clear();
         self.links = None;
@@ -6630,6 +6636,7 @@ impl App {
             Go::Fact(_, from) => self.take_up(&from, false),
             Go::File(path) => self.show_tab(tabs::Tab::File(path)),
             Go::Note(_, file) => self.open_note(file),
+            Go::Shared(_, tab) => self.open_shared(tab),
             Go::Document(_, tab) => {
                 let shell = matches!(tab, tabs::Tab::Terminal(_));
                 self.show_tab(tab);
@@ -8270,7 +8277,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee queue [--build <profile>] -- <command…>  ·  mallee queue list  ·  mallee queue cancel <waiting-id>\n\
                      mallee storage [clean [--apply <preview-id>]]\n\
                      mallee run <name> [--wait | --ready <text>] -- <command…>  ·  mallee jobs [--all] [--json] [stop|clear|history <name>]  ·  mallee logs <name> [--lines N]  ·  mallee wait <name> [--timeout s]\n\
-                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
+                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee apps <list|inspect|install|update|remove> …  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
                      mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee web [<thread> | stop] [--no-open]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee usage [--days N] [--by …] [--ask] [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
@@ -8837,6 +8844,10 @@ fn run() -> Result<(), String> {
     if all.first().is_some_and(|a| a == "sub") {
         return sub::run(&all[1..]);
     }
+    if all.as_slice() == ["api", "--ws"] { return mallee::api::rpc::websocket(); }
+    if all.as_slice() == ["api", "--rpc"] { return mallee::api::rpc::stdio(); }
+    if all.as_slice() == ["api"] { return mallee::api::stdio(); }
+    if all.first().is_some_and(|a| a == "apps") { return mallee::apps::run(&all); }
     if all.first().is_some_and(|a| a == "factory") {
         return factory_cli::run(&all);
     }
@@ -9679,7 +9690,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         // at rest (nothing typed or moved for 2 s, nothing coming): 4 frames a second, not 10; a key still
         // wakes it at once, and what changes meanwhile shows within a quarter second
         // Keep the home logo moving at 10 fps only while it is on screen and may move.
-        let rest = if !app.logo_visible.get() && touched.elapsed() > Duration::from_secs(2) { 250 } else { 100 };
+        let rest = if app.page.as_ref().is_some_and(|(_, page)| page.streaming()) { 65 } else if !app.logo_visible.get() && touched.elapsed() > Duration::from_secs(2) { 250 } else { 100 };
         let mut waiting = event::poll(Duration::from_millis(if quick { 12 } else if app.shell_busy() { 30 } else { rest })).map_err(|e| e.to_string())?;
         if waiting {
             touched = Instant::now();

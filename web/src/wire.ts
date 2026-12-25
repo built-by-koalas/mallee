@@ -424,7 +424,40 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
+export type AppDraft = {source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
+export type AppAgent = "worker"|"claude"|"codex"|"pi";
+export type DraftEdit = {op:"assign";factory:string;step:string;agent:AppAgent} | {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
+export type AppPage = { id: string; title: string; text: string; layout: "board" | "list" | "timeline" | "evidence"; fields: string[]; actions: string[] };
+export type AppFactory = { id: string; title: string; retries: number; steps: { id: string; title: string; action: AppAgent|"compose"|"review"|"require"; text: string; owner: string; back?: string | null }[] };
+export type LocalApp = { id: string; name: string; entry: string; permissions: string[]; pages: AppPage[]; factories: AppFactory[] };
+export type AppAction =
+  | { op: "create"; id: string; title: string; fields: Record<string,string> }
+  | { op: "update"; id: string; version: number; title: string; fields: Record<string,string> }
+  | { op: "start"; id: string; factory: string; stamp: string; request: string }
+  | { op: "stop"; id: string; run: string };
+export type AppWork = {id:string; title:string; state:string; branch:string; checkout:string; steps:string[]; evidence:string[]; decisions:string[];
+  agents:{ name:string; conversation?:string; choice:{agent:string} }[]};
+export type AppRow = { work:AppWork[]; unavailable:string[]; id: string; version: number; title: string; fields: Record<string,string>; status: string; previews: Record<string,string>;
+  history: AppHistory[] };
+export type AppHistory = {
+  live: string | null;
+  id: string; title: string; active: boolean; status: string; question: string | null;
+  stages: (AppFactory["steps"][number] & {provider: string | null; attempts: number; passed: boolean; current: boolean})[];
+  producers: Record<number,string>; events: string[]; artifacts: string[]; decisions: string[];
+};
+export type AppView = { revision: number; rows: AppRow[] };
+
+export type TerminalTab = { id: string; n: number; title: string };
+
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  terminals: { params: { thread: ThreadId; op: "list" }; result: TerminalTab[] };
+  terminal_tab: { params: { thread: ThreadId } & ({op:"create"} | {op:"end"; tab:string}); result: TerminalTab[] };
+  terminal: { params: { thread: ThreadId; id: string; tab: string; op: "start"; rows: number; cols: number }; result: true };
+  terminal_io: { params: { thread: ThreadId; id: string } & (
+    | { op: "resize"; rows: number; cols: number; seq: number }
+    | { op: "write"; data: string; seq: number }
+    | { op: "close" }
+  ); result: true };
   /** 1. Follows this thread, in place of the one open. Its reset, turns and state come after the answer. `take`: also
    *  where another window has it, which lets it go. It can take up to 30 s, while words from a window that was just closed
    *  or loaded again are still on their way there: after a second the page says "Still sending".
@@ -546,6 +579,14 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   /** One file of the open thread's checkout, read only (never kept shut, ignored or outside the checkout). */
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
+  apps: { params: Record<string, never>; result: LocalApp[] };
+  app_draft: { params: {failure?: boolean;fields?: Record<string,string>}; result: AppDraft };
+  app_edit: { params: {revision:number;edit:DraftEdit}; result: AppDraft };
+  app_read: { params: { app: string }; result: AppView };
+  app_act: { params: { app: string; action: AppAction }; result: AppView };
+  factory_runs: { params: Record<string, never>; result: FactoryRun[] };
+  factory_answer: { params: {project: string; question: FactoryKey; pick: string; reason: string}; result: true };
+  usage_decisions: { params: Record<string, never>; result: string[] };
   usage: { params: { days: number; by: UsageBy[] }; result: UsageAnswer };
   /** "Ask all": agy and opencode are asked for their limits, which uses the person's own sign-in there. Only on their press of
    *  the button, never as the page opens or on a timer. Answered at once: `usage` says `asking` until they have told, half a
@@ -669,6 +710,7 @@ export interface UsageNotCounted {
   why: string;
 }
 export interface UsageAnswer {
+  cache_summary?: string;
   as_of: string;
   days: number;
   by: UsageBy[];
@@ -700,3 +742,14 @@ export interface UsageAnswer {
 export function read<T>(json: string): T {
   return JSON.parse(json, (_, value: unknown) => (value === null ? undefined : value)) as T;
 }
+
+export type FactoryKey = {run: string; step: string; attempt: number; inputs: string};
+export type FactoryRun = {
+  id: string; project: string; title: string; goal: string;
+  steps: {title: string; owner: string; passed: boolean; skipped: boolean; current: boolean; back: string | null}[];
+  ask: {
+    key: FactoryKey; title: string; question: string; why: string; bound: string[]; diff: string | null; cut: boolean;
+    pieces: {what: string; text: string}[];
+    options: {pick: string; label: string; consequence: string; needs_reason: boolean}[];
+  } | null;
+};

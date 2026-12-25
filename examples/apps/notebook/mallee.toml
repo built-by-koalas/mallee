@@ -1,0 +1,14 @@
+version = 1
+id = "notebook"
+name = "Notebook"
+entry = "topics"
+permissions = ["records"]
+factories = []
+
+[[pages]]
+id = "topics"
+title = "Topics"
+
+[[pages]]
+id = "reports"
+title = "Reports"

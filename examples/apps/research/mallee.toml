@@ -1,0 +1,36 @@
+version = 1
+id = "research"
+name = "Research"
+entry = "library"
+permissions = ["records", "factories"]
+
+[[pages]]
+id = "library"
+title = "Topic library"
+text = "Add a topic and paste excerpts with their source names."
+fields = ["documents", "question"]
+actions = ["investigate", "report"]
+
+[[pages]]
+id = "reports"
+title = "Report history"
+layout = "evidence"
+fields = ["documents", "question"]
+
+[[factories]]
+id = "investigate"
+title = "Collect sources"
+steps = [
+  { id = "index", title = "Source index", owner = "Mallee", action = "compose", text = "Source file for {title}\n{source}" },
+  { id = "verify", title = "Sources", owner = "You", action = "review", text = "Do these documents cover the question?" }
+]
+
+[[factories]]
+id = "report"
+title = "Draft report"
+retries = 1
+steps = [
+  { id = "draft", title = "Write report", owner = "Researcher", action = "worker", text = "Answer the question from the supplied documents. Include a Source: line. Address the latest revision request." },
+  { id = "check", title = "Citation", owner = "Mallee", action = "require", text = "Source:", back = "draft" },
+  { id = "review", title = "Report", owner = "You", action = "review", text = "Are the claims supported by the cited documents?", back = "draft" }
+]

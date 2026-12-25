@@ -195,7 +195,7 @@ export function KeysButton() {
 /** Beside it. */
 export function TellButton() {
   const here = useContext(Here);
-  return here ? <button type="button" class="tic" aria-label="Tell me" title="Tell me when an agent asks" aria-haspopup="dialog" onClick={here.tell}><Icon of="bell" /></button> : null;
+  return here ? <button type="button" class="tic" aria-label="Notifications" title="Notifications" aria-haspopup="dialog" onClick={here.tell}><Icon of="bell" /></button> : null;
 }
 
 /** The way to the changes, as the head hands it to its "…". */

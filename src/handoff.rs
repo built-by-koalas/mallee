@@ -23,8 +23,10 @@ const MESSAGE: usize = 6_000;
 pub(crate) fn brief(turns: &[Turn]) -> Option<String> {
     use crate::readers::{one_line, title};
     let mut requests = turns.iter().filter(|t| t.kind == "asked" && !t.text.trim().is_empty());
+    use crate::context::original;
     let first = requests.next()?;
-    let goal = first.text.strip_prefix("Goal: ").and_then(|s| s.split_once("\nProgress: ")).map_or(first.text.as_str(), |(goal, _)| goal);
+    let goal = original(&first.text);
+    let goal = goal.strip_prefix("Goal: ").and_then(|s| s.split_once("\nProgress: ")).map_or(goal, |(goal, _)| goal);
     let latest = requests.next_back();
     let reply = turns.iter().rev().find(|t| t.kind == "said" && !t.text.trim().is_empty());
     let progress = reply.map_or("No progress reported.".into(), |t| one_line(&t.text));
@@ -40,7 +42,7 @@ pub(crate) fn brief(turns: &[Turn]) -> Option<String> {
         ["next", "remaining", "todo", "blocked", "failed", "outstanding", "still need"].iter().any(|s| line.contains(s))
     }));
     let mut text = format!("Goal: {}\nProgress: {progress}\nRecent commits: {hashes}", title(goal));
-    if let Some(t) = latest { text.push_str(&format!("\nLatest request: {}", title(&t.text))); }
+    if let Some(t) = latest { text.push_str(&format!("\nLatest request: {}", title(original(&t.text)))); }
     text.push_str("\nOutstanding: ");
     text.push_str(&pending.map(one_line).unwrap_or_else(|| "Verify what remains against the request and current files.".into()));
     Some(text)
@@ -164,7 +166,7 @@ mod tests {
     fn fresh_brief_keeps_the_task_without_replaying_the_thread() {
         let turn = |kind: &str, text: &str| Turn { kind: kind.into(), text: text.into(), ..Default::default() };
         let turns = [
-            turn("asked", "Fix the till"), turn("said", "obsolete"), turn("tool", "internal output"),
+            turn("asked", &format!("Fix the till{}\n- \"old.rs\"", crate::context::SOURCES)), turn("said", "obsolete"), turn("tool", "internal output"),
             Turn { hash: "123abcd".into(), ..turn("commit", "") }, turn("asked", "Check receipts too"),
             turn("said", &format!("Tax fixed. {}\nNext: test cash payments", "x".repeat(5000))),
         ];
@@ -172,6 +174,7 @@ mod tests {
         for kept in ["Fix the till", "Tax fixed", "123abcd", "Check receipts too", "Next: test cash payments"] {
             assert!(text.contains(kept), "{text}");
         }
+        assert!(!text.contains("old.rs"));
         assert!(text.len() < 600 && !text.contains("obsolete") && !text.contains("internal output"));
         assert!(brief(&turns[1..3]).is_none());
     }

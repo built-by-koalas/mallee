@@ -29,7 +29,7 @@ def lines(file: Path, *entries: object) -> None:
 def prices(m: Mallee, text: str) -> None: (m.home / "config/mallee/prices.toml").write_text(text)
 def limits(w: Window) -> Locator: return w.page.get_by_role("region", name="Limits", exact=True).locator(".us-lim")
 def table(w: Window) -> list[list[str]]:
-    """Its rows as they are read: a name, tokens in, cached, out, at API rates."""
+    """Its rows as they are read: a name, tokens in, read/write, out, at API rates."""
     return [[cell.strip() for cell in row.locator("td").all_inner_texts()] for row in w.page.locator(".us-table tbody tr, .us-table tfoot tr").all()]
 def printed(text: str) -> list[list[str]]:
     """The same rows of `mallee usage`, between its head and the empty line after them."""
@@ -62,6 +62,8 @@ def a_day_as_the_command_says_it(browser: Browser, m: Mallee) -> None:
             w.button(button).click()
             expect(total).to_contain_text(sums[-1])
             said = usage(m, "--days", days)
+            share = next(line for line in said.splitlines() if "input tokens served from cache" in line)
+            expect(w.page.get_by_text(share, exact=True)).to_be_visible()
             rows = table(w)
             assert [row[-1] for row in rows] == sums, rows
             assert [[row[0].lower(), *row[1:]] for row in rows] == printed(said), f"{rows}\n{said}"
@@ -72,6 +74,8 @@ def a_day_as_the_command_says_it(browser: Browser, m: Mallee) -> None:
         for row, name, percent, resets in zip(codex.all(), ("5 hours", "week"), ("12%", "85%"), told.groups()):
             for words in (name, percent, resets): expect(row).to_contain_text(words)
         expect(codex.first).to_contain_text("Plus")
+        w.page.get_by_text("Efficiency decisions", exact=True).click()
+        expect(w.page.get_by_text("Global · on (default)", exact=True)).to_be_visible()
         w.picture("usage-as-the-command")
 
 

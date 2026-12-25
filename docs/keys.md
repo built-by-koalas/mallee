@@ -97,7 +97,7 @@ With **Vim keys** on (**Ctrl+Z** then **,**, or `mallee layout set vim-keys true
 | **Shift+C** | New shell tab |
 | **P** **N** | Previous, next tab of the thread (a file, diff or design); with none open, previous or next tab |
 | **L** | Last tab |
-| **Enter** | Every tab of the thread: Enter goes to one, X closes it |
+| **Enter** | List thread tabs and shared terminals. **S** creates a shared terminal. **Enter** opens the selected tab. **X** detaches a shared terminal or closes a private tab. |
 | **G** | Browse files |
 | **Shift+T** | A shell beside the thread, with the keys in it; **F12** or a click goes back |
 | **Shift+X** | Close the thread's tab |

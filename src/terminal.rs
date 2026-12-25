@@ -1,0 +1,320 @@
+//! Persistent local terminals. Dropping an attachment detaches only that client.
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+fn socket(cwd: &Path) -> Result<PathBuf, String> {
+    let path = cwd.canonicalize().map_err(|e| e.to_string())?;
+    let name = crate::hex(&Sha256::digest(path.as_os_str().as_encoded_bytes())[..10]);
+    Ok(crate::local_http::private("web")
+        .map_err(|e| e.to_string())?
+        .join(format!("pty-{name}")))
+}
+
+fn tmux(socket: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("tmux")
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .args(["-f", "/dev/null", "-S"])
+        .arg(socket)
+        .args(args)
+        .current_dir("/")
+        .output()
+        .map_err(|e| format!("Cannot start tmux: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let error = String::from_utf8_lossy(&out.stderr);
+    if args[0] == "list-sessions" && (error.contains("no server running") || !socket.exists()) {
+        return Ok(String::new());
+    }
+    Err(error.trim().to_owned())
+}
+
+fn target(tab: &str) -> Result<String, String> {
+    if !(8..=64).contains(&tab.len())
+        || !tab.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err("Invalid terminal tab.".into());
+    }
+    Ok(format!("=tab-{tab}"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Shared {
+    pub id: String,
+    pub n: u32,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+pub(crate) fn create(cwd: &Path, key: &str) -> Result<(), String> {
+    create_program(cwd, key, &[])
+}
+fn create_program(cwd: &Path, key: &str, program: &[String]) -> Result<(), String> {
+    target(key)?;
+    let name = format!("tab-{key}");
+    let folder = cwd.to_str().ok_or("Invalid folder.")?;
+    let args = [
+        "new-session",
+        "-d",
+        "-s",
+        &name,
+        "-c",
+        folder,
+        ";",
+        "set-option",
+        "-g",
+        "status",
+        "off",
+        ";",
+        "set-option",
+        "-g",
+        "prefix",
+        "None",
+        ";",
+        "set-option",
+        "-gw",
+        "window-size",
+        "smallest",
+        ";",
+        "set-option",
+        "-gqw",
+        "fill-character",
+        " ",
+        ";",
+        "set-option",
+        "-g",
+        "mouse",
+        "on",
+        ";",
+        "set-option",
+        "-s",
+        "escape-time",
+        "10",
+    ];
+    let mut args = args.to_vec();
+    if let Some(first) = program.first() {
+        if first.is_empty()
+            || first.starts_with('-')
+            || first.contains('=')
+            || program.iter().any(|v| v.ends_with(';') || v.contains('\0'))
+        {
+            return Err("Expected program and separate arguments".into());
+        }
+        // Two or more arguments force tmux to use exec, never a shell command string.
+        args.splice(
+            6..6,
+            std::iter::once("/usr/bin/env").chain(program.iter().map(String::as_str)),
+        );
+        if matches!(first.as_str(), "claude" | "codex" | "pi") {
+            args.extend([
+                ";",
+                "set-option",
+                "-t",
+                &name,
+                "@mallee_provider",
+                first.as_str(),
+            ]);
+        }
+    }
+    tmux(&socket(cwd)?, &args).map(|_| ())
+}
+
+pub fn new_tab(cwd: &Path) -> Result<Shared, String> {
+    launch(cwd, &[])
+}
+pub fn launch(cwd: &Path, program: &[String]) -> Result<Shared, String> {
+    let id = crate::local_http::key()?;
+    create_program(cwd, &id, program)?;
+    list(cwd)?
+        .into_iter()
+        .find(|t| t.id == id)
+        .ok_or_else(|| "The shell exited.".into())
+}
+
+pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
+    let socket = socket(cwd)?;
+    if !socket.exists() {
+        return Ok(vec![]);
+    }
+    let rows = tmux(
+        &socket,
+        &[
+            "list-sessions",
+            "-F",
+            "#{session_id} #{session_name} #{@mallee_provider} #{pane_current_command}",
+        ],
+    )?;
+    let mut tabs = Vec::new();
+    for row in rows.lines() {
+        let Some((index, rest)) = row.split_once(' ') else {
+            continue;
+        };
+        let Some((id, title)) = rest.split_once(' ') else {
+            continue;
+        };
+        let Some(tab) = id.strip_prefix("tab-").filter(|t| target(t).is_ok()) else {
+            continue;
+        };
+        let Some(n) = index.strip_prefix('$').and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let (provider, title) = title.split_once(' ').unwrap_or(("", title));
+        tabs.push(Shared {
+            provider: (!provider.is_empty()).then(|| provider.to_owned()),
+            id: tab.into(),
+            n: n + 1,
+            title: title.into(),
+        });
+    }
+    tabs.sort_by_key(|t| t.n);
+    Ok(tabs)
+}
+
+pub fn attach(cwd: &Path, tab: &str) -> Result<Vec<String>, String> {
+    let socket = socket(cwd)?;
+    let to = target(tab)?;
+    tmux(&socket, &["has-session", "-t", &to]).map_err(|_| "Shared terminal ended".to_string())?;
+    Ok([
+        "-u",
+        "-f",
+        "/dev/null",
+        "-S",
+        socket.to_str().ok_or("Invalid socket path.")?,
+        "attach-session",
+        "-t",
+        &to,
+    ]
+    .map(String::from)
+    .into())
+}
+
+/// The visible text for a client without a terminal emulator.
+pub fn screen(cwd: &Path, tab: &str) -> Result<String, String> {
+    tmux(
+        &socket(cwd)?,
+        &["capture-pane", "-p", "-t", &format!("{}:", target(tab)?)],
+    )
+}
+pub fn interrupt(cwd: &Path, tab: &str) -> Result<(), String> {
+    tmux(
+        &socket(cwd)?,
+        &["send-keys", "-t", &format!("{}:", target(tab)?), "C-c"],
+    )
+    .map(drop)
+}
+pub fn terminate(cwd: &Path, tab: &str) -> Result<(), String> {
+    tmux(&socket(cwd)?, &["kill-session", "-t", &target(tab)?]).map(drop)
+}
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::io::Write;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+
+pub struct Attachment {
+    master: Box<dyn MasterPty + Send>,
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    output: Receiver<Vec<u8>>,
+    keys: SyncSender<Vec<u8>>,
+    next: u64,
+}
+fn size(cols: u16, rows: u16) -> PtySize {
+    PtySize {
+        cols: cols.clamp(2, 500),
+        rows: rows.clamp(1, 250),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+pub fn attach_command(cwd: &Path, tab: &str) -> Result<CommandBuilder, String> {
+    let mut command = CommandBuilder::new("tmux");
+    command.args(attach(cwd, tab)?);
+    command.cwd(cwd);
+    command.env("TERM", "xterm-256color");
+    command.env("PWD", cwd);
+    for var in ["TMUX", "TMUX_PANE"] {
+        command.env_remove(var);
+    }
+    Ok(command)
+}
+
+impl Attachment {
+    pub fn open(cwd: &Path, tab: &str, cols: u16, rows: u16) -> Result<Self, String> {
+        let pair = native_pty_system()
+            .openpty(size(cols, rows))
+            .map_err(|e| e.to_string())?;
+        let c = attach_command(cwd, tab)?;
+        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+        let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let child = pair.slave.spawn_command(c).map_err(|e| e.to_string())?;
+        let (tx, output) = sync_channel(32);
+        let (keys, rx) = sync_channel::<Vec<u8>>(16);
+        std::thread::spawn(move || {
+            let mut bytes = [0; 16384];
+            while let Ok(n) = reader.read(&mut bytes) {
+                if n == 0 || tx.send(bytes[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            for data in rx {
+                if writer.write_all(&data).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            master: pair.master,
+            child: Some(child),
+            keys,
+            output,
+            next: 0,
+        })
+    }
+    pub fn read(&self, wait_ms: u64) -> Result<(String, bool), String> {
+        match self
+            .output
+            .recv_timeout(std::time::Duration::from_millis(wait_ms.min(1000)))
+        {
+            Ok(data) => Ok((STANDARD.encode(data), false)),
+            Err(RecvTimeoutError::Timeout) => Ok((String::new(), false)),
+            Err(RecvTimeoutError::Disconnected) => Ok((String::new(), true)),
+        }
+    }
+    pub fn write(&mut self, seq: u64, data: &str) -> Result<(), String> {
+        if seq != self.next || data.len() > 87384 {
+            return Err("Invalid input length or sequence".into());
+        }
+        self.keys
+            .try_send(STANDARD.decode(data).map_err(|e| e.to_string())?)
+            .map_err(|_| "Terminal input stalled")?;
+        self.next += 1;
+        Ok(())
+    }
+    pub fn resize(&mut self, seq: u64, cols: u16, rows: u16) -> Result<(), String> {
+        if seq != self.next {
+            return Err("Invalid resize sequence".into());
+        }
+        self.master
+            .resize(size(cols, rows))
+            .map_err(|e| e.to_string())?;
+        self.next += 1;
+        Ok(())
+    }
+}
+impl Drop for Attachment {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let _ = child.kill();
+        // Never block the request loop while the terminal drains on disconnect.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}

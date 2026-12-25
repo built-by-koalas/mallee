@@ -88,9 +88,23 @@ pub struct Agent {
     pub ask_failed: Option<String>,
 }
 
+/// Replies with a usable measurement for each field. Compare with Used::replies.
+/// A reported zero counts. Providers whose presence is not tracked contribute no coverage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Coverage {
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
+}
+
 /// What was used by one agent, project, model, day or thread: only what the rows are by is named.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Used {
+    pub coverage: Coverage,
+    pub covered_input: u64,
+    pub covered_reads: u64,
+    pub covered_replies: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,19 +190,34 @@ pub(crate) struct Reply {
     pub fast: bool,
     /// how many requests this is the sum of, where the agent tells only that; 0: one
     pub calls: u64,
+    pub(super) coverage: Coverage,
 }
 
 /// `Reply` as it is written, a line each.
-type Line = (u64, i64, u64, String, u64, u64, u64, u64, u64, Option<f64>, bool, u64);
+type Line = (u64, i64, u64, String, u64, u64, u64, u64, u64, Option<f64>, bool, u64, Coverage);
 
 impl From<Line> for Reply {
-    fn from((id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast, calls): Line) -> Self {
-        Self { id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast, calls }
+    fn from((id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast, calls, coverage): Line) -> Self {
+        Self { id, at, thread, model, input, cache_read, write_short, write_long, output, usd, fast, calls, coverage }
     }
 }
 
 impl From<Reply> for Line {
-    fn from(r: Reply) -> Self { (r.id, r.at, r.thread, r.model, r.input, r.cache_read, r.write_short, r.write_long, r.output, r.usd, r.fast, r.calls) }
+    fn from(r: Reply) -> Self { (r.id, r.at, r.thread, r.model, r.input, r.cache_read, r.write_short, r.write_long, r.output, r.usd, r.fast, r.calls, r.coverage) }
+}
+
+impl Answer {
+    pub fn cache_summary(&self) -> String {
+        let (mut reads, mut input, mut covered, mut replies) = (0u64, 0u64, 0u64, 0u64);
+        for row in &self.used {
+            reads += row.covered_reads;
+            input += row.covered_input;
+            covered += row.covered_replies;
+            replies += row.replies;
+        }
+        let share = if input == 0 { "—".into() } else { format!("{:.1}%", 100.0 * reads as f64 / input as f64) };
+        format!("{share} input tokens served from cache · {covered}/{replies} replies")
+    }
 }
 
 impl Reply {
@@ -269,7 +298,7 @@ type Files = BTreeMap<String, File>;
 pub(super) fn hash(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3)) }
 
 /// Where the count is kept: a cache, it can be made again.
-pub(super) fn kept() -> PathBuf { crate::kept_file().with_file_name("usage-2") }
+pub(super) fn kept() -> PathBuf { crate::kept_file().with_file_name("usage-3") }
 
 /// Its folder is nobody else's to look into.
 pub(super) fn folder(dir: &Path) -> std::io::Result<()> {
@@ -508,7 +537,7 @@ fn day_kept(path: &Path) -> Option<(String, i64)> {
 fn keep(dir: &Path, agent: &str, new: Vec<Reply>, now: i64) -> std::io::Result<()> {
     let mut days: BTreeMap<i64, Vec<u8>> = BTreeMap::new();
     // (by its own time: an old one that comes again in a fork is not new)
-    for r in new.into_iter().filter(|r| r.given() + r.output > 0 && r.at > now - i64::from(DAYS + 1) * DAY) {
+    for r in new.into_iter().filter(|r| (r.given() + r.output > 0 || r.coverage != Coverage::default()) && r.at > now - i64::from(DAYS + 1) * DAY) {
         let lines = days.entry(r.at.div_euclid(DAY)).or_default();
         serde_json::to_writer(&mut *lines, &r)?;
         lines.push(b'\n');
@@ -560,6 +589,22 @@ fn each(dir: &Path, files: &Files, start: i64, mut give: impl FnMut(&str, Reply)
 #[derive(Default)]
 struct Sum { files: Files, used: Vec<Used>, own_cost: Vec<Cost>, rates: BTreeMap<String, f64>, own_priced: BTreeSet<String> }
 
+/// Visit counted replies before folding child threads into their parent.
+pub fn visit_replies(days: u32, now: i64, mut visit: impl FnMut(&str, &str, i64, u64)) -> std::io::Result<()> {
+    let dir = kept();
+    if !dir.exists() { return Ok(()); }
+    let files = files_kept(&dir);
+    let threads: HashMap<_, _> = files.values().map(|f| ((f.agent.as_str(), hash(&f.thread)), f.thread.as_str())).collect();
+    let offset = offsets(now - i64::from(DAYS + 1) * DAY, now, offset);
+    let start = starts(days.clamp(1, DAYS), now, &offset);
+    each(&dir, &files, start, |agent, r| {
+        if r.at >= start {
+            let thread = threads.get(&(agent, r.thread)).copied().unwrap_or_default();
+            visit(agent, thread, r.at, r.given() + r.output);
+        }
+    })
+}
+
 /// The files, and what was used, by what is kept. Nothing kept yet: none.
 fn sum(dir: &Path, days: u32, by: &[By], prices_own: &Own, now: i64, offset: &impl Fn(i64) -> i64) -> std::io::Result<Sum> {
     if !dir.exists() { return Ok(Default::default()); }
@@ -598,6 +643,16 @@ fn sum(dir: &Path, days: u32, by: &[By], prices_own: &Own, now: i64, offset: &im
             (Used { agent: k[0].clone(), project: k[1].clone(), model: k[2].clone(), day: k[3].clone(), thread: k[4].clone(), title, ..Default::default() }, HashSet::new(), BTreeSet::new())
         });
         (row.input, row.cache_read, row.cache_write, row.output, row.replies) = (row.input + r.input, row.cache_read + r.cache_read, row.cache_write + r.write_short + r.write_long, row.output + r.output, row.replies + 1);
+        row.coverage.input += r.coverage.input;
+        row.coverage.cache_read += r.coverage.cache_read;
+        row.coverage.cache_write += r.coverage.cache_write;
+        row.coverage.output += r.coverage.output;
+        // Codex reports total input including reads. Claude reports three disjoint counters.
+        if r.coverage.input == 1 && r.coverage.cache_read == 1 && (agent == "codex" || r.coverage.cache_write == 1) {
+            row.covered_input += r.given();
+            row.covered_reads += r.cache_read;
+            row.covered_replies += 1;
+        }
         let theirs = prices_own.usd(&r);
         if let Some((_, model)) = theirs && !own_priced.contains(model) { own_priced.insert(model.to_string()); }
         match theirs.map(|t| t.0).or_else(|| prices().usd(&r)) {
@@ -780,10 +835,10 @@ fn claude(line: &[u8], of: u64, speed: &mut Option<Speed>) -> Option<Reply> {
     struct Message { id: String, model: String, usage: Usage }
     #[derive(Deserialize)]
     struct Usage {
-        #[serde(default)] input_tokens: u64,
-        #[serde(default)] cache_read_input_tokens: u64,
-        #[serde(default)] cache_creation_input_tokens: u64,
-        #[serde(default)] output_tokens: u64,
+        input_tokens: Option<u64>,
+        cache_read_input_tokens: Option<u64>,
+        cache_creation_input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
         cache_creation: Option<Written>,
         speed: Option<String>,
     }
@@ -792,10 +847,15 @@ fn claude(line: &[u8], of: u64, speed: &mut Option<Speed>) -> Option<Reply> {
     let Entry { r#type, timestamp, message: Message { id, model, usage: u } } = serde_json::from_slice(line).ok()?;
     if r#type != "assistant" || model == "<synthetic>" { return None; }
     *speed = match u.speed.as_deref() { Some("fast") => Some(Speed::Fast), Some("standard") => Some(Speed::Standard), _ => None };
-    let write_long = u.cache_creation.map_or(0, |w| w.ephemeral_1h_input_tokens).min(u.cache_creation_input_tokens);
+    let writes = u.cache_creation_input_tokens.unwrap_or_default();
+    let write_long = u.cache_creation.map_or(0, |w| w.ephemeral_1h_input_tokens).min(writes);
     Some(Reply {
-        id: hash(&id), at: seconds(&timestamp)?, thread: of, model, input: u.input_tokens, cache_read: u.cache_read_input_tokens,
-        write_short: u.cache_creation_input_tokens - write_long, write_long, output: u.output_tokens, usd: None, fast: u.speed.as_deref() == Some("fast"), calls: 0,
+        id: hash(&id), at: seconds(&timestamp)?, thread: of, model, input: u.input_tokens.unwrap_or_default(), cache_read: u.cache_read_input_tokens.unwrap_or_default(),
+        coverage: Coverage {
+            input: u.input_tokens.is_some().into(), cache_read: u.cache_read_input_tokens.is_some().into(),
+            cache_write: u.cache_creation_input_tokens.is_some().into(), output: u.output_tokens.is_some().into(),
+        },
+        write_short: writes - write_long, write_long, output: u.output_tokens.unwrap_or_default(), usd: None, fast: u.speed.as_deref() == Some("fast"), calls: 0,
     })
 }
 
@@ -840,7 +900,23 @@ fn codex(buf: &[u8], file: &mut File, of: u64, one: &mut impl FnMut(Reply)) {
         let (p, Some(at)) = (&e["payload"], e["timestamp"].as_str()) else { continue };
         let reply = |id: &str, model: &str, u: &Value| {
             let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            let input = u["input_tokens"].as_u64();
+            let read = u["cached_input_tokens"].as_u64();
+            let write = u["cache_write_input_tokens"].as_u64();
+            let output = u["output_tokens"].as_u64();
+            // Codex includes reads in input. Positive writes require a total to place them.
+            let fresh = input.zip(read).is_some_and(|(i, c)| {
+                let w = write.unwrap_or_default();
+                c <= i && (w == 0 || output.zip(u["total_tokens"].as_u64()).is_some_and(|(o, total)| {
+                    let given = total.checked_sub(o);
+                    (given == Some(i) && w <= i - c) || given.is_some_and(|g| g.checked_sub(w) == Some(i))
+                }))
+            });
             Some(Reply {
+                coverage: Coverage {
+                    input: fresh.into(), cache_read: read.is_some().into(),
+                    cache_write: write.is_some().into(), output: output.is_some().into(),
+                },
                 id: hash(id), at: seconds(at)?, thread: of, model: model.into(), input: crate::codex::fresh(u), cache_read: n("cached_input_tokens"),
                 write_short: n("cache_write_input_tokens"), output: n("output_tokens"), ..Default::default()
             })
@@ -1081,6 +1157,31 @@ mod tests {
             count(399, 700, 100)]);
         assert_eq!(numbers(&h.used(&f, 1, &[By::Thread], 0)), [(190, 180, 0, 30, 3)]);
         assert_eq!(h.used(&f, 1, &[By::Model], 0).iter().map(|u| (u.model.clone().unwrap(), u.replies)).collect::<Vec<_>>(), [("astra".into(), 1), ("luna".into(), 2)]);
+    }
+
+    #[test]
+    fn coverage_counts_reported_zeroes_once_and_keeps_missing_fields_unknown() {
+        let h = Home::new("coverage");
+        let mut partial = claude("b", 20, 0);
+        partial["message"]["usage"] = json!({"cache_read_input_tokens":0});
+        let first = claude("a", 50, 5);
+        h.add("p/a.jsonl", &[first.clone(), first, partial]);
+        let rows = h.used(&[("claude", "p/a.jsonl")], 1, &[By::Agent], 0);
+        assert_eq!(numbers(&rows), [(3, 50, 7, 5, 2)]);
+        assert_eq!(rows[0].coverage, Coverage { input: 1, cache_read: 2, cache_write: 1, output: 1 });
+        let record = |id, usage: Value| json!({"type":"token_usage_record","timestamp":rfc3339(NOW - 30),
+            "payload":{"response_id":id,"model":"luna","usage":usage}});
+        let a = record("a", json!({"input_tokens":100,"cached_input_tokens":60,"output_tokens":5,"cache_write_input_tokens":10,"total_tokens":105}));
+        let b = record("b", json!({"input_tokens":100,"cached_input_tokens":60,"output_tokens":5,"cache_write_input_tokens":10,"total_tokens":115}));
+        let c = record("c", json!({"input_tokens":0,"output_tokens":0}));
+        let h = Home::new("resumed");
+        h.add("s/rollout-a.jsonl", &[a.clone(),b]);
+        h.add("s/rollout-b.jsonl", &[a,c]);
+        let rows = h.used(&[("codex","s/rollout-a.jsonl"),("codex","s/rollout-b.jsonl")], 1, &[By::Agent], 0);
+        assert_eq!(numbers(&rows), [(70, 120, 20, 10, 3)]);
+        assert_eq!((rows[0].covered_reads, rows[0].covered_input, rows[0].covered_replies), (120, 210, 2));
+        assert_eq!(rows[0].coverage, Coverage { input: 2, cache_read: 2, cache_write: 2, output: 3 });
+        assert_eq!(serde_json::to_value(&rows[0]).unwrap()["cache_read"], 120);
     }
 
     #[test]

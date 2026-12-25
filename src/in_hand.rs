@@ -32,6 +32,7 @@ pub struct Thread {
     pub split: Option<Tab>,
     /// its terminals' shells, by their number
     pub shells: HashMap<u32, Shell>,
+    pub shared: HashMap<u32, mallee::web::terminal::Shared>,
     /// the tmux server they ran on; none once they were closed with their mallee
     pub server: String,
 }
@@ -116,6 +117,7 @@ impl App {
                     .or_else(|| row.shells.get(n).filter(|s| s.is_empty()).map(|_| (*n, Shell::default()))),
                 _ => None,
             }).collect(),
+            shared: row.shared.clone(),
             server: self.tabs.server.clone(),
             tabs,
         })
@@ -176,6 +178,7 @@ impl App {
         let front = front.and_then(|f| open.iter().position(|t| *t == f)).unwrap_or(0);
         let row = &mut self.tabs.strip;
         row.split = t.split.filter(|t| matches!(t, Tab::Terminal(_)) && open.contains(t));
+        row.shared = t.shared.into_iter().filter(|(n, _)| open.contains(&Tab::Terminal(*n))).collect();
         (row.open, row.shells) = (open, shells);
         let writing = !self.input.text.is_empty() && self.put_back.as_ref() != Some(&self.input);
         if front > 0 && !writing && !self.is_koala() { self.select_tab(front); }

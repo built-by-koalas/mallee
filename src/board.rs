@@ -21,9 +21,31 @@ pub struct Task {
     pub done: bool,
     /// what it came to, said as it was marked done
     pub came_to: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<Assignment>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Assignment {
+    pub agent: String,
+    pub thread: Option<String>,
+    pub started: i64,
+    pub ended: Option<i64>,
 }
 
 impl Task {
+    fn begin(&mut self, p: &Pane, at: i64) {
+        if !p.machine.is_empty() { return; }
+        self.attempts.push(Assignment {
+            agent: p.agent.clone(), thread: (!p.conversation().is_empty()).then(|| p.conversation().to_owned()),
+            started: at, ended: None,
+        });
+    }
+
+    fn end(&mut self, at: i64) {
+        if let Some(a) = self.attempts.last_mut() { a.ended.get_or_insert(at); }
+    }
+
     pub fn held_by(&self, pane: &str, pid: u32) -> bool {
         // tmux 3.8 gives no pid (0) once the pane's program ended
         (self.pid == 0 || pid == 0 || self.pid == pid) && id_of(pane) == self.by
@@ -105,6 +127,7 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Tas
     if !t.by.is_empty() && (t.by != by || (t.pid != 0 && holder.is_none_or(|p| p.pid != t.pid))) {
         return Err(format!("task {} is {}'s already", t.n, t.who(panes)));
     }
+    if t.by.is_empty() && let Some(p) = holder.filter(|p| !p.parent.is_empty()) { t.begin(p, crate::session::now()); }
     t.by = by.to_string();
     if let Some(p) = holder {
         t.pid = p.pid;
@@ -134,6 +157,9 @@ pub(crate) fn handoff(files: &[PathBuf], old: &Pane, new: &Pane) -> Result<(), S
         if !before.iter().any(held) { continue; }
         let mut tasks = before.clone();
         for t in tasks.iter_mut().filter(|t| held(t)) {
+            let at = crate::session::now();
+            t.end(at);
+            t.begin(new, at);
             t.by = id_of(&new.id);
             t.pid = new.pid;
             t.name.clone_from(&old.name);
@@ -155,6 +181,7 @@ pub(crate) fn handoff(files: &[PathBuf], old: &Pane, new: &Pane) -> Result<(), S
 pub fn done(file: &Path, n: u32, came_to: &str) -> Result<Task, String> {
     let mut tasks = read(file);
     let t = tasks.iter_mut().find(|t| t.n == n).ok_or(format!("no task {n} on the board"))?;
+    t.end(crate::session::now());
     (t.done, t.came_to) = (true, came_to.to_string());
     let t = t.clone();
     write(file, &tasks)?;
@@ -183,6 +210,23 @@ mod tests {
         assert!(tasks[0].held_by("%12", 51));
         assert_eq!((&*tasks[0].name, &*tasks[0].agent), ("search", "codex"));
         assert_eq!(tasks[1..], [done, stale]);
+    }
+
+    #[test]
+    fn attempts_follow_handoffs_and_close_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("board.json");
+        let pane = |id: &str, session: &str| Pane { id: id.into(), agent: "claude".into(), parent: "%1".into(), agent_session: session.into(), ..Default::default() };
+        let panes = [pane("%2", "a"), pane("%3", "b")];
+        add(&f, "check").unwrap();
+        for _ in 0..2 { take(&f, Some(1), "s2", &panes).unwrap(); }
+        handoff(std::slice::from_ref(&f), &panes[0], &panes[1]).unwrap();
+        let t = done(&f, 1, "verified").unwrap();
+        assert_eq!(t.attempts.len(), 2);
+        assert_eq!(t.attempts[0].thread.as_deref(), Some("a"));
+        assert_eq!(t.attempts[0].ended, Some(t.attempts[1].started));
+        assert_eq!(t.attempts[1].thread.as_deref(), Some("b"));
+        assert!(t.attempts[1].ended.is_some());
     }
 
     #[test]

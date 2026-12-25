@@ -27,7 +27,7 @@ pub(super) fn configure(root: &str, args: &[String]) -> Result<(), String> {
 // Approvals keep their place, so answering one cannot oversubscribe the cap.
 pub(super) fn room(session: &str, panes: &[mux::Pane], ticket: u128) -> Result<bool, String> {
     let Some(mut left) = limit(session) else { return Ok(true) };
-    for p in panes.iter().filter(|p| p.session == session && !p.parent.is_empty() && p.factory.is_empty() && p.alive != Some(false)) {
+    for p in panes.iter().filter(|p| p.session == session && !p.parent.is_empty() && p.alive != Some(false)) {
         let queued = mux::try_tagged(&p.id, "queued")?;
         if !queued.is_empty() {
             if super::state(p) == State::Failed { continue; }

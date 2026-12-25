@@ -21,9 +21,26 @@ Everything mallee does from a shell. `mallee --help` prints the full list, and m
 | `mallee update [--check]` | Look for, or install, a new release |
 | `mallee hooks [status \| on \| off] [--dry-run]` | Mallee's hooks in your agents' settings |
 | `mallee usage [--days <n>] [--by agent,project,model,day,thread] [--ask] [--json]` | Your plans' limits, and the tokens your agents used here in the last 30 days, or in `--days` (1 to 31), with what they would cost at the makers' public API prices. That is no bill. `--ask` first asks agy, grok and opencode for their limits, which uses your sign-in there |
+| `mallee usage --tasks [--days <n>] [--json]` | Break down local usage by factory run and by task on this worktree’s board, with one line per attempt and command checks tied to their commits |
 | `mallee status-line [on \| off]` | Whether mallee reads claude's limits from its status line, before one is reached. Before you say, only where you have a status line of your own, which shows as it did. A line you change while claude runs shows after its next start |
 
 After a restart of your computer or of tmux, `mallee` asks once in your terminal, before it opens: **These were working. Go on?** It lists the agents that were at work or asking something, and their leads. Only **y** starts them again, on their threads, in plan mode if they were in it and else asking for leave, also where they didn’t before. Nothing is sent to them. Anything else starts nothing, and `mallee sub resume` lists them (for one with no name, give the thread’s id at the end of its row). Not offered: an agent that you ended through mallee, one on another machine, a headless one, and agy and grok.
+
+### Task usage
+
+Use `mallee usage --tasks` from the checkout where you delegated a task. Each factory run groups its steps and retries. Board assignments start when a helper takes a task and end when it hands it over or marks it done. A handoff keeps the original task number. A board completion alone records no check. Factory checks show the commit, command name and whether the exit was expected. A regression can be expected to fail on the original commit.
+
+The report matches local replies by provider, conversation and time, at one-second resolution. Only replies with one matching attempt count toward that task. Unattributed usage includes other projects, shared lead turns, overlapping assignments and replies with no known session. Older boards have no attempt history. A zero means no tokens were attributed. Add the attempt counts and unattributed tokens to get the full measured total for the period.
+
+### Reading usage counters
+
+Press **Ctrl+Z**, then **%** to open Usage. Read/write shows cache reads first and cache writes second. The percentage divides covered reads by all input tokens on those same replies. A dash means there was no covered input. The reply count shows coverage. Quota windows show their source and observation time. API estimates use separate prices.
+
+In `mallee usage --json`, each usage row has a `coverage` object. Compare its `input`, `cache_read`, `cache_write` and `output` counts with `replies` to see how many replies supplied each measurement. A reported zero counts. Missing counters contribute zero to the existing totals and leave coverage incomplete. Coverage currently tracks Claude and Codex only. The first count rebuilds the local usage cache from available logs.
+
+Claude reports fresh input, cache reads and cache creation separately. Codex includes reads in input. For example, with 100 input, 60 reads, 10 writes and 5 output, a total of 105 means 30 fresh input. A total of 115 means 40. When positive writes cannot be reconciled with the total, the fresh input estimate remains in the legacy sum and is excluded from input coverage.
+
+Codex response IDs identify repeated replies across files. For older cumulative records Mallee counts the last turn when the total advances and skips an initial carried balance. Claude message IDs identify repeated records. The largest observed reply counts once, including after resuming a thread.
 
 ### Your own prices, and what your plans cost
 
@@ -67,6 +84,7 @@ The quotes around a model's name are needed, as many have a dot in them. What ca
 | `mallee factory preview <workflow> --goal <words> [--branch <name>] [--agent <agent>] [--json]` | What a run would do, its commands and what is missing. Changes nothing, and prints a stamp |
 | `mallee factory start <workflow> … --confirm <stamp>` | Start what the preview showed. Refused when anything changed since |
 | `mallee factory show [<run>] [--json]` | The runs here, or one with its steps, evidence and question |
+| `mallee factory report <run> [<job>] [--raw]` | Read a recorded check without running it again. A compact report includes the command for its full redacted output |
 | `mallee factory open <run>` | Show it, and carry it on if its process died |
 | `mallee factory stop <run>` | Stop it. Its worktree and commits stay |
 
@@ -194,7 +212,7 @@ Use the full name from any checkout on the same server, including for nested sub
 
 Run `mallee sub limit 4` to let four helpers work at once in this checkout. The setting persists locally. The default is `off`. With a limit, `sub start` opens fresh helpers and holds extra tasks in start order. Their terminals can open before their work begins. A helper asking for approval keeps its slot. Completion, failure or stopping a helper frees one.
 
-Use `mallee sub list` to see queued helpers and `mallee sub stop <name>` to cancel one. `mallee stop --work` pauses delivery until `mallee lift`. Lowering the limit leaves ongoing turns alone. The limit applies to helper starts, excluding factory runs, direct follow-up messages and manual input. Claude and Pi terminal tasks that require an image at launch are refused if all slots are occupied.
+Use `mallee sub list` to see queued helpers and `mallee sub stop <name>` to cancel one. `mallee stop --work` pauses delivery until `mallee lift`. Lowering the limit leaves ongoing turns alone. The limit applies to helper starts including factory steps in this checkout. Direct follow-up messages and manual input are excluded. Claude and Pi terminal tasks that require an image at launch are refused if all slots are occupied.
 
 Use `mallee sub model claude:sonnet till --fresh` to start a new thread for `till`. The first message includes the goal, latest request, reported progress, up to eight recent commit IDs and outstanding work. Mallee extracts short excerpts locally. It skips the transcript file and recap model call. Check the original thread for details the excerpts may miss.
 
@@ -287,6 +305,8 @@ Repeat the same command in the same directory to reuse outputs. Different direct
 | `mallee machine remove <name>` | Forget it here; what is on it stays |
 | `mallee machine map <name> <folder>` · `unmap <name>` | Where the clone is there |
 | `mallee go <worktree>@<machine>` | This terminal on a session there |
+| `mallee context read [--since STAMP] PATH` | Read one checkout file, or confirm a previously read result is current |
+| `mallee context grep [--since STAMP] TEXT PATH…` | Search for literal text in up to 16 checkout files. See [conditional reads](efficiency.md#reuse-a-local-result) |
 | `mallee context connect [machine]` | See its threads and memory |
 | `mallee context list \| show \| open \| pull …` | Find, read, join or copy one |
 | `mallee context refresh` · `disconnect [machine]` | Refresh, forget |

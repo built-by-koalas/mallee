@@ -50,6 +50,18 @@ Or type `/web stop` in mallee. This closes it in every browser window. Your agen
 
 If you have no agent or no project yet, the page leads you through it.
 
+## Run a command beside a thread
+
+Select **Terminal** below a local thread or its changes, or press **Ctrl + backtick**. The shell starts in the thread’s folder. Type commands there to run them yourself. The agent receives none of those keystrokes. **Ctrl+C** interrupts the foreground command.
+
+Use **+** for another terminal. Each numbered tab has its own shell and shows the command running in it. Collapse the panel to read the thread or choose **Expand** for more space.
+
+A private tmux server keeps the tabs for this folder running when you switch threads, close the browser or stop Mallee web. Reopen **Terminal** in the same folder to reconnect. Choose **×** and **End shell** to end the selected tab, or type `exit`. If the active shell ends, select another tab to resume typing. A machine restart ends these sessions.
+
+In the terminal app, open the same local folder and press **Ctrl+Q** then **Enter**. Select **shared 1**, **shared 2** or another tab and press **Enter**. Press **s** in that list to create a shared terminal. The command palette also offers **New shared terminal**. Both clients see the same screen and send input to the same shell. Press **F12** to return from inline typing or **Ctrl+\** from a full-screen terminal. Closing a shared tab in the TUI detaches it. **Ctrl+Q** then **Shift+C** still creates a private shell.
+
+Anyone with access to your authenticated browser session can run commands with your user permissions, including through an SSH tunnel. Keep the address and session private.
+
 ## Messages that wait
 
 A message sent with **Send when done** goes out by itself when the agent is done, as long as a browser window has that thread open. Don't want it any more? Take it back with the **×** beside it: its words go back into the message box.
@@ -87,7 +99,7 @@ These are in the terminal app:
 - Memory
 - Commenting on a thread's changes. In the browser you can read them.
 - Pictures and attachments
-- Shells, jobs and dev servers
+- Managing jobs and dev servers
 - Notes, designs and factory runs
 - Layout, keys and other settings
 - Threads on [other machines](remote.md)

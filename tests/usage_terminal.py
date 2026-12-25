@@ -75,12 +75,12 @@ ANSWERS: dict[str, dict[str, str]] = {
 # each program once for its version, once for its limits, and opencode for its models too
 ONE_ASKING = sorted([agent, way.split()] for agent, ways in ANSWERS.items() for way in ways)
 
-# Of 30 days and of 7: tokens in, cached, out, at API rates. claude's half is ten days old. grok's input holds what came from the cache:
+# Of 30 days and of 7: tokens in, read/write, out, at API rates. claude's half is ten days old. grok's input holds what came from the cache:
 # counted twice it would be 2.0M.
-IN_30 = {"claude": ("200k", "2.6M", "100k", "$6.80"), "codex": ("100k", "1.0M", "100k", "$1.30"), "agy": ("100k", "1.0M", "100k", "$1.95"),
-         "grok": ("1.0M", "1.0M", "10k", "$5.12"), "pi": ("100k", "0", "100k", "no price known"), "opencode": ("100k", "1.0M", "100k", "no price known"),
-         "all": ("1.6M", "6.6M", "510k", "$15.17")}
-IN_7 = IN_30 | {"claude": ("100k", "1.3M", "50k", "$3.40"), "all": ("1.5M", "5.3M", "460k", "$11.77")}
+IN_30 = {"claude": ("200k", "2.0M/600k", "100k", "$6.80"), "codex": ("100k", "1.0M/0", "100k", "$1.30"), "agy": ("100k", "1.0M/0", "100k", "$1.95"),
+         "grok": ("1.0M", "1.0M/0", "10k", "$5.12"), "pi": ("100k", "0/0", "100k", "no price known"), "opencode": ("100k", "1.0M/0", "100k", "no price known"),
+         "all": ("1.6M", "6.0M/600k", "510k", "$15.17")}
+IN_7 = IN_30 | {"claude": ("100k", "1.0M/300k", "50k", "$3.40"), "all": ("1.5M", "5.0M/300k", "460k", "$11.77")}
 
 
 def lays(root: Path) -> tuple[Path, Path]:
@@ -177,7 +177,11 @@ def page(t: Terminal) -> list[str]:
 def says_row(t: Terminal, *parts: str) -> bool:
     """One row of the page has all of these, in this order, with only blanks, bars and signs between them."""
     # (the page's sum row is "All")
-    return any(re.search(r"(?<![\w$.])" + r"[\s█░▸▾·]+".join(re.escape("All" if p == "all" else p) for p in parts) + r"(?![\w%])", row) for row in page(t))
+    return has_row(page(t), *parts)
+
+
+def has_row(rows: list[str], *parts: str) -> bool:
+    return any(re.search(r"(?<![\w$.])" + r"[\s█░▸▾·]+".join(re.escape("All" if p == "all" else p) for p in parts) + r"(?![\w%])", row) for row in rows)
 
 
 def shows(t: Terminal, *parts: str, wait: float = 16) -> None:
@@ -205,7 +209,7 @@ def opens(home: Path, shop: Path, columns: int = 200, rows: int = 50) -> Termina
 
 def counted(t: Terminal) -> None:
     # (opened while 30 days are still being counted it goes to 7: the arrow goes to the last choice)
-    t.expect("updated ", absent="ounting")
+    until("initial count did not finish", lambda: "updated " in whole(t) and "ounting" not in whole(t), t, 60)
     t.keys("Right", "Right")
     table(t, IN_30)
 
@@ -234,18 +238,23 @@ def opened(root: Path) -> None:
     shows(t, "pi", "doesn't say")
     until("asking isn't offered beside them", lambda: any("not asked yet" in row and "a ask all" in row for row in page(t)), t)
     shows(t, "$15.17 at API rates")
+    t.keys("e")
+    t.expect("Global · on (default)")
+    t.keys("Escape")
+    shows(t, "$15.17 at API rates")
+    assert "76.9% input tokens served from cache · 300/" in whole(t), whole(t)
     text = "\n".join(page(t))
     for words in ("not a bill", "Without local/fast, shop/sol: no price known.", "Cost the agents give themselves:", "pi $1.00", "opencode $2.00"): assert words in text, (words, whole(t))
     t.keys("Left")
     table(t, IN_7)
     t.keys("Left")
-    until("today is not empty", lambda: says_row(t, "all", "0", "0", "0") and not says_row(t, "grok", "1.0M"), t)
+    until("today is not empty", lambda: says_row(t, "all", "0", "0/0", "0") and not says_row(t, "grok", "1.0M"), t)
     t.keys("Right", "Right", "Tab")
     shows(t, "shop", *IN_30["all"])
     t.keys("Tab")
     shows(t, "grok-4.7", *IN_30["grok"])
     t.keys("Tab")
-    shows(t, datetime.fromtimestamp(NOW - 10 * DAY).strftime("%a %d %b"), *("100k", "1.3M", "50k", "$3.40"))
+    shows(t, datetime.fromtimestamp(NOW - 10 * DAY).strftime("%a %d %b"), *("100k", "1.0M/300k", "50k", "$3.40"))
     t.keys("Tab")
     shows(t, "Count the pears", *IN_30["claude"])
     t.keys("Tab")
@@ -287,10 +296,12 @@ def held(root: Path) -> None:
     """While the numbers of a new choice are still being read, those of the one before never stand under its name; nor once that reading fails."""
     home, shop = lays(root)
     t = opens(home, shop)
-    day = next(home.rglob(f"usage-2/claude-{int(NOW - 2 * DAY) // DAY}.jsonl"))
+    # Pause on an empty day so a concurrent refresh cannot split the fixture between FIFO readers.
+    day = next(home.rglob("usage-3")) / f"claude-{int(NOW - DAY) // DAY}.jsonl"
+    day.touch(exist_ok=False)
     aside = day.with_name("aside")
     # (the sum of the same days is right by whatever it is grouped)
-    old = lambda of="": [who for who, numbers in (IN_30 | IN_7 | {"shop": IN_30["all"]}).items() if who != of and says_row(t, who, *numbers)]
+    old = lambda rows, of="": [who for who, numbers in (IN_30 | IN_7 | {"shop": IN_30["all"]}).items() if who != of and has_row(rows, who, *numbers)]
     # (what mallee kept of one day is a pipe here: its reading waits there until something is written)
     for key, what, new in (("Tab", "by project", {"shop": IN_30["all"]}), ("Left", "of 7 days", {"shop": IN_7["all"]})):
         day.rename(aside)
@@ -307,13 +318,12 @@ def held(root: Path) -> None:
             end = time.monotonic() + 2.5
             time.sleep(.5)   # (drawn once more)
             while time.monotonic() < end:
-                assert not old("all" if key == "Tab" else ""), f"the old numbers stand there as those {what}: {old()}\n{whole(t)}"
+                rows = page(t)
+                assert not old(rows, "all" if key == "Tab" else ""), f"the old numbers stand there as those {what}: {old(rows)}\n{whole(t)}"
                 assert key == "Tab" or "$15.17" not in whole(t), f"the sum of 30 days stands there as that {what}:\n{whole(t)}"
                 time.sleep(.2)
         finally:
             aside.rename(day)
-            os.set_blocking(pipe, True)
-            os.write(pipe, day.read_bytes())
             os.close(pipe)
         table(t, new)
     # a folder in its place can't be read
@@ -321,7 +331,8 @@ def held(root: Path) -> None:
     day.mkdir()
     t.keys("Right")
     until("it doesn't say that it couldn't be read", lambda: "Is a directory" in "\n".join(page(t)), t)
-    assert not old() and "$11.77" not in whole(t), f"it couldn't be read, and the old numbers stand there: {old()}\n{whole(t)}"
+    rows = page(t)
+    assert not old(rows) and "$11.77" not in whole(t), f"it couldn't be read, and the old numbers stand there: {old(rows)}\n{whole(t)}"
     day.rmdir()
     aside.rename(day)
     t.keys("Tab")
@@ -406,14 +417,32 @@ def refused(root: Path) -> None:
     print("PASS  a failed asking says why, and leaves what was known")
 
 
+def tasks(root: Path) -> None:
+    home, shop = lays(root)
+    start = int(NOW - 2 * DAY)
+    def task(n: int, begin: int, end: int) -> dict[str, Any]:
+        return dict(n=n, done=True, came_to="verified", attempts=[dict(agent="claude", thread="pears", started=begin, ended=end)])
+    (shop / ".mallee-board.json").write_text(json.dumps([task(1, start, start + 40), task(2, start + 40, start + 100)]))
+    report = json.loads(mallee(home, "usage", "--tasks", "--json"))
+    measured = json.loads(mallee(home, "usage", "--json"))
+    total = sum(sum(row.get(k, 0) for k in ("input", "cache_read", "cache_write", "output")) for row in measured["used"])
+    a, b = (report["tasks"][f"board/{n}"][0] for n in (1, 2))
+    assert (a["tokens"], b["tokens"]) == (40 * 14500, 60 * 14500), report
+    assert a["checks"] == b["checks"] == []
+    assert total == report["total"] == a["tokens"] + b["tokens"] + report["unattributed"], report
+    assert asked(home) == []
+    print("PASS  one helper on two tasks reconciles with the ordinary usage report")
+
+
 def command(root: Path) -> None:
     """`mallee usage`: the same numbers, plain where it is no terminal; asks with --ask alone, and the page then has the answers."""
     home, shop = lays(root)
     def has(text: str, *parts: str) -> None: assert any(re.search(r"\s+".join(re.escape(p) for p in parts) + r"\s*$", row) for row in text.splitlines()), f"no row says {parts}:\n{text}"
     text = mallee(home, "usage")
     for who, numbers in IN_30.items(): has(text, who, *numbers)
-    has(text, "30 days", "in", "cached", "out", "at API rates")
-    has(text, f"Plus: 5 hours 92%, resets {clock(SOON)} · week 41%, resets {clock(WEEK)}")
+    has(text, "30 days", "in", "read/write", "out", "at API rates")
+    assert f"Plus: 5 hours 92%, resets {clock(SOON)}, as of" in text and f"week 41%, resets {clock(WEEK)}, as of" in text, text
+    assert "76.9% input tokens served from cache · 300/" in text, text
     for agent in ANSWERS: has(text, agent, "not asked yet")
     has(text, "pi", "doesn't say")
     assert "\033" not in text and "0%" not in text and "not a bill." in text and "Without local/fast, shop/sol: no price known." in text, text
@@ -428,7 +457,7 @@ def command(root: Path) -> None:
     assert asked(home) == [], f"asked without --ask: {asked(home)}"
     text = mallee(home, "usage", "--ask")
     assert asked(home) == ONE_ASKING, asked(home)
-    for words in (r"agy +week \(gemini\) 23%, resets " + clock(WEEK) + r", as of \d\d:\d\d · 5 hours \(gemini\) reached, goes on " + clock(SOON), r"week \(claude, gpt\) not known", r"grok +week 40%, resets [^,]+, as of", r"opencode +week \(OpenCode Go\) 18%, resets [^,]+, as of"):
+    for words in (r"agy +week \(gemini\) 23%, resets " + clock(WEEK) + r", as of \d\d:\d\d · CLI · 5 hours \(gemini\) reached, goes on " + clock(SOON), r"week \(claude, gpt\) not known", r"grok +week 40%, resets [^,]+, as of", r"opencode +week \(OpenCode Go\) 18%, resets [^,]+, as of"):
         assert re.search(words, text), (words, text)
     t = opens(home, shop)
     answers(t)
@@ -619,7 +648,7 @@ def colours_black(root: Path) -> None: colours(root, "black")
 def colours_solid(root: Path) -> None: colours(root, "solid")
 
 
-SCENES = [opened, held, line, press, click, refused, command, panel, panel_leader, ctrl_p, small, small_asked, colours_black, colours_solid]
+SCENES = [opened, held, line, press, click, refused, command, tasks, panel, panel_leader, ctrl_p, small, small_asked, colours_black, colours_solid]
 
 if __name__ == "__main__":
     ends_cleanly()

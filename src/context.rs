@@ -9,7 +9,19 @@ use std::{
     process::Command,
 };
 
-const HELP: &str = "mallee context connect [MACHINE]     trust and pull this project's context (default: all configured machines)
+mod discoveries;
+pub(crate) mod trials;
+pub(crate) use discoveries::{SOURCES, PATHS, original, prepared};
+mod local;
+
+const HELP: &str = "mallee context outcome ID RESULT…             report each attempt of a grouped task
+mallee context learn [ID]                     index sources or prioritize one approved discovery
+mallee context brief AGENT TASK…              preview permitted evidence
+mallee context discoveries add file|entry|tests|all_entries --for AGENT,… PATH…
+mallee context discoveries [list | rm ID]      inspect or remove a project discovery
+mallee context read [--since STAMP] PATH       read a checkout file
+mallee context grep [--since STAMP] TEXT PATH…  literal search in up to 16 checkout files
+mallee context connect [MACHINE]     trust and pull this project's context (default: all configured machines)
 mallee context refresh                refresh linked machines
 mallee context search WORDS...        search local threads (including archived) and cached machines
 mallee context list [WORDS...]        search cached conversations, including offline machines
@@ -314,6 +326,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let repo = mallee_branches::Repo::open(Path::new("."))?;
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
+        ["brief", agent, task @ ..] if !task.is_empty() && crate::mux::AGENTS.contains(agent) => {
+            let task = task.join(" ");
+            let message = prepared(".", agent, &task);
+            if message != original(&task) { println!("{message}"); }
+        }
+        ["outcome", id, attempts @ ..] => return trials::record(&repo.common.join("mallee"), id, attempts),
+        ["learn", args @ ..] => return discoveries::learn(&repo, args),
+        ["discoveries", args @ ..] => return discoveries::run(&repo, args),
+        [op @ ("read" | "grep"), args @ ..] => return local::run(&repo, op, args),
         ["export"] => println!("{}", serde_json::to_string(&export(&repo.root.to_string_lossy())).map_err(|e| e.to_string())?),
         [action @ ("source" | "resume"), token] => {
             let (agent, _) = token.split_once('-').ok_or("Invalid thread key")?;
