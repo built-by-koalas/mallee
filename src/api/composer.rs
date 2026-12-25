@@ -344,7 +344,27 @@ impl Step {
 
 /// Resolve a slash command without starting a run. The card uses the same
 /// app and project that a subsequent GraphOf::Before request will name.
-pub(crate) fn before(cwd: &str, text: &str) -> Result<Option<Value>> {
+#[derive(Debug, Serialize)]
+pub struct StartCard {
+    app: String,
+    project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    factory: Option<String>,
+    title: String,
+    words: String,
+    steps: Vec<String>,
+}
+
+impl StartCard {
+    pub fn of(&self) -> super::graph::GraphOf {
+        super::graph::GraphOf::Before {
+            app: self.app.clone(), project: self.project.clone(), words: self.words.clone(),
+            factory: self.factory.clone(), record: None, branch: None, choice: None,
+        }
+    }
+}
+
+pub fn before(cwd: &str, text: &str) -> Result<Option<StartCard>> {
     let Some(slash) = text.trim_start().strip_prefix('/') else {
         return Ok(None);
     };
@@ -358,20 +378,20 @@ pub(crate) fn before(cwd: &str, text: &str) -> Result<Option<Value>> {
     for app in crate::apps::Registry::open()?.list()? {
         for f in &app.factories {
             if f.id == id || app.id == id {
-                cards.push(
-                    json!({"app":app.id,"factory":f.id,"project":cwd,"title":f.title,"words":words,
-                    "steps":f.steps.iter().map(|s|&s.title).collect::<Vec<_>>()}),
-                );
+                cards.push(StartCard {
+                    app: app.id.clone(), factory: Some(f.id.clone()), project: cwd.into(), title: f.title.clone(),
+                    words: words.into(), steps: f.steps.iter().map(|s|s.title.clone()).collect(),
+                });
             }
         }
     }
     if crate::notes::repo_dir_in(Path::new(cwd)).is_some() {
         for w in crate::factory::list(Path::new(cwd))?.workflows {
             if w.id == id {
-                cards.push(
-                    json!({"app":w.id,"project":cwd,"title":w.title,"words":words,
-                    "steps":w.steps.iter().map(|s|&s.title).collect::<Vec<_>>()}),
-                );
+                cards.push(StartCard {
+                    app: w.id, factory: None, project: cwd.into(), title: w.title,
+                    words: words.into(), steps: w.steps.into_iter().map(|s|s.title).collect(),
+                });
             }
         }
     }

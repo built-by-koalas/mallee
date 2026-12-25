@@ -845,6 +845,86 @@ def frame_agent():
     s.shot("frame-agent")
     return s
 
+
+REPAIR_APP = """version=2
+id="repair"
+name="Repair"
+entry="tasks"
+permissions=["records","factories"]
+pages=[{id="tasks",title="Tasks",fields=["goal"],actions=["work"]}]
+[[factories]]
+id="work"
+title="Repair"
+retries=2
+steps=[
+{id="plan",title="Plan",owner="claude",action="compose",text="Trim the query and return nothing when it is empty.",route={after=[]}},
+{id="accept",title="Approve the plan",owner="You",action="review",text="Follow this plan?",back="plan",route={after=["plan"],input="plan"}},
+{id="fix",title="Fix",owner="claude",action="worker",text="Fix the empty query",route={after=["accept"],input="plan"}},
+{id="tests",title="Run the tests",owner="Tests",action="require",text="Trimmed",back="fix",route={after=["fix"],input="fix"}},
+{id="review",title="Review the change",owner="codex",action="worker",text="Read the change",route={after=["fix"],input="fix"}},
+{id="approve",title="Approve the change",owner="You",action="review",text="Keep this change?",back="fix",route={after=["tests","review"],input="fix"}}
+]"""
+
+
+def run_api(**command):
+    raw = json.dumps(dict(version=1,id=1,command=command))+"\n"
+    answer = subprocess.run([BIN,"api"],env=env(),cwd=HOME/"code/sydney",input=raw,
+                            text=True,capture_output=True,check=True)
+    reply = json.loads(answer.stdout)
+    assert "result" in reply, reply
+    return reply["result"].get("data")
+
+
+def install_repair():
+    run_api(op="edit",revision=0,edit=dict(op="save",source=REPAIR_APP))
+    run_api(op="edit",revision=1,edit=dict(op="install"))
+
+
+def try_repair(s,mouse=False):
+    def click(label):
+        row, text = next((i,t) for i,t in enumerate(s.wait(label,secs=10).splitlines()) if label in t)
+        col = text.rindex(label)+1
+        s.keys(f"lit:\x1b[<0;{col};{row+1}M\x1b[<0;{col};{row+1}m")
+    s.keys("lit:/repair Empty search returns every product","Enter")
+    s.wait("nothing runs until",secs=10)
+    assert not run_api(op="sync")["apps"][0]["state"]["records"]
+    click("Enter Start") if mouse else s.keys("Enter")
+    s.wait("Follow this plan?",secs=10)
+    click("1 Approve") if mouse else s.keys("1")
+    s.wait("Send answer",secs=10)
+    record = run_api(op="sync")["apps"][0]["state"]["records"][0]
+    job = record["runs"][0]["run"]
+    assert job["ask"]["key"]["step"]=="accept"
+    click("Send answer") if mouse else s.keys("Enter")
+    s.wait("2 of 6 steps done",secs=10)
+    def finish(step,attempt,output):
+        run_api(op="act",app="repair",action=dict(op="worker",id=record["id"],run=job["id"],
+                                                 step=step,attempt=attempt,command=dict(complete=dict(output=output))))
+    finish("fix",1,"Return nothing for the empty string.")
+    finish("review",1,"A query of spaces still matches.")
+    s.wait("2nd try",secs=10)
+    finish("fix",2,"Trimmed the query before checking for an empty string.")
+    finish("review",2,"Spaces and empty queries both work.")
+    graph = run_api(op="graph",of=dict(run=job["id"]))
+    check = next(step for row in graph["rows"] for step in row if step["id"]=="tests")
+    assert [a["state"] for a in check["attempts"]]==["failed","done"], check
+    s.wait("◆ Keep this change?",secs=10)
+    return job["id"]
+
+
+@scene
+def frame_runs():
+    install_repair()
+    s = new_frame()
+    try:
+        try_repair(s)
+        s.shot("frame-runs")
+        return s
+    except BaseException:
+        s.close()
+        raise
+
+
 @scene
 def frame_documents():
     cwd = HOME / "code/sydney"
