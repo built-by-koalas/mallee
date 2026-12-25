@@ -312,6 +312,8 @@ Use `graph_answer` only on the separate Send answer action. Send `run`, the disp
 
 A mismatched change returns “The change is newer than this question. Look again.” An old attempt or an already answered question is also refused. Read the graph again and show its current `waits` or the decision in `answers`. Each answer records its source when known. Never replay an old choice on a new question.
 
+For new installed graphs with New layout enabled, independent agent steps run concurrently. Pausing, continuing, restarting or messaging one step keeps its siblings running. Always use the latest graph revision, even when a different step finished.
+
 For an individual step send `graph_control` with the run ID, displayed revision and the exact step and attempt. Offer only actions in `can`. A step's `stop` pauses it. Use `go_on` to continue, `start_over` for a fresh attempt, or `{"message":{"text":"Check spaces too"}}` for an agent. If the target changed, refresh and ask before sending again. A confirmed whole-run stop uses `{"op":"stop_run"}` as the action instead. The response is the new graph.
 
 ```json

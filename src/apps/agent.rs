@@ -241,14 +241,18 @@ impl crate::factory::app::Job {
     pub fn live(&self) -> Option<String> {
         // The exclusive driver lock doubles as a revision-scoped, transient preview.
         // An unlocked file after a crash must never look like a running agent.
-        self.agent().and_then(|task| {
+        self.live_at(self.run.at.as_deref()?)
+    }
+
+    pub(crate) fn live_at(&self, step: &str) -> Option<String> {
+        self.launches().into_iter().find(|(task,_)| task.id == step).and_then(|(task,token)| {
             if !matches!(
                 task.action,
                 crate::factory::app::Action::Claude | crate::factory::app::Action::Codex
             ) {
                 return None;
             }
-            let path = crate::config_file(&format!("{}.{}.lock", self.run.id, self.run.revision));
+            let path = crate::config_file(&format!("{}.{}.lock", self.run.id, token));
             let file = fs::File::open(path).ok()?;
             if !matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)) {
                 return None;

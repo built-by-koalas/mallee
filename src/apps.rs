@@ -301,8 +301,15 @@ pub fn run(args: &[String]) -> Result<()> {
         Command::Design { request } => return agent::design(request),
         Command::Drive { app, run, revision } => return agent::drive(app, run, revision),
         Command::Resume { app, run } => {
-            let revision = Registry::open()?.show(&app, &run)?.revision;
-            return agent::drive(app, run, revision);
+            let state = Registry::open()?.read(&app)?;
+            let job = state.records.iter().flat_map(|r| &r.runs).find(|j| j.run.id == run).ok_or("Unknown run")?;
+            let launches = job.launches();
+            if launches.is_empty() { return Err("Not an agent step".into()) }
+            let mut result = Ok(());
+            for (_, token) in launches {
+                result = result.and(agent::drive(app.clone(), run.clone(), token));
+            }
+            return result;
         }
         Command::Events { id } => {
             use std::io::Write;

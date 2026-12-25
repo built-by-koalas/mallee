@@ -193,12 +193,12 @@ fn actor(step: &factory::Step, task: Option<&Task>, setup: Option<&factory::Prev
 fn available(task: Option<&Task>, run: Option<&Run>, step: &factory::RunStep) -> Vec<Can> {
     let mut can = vec![];
     let Some(a) = step.attempts.last() else { return can };
-    let Some(run) = run.filter(|r| r.state == RunState::Working) else { return can };
+    let Some(_) = run.filter(|r| r.state == RunState::Working) else { return can };
     if a.sub.as_ref().is_some_and(|s| s.pane.is_some()) && a.ended.is_none() {
         can.push(Can::Terminal)
     }
     let Some(t) = task else { return can };
-    let provider = t.action.provider().is_some() && run.at.as_ref() == Some(&step.id);
+    let provider = t.action.provider().is_some() && a.ended.is_none();
     if provider || (t.action == Action::Worker && t.route.is_some()) {
         match a.state {
             AttemptState::Waiting if a.ended.is_none() => can.push(Can::Stop),
