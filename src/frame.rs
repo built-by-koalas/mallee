@@ -98,12 +98,21 @@ impl Worker {
             let mut pin = None;
             let mut request = Request::Refresh;
             loop {
-                while let Request::List(side, tx) = request {
-                    let thread = local.as_ref().and_then(|p| match current(&p.left) {
-                        Some(Tab::Thread(t)) => Some(t.clone()),
-                        _ => None,
-                    });
-                    let _ = tx.send(backend.offers(&root, thread, side, String::new()));
+                // Reading a modal must not rebuild every pane after each key.
+                loop {
+                    match request {
+                        Request::List(side, tx) => {
+                            let thread = local.as_ref().and_then(|p| match current(&p.left) {
+                                Some(Tab::Thread(t)) => Some(t.clone()),
+                                _ => None,
+                            });
+                            let _ = tx.send(backend.offers(&root, thread, side, String::new()));
+                        }
+                        Request::Execute(command, tx) if matches!(*command, Command::Find { .. } | Command::Settings { .. }) => {
+                            let _ = tx.send(backend.execute(*command));
+                        }
+                        _ => break,
+                    }
                     request = match requests.recv_timeout(Duration::from_secs(2)) {
                         Ok(r) => r,
                         Err(mpsc::RecvTimeoutError::Timeout) => Request::Refresh,

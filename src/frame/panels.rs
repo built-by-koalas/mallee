@@ -82,6 +82,14 @@ impl App {
         p.refresh = None;
         self.request_frame(Request::Execute(Box::new(cmd), tx));
     }
+    pub(crate) fn settings_changed(&mut self) {
+        if let Some(p) = &mut self.frame.panel
+            && p.settings
+            && !p.writing
+        {
+            p.refresh = Some(Instant::now());
+        }
+    }
     pub(super) fn panel_tick(&mut self) {
         let Some(p) = &mut self.frame.panel else {
             return;
@@ -112,7 +120,6 @@ impl App {
                         } else {
                             p.pages = pages;
                             p.undo = can_undo && p.input.text.is_empty();
-                            p.refresh = Some(now + Duration::from_millis(450));
                         }
                     }
                     Ok(Reply::Found { rows, pending }) => {
