@@ -177,7 +177,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
     moved.current = box.moved;
     if (box.moved !== undefined) go({ at: "thread", thread: box.moved });
   }, [box.moved]);
-  const waiting=useRemarks(ask,desk.newLayout?storyKey(open):undefined,up);
+  const waiting=useRemarks(ask,desk.newLayout&&!state?.folder_gone?storyKey(open):undefined,up);
   const remarks=waiting.items.map(r=>r.id);
   const typed = remarks.length>0 || box.text.trim() !== "" || (box.files?.length ?? 0) > 0 || box.waits !== undefined;
   const adds = state?.adds;

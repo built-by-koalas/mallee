@@ -97,6 +97,7 @@ has thread rows directly under its project.
 | `{"op":"side","group":"project"}` | `side` with `{"group":"project"}` | Ordered rows |
 | `{"op":"side_set","group":"state"}` | `side_set` with `{"group":"state"}` | Accepted |
 | `{"op":"side_set","fold":["more:/work/shop",false]}` | `side_set` with the same fold | Accepted |
+| `{"op":"side_set","forget_missing":"/work/shop"}` | `side_set` with the same absolute path | Removes only a missing folder from recent projects. Existing folders, threads, drafts and files are kept. Cannot be combined with group or fold. |
 
 Omit the group in a read to use the saved preference. A read alone never
 changes that preference. Use the returned row ID for folds. Rows include

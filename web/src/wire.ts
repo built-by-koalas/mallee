@@ -612,7 +612,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   tasks: { params: { checkout:string }; result: BoardTask[] };
   task: { params: { checkout:string; action:BoardEdit }; result: true };
   side: { params: { group?: SideGroup }; result: SideRow[] };
-  side_set: { params: { group?: SideGroup; fold?: [string, boolean] }; result: true };
+  side_set: { params: { group?: SideGroup; fold?: [string, boolean] } | { forget_missing: string }; result: true };
   terminals: { params: ({thread:ThreadId}|{checkout:string}) & {op:"list"}; result: TerminalTab[] };
   terminal_tab: { params: ({thread:ThreadId}|{checkout:string}) & ({op:"create"} | {op:"restart";tab:string} | {op:"end"; tab:string} | {op:"close"; tab:string; sure:boolean}); result: TerminalTab[] };
   terminal: { params: { thread: ThreadId; id: string; tab: string; op: "start"; second?: true; rows: number; cols: number }; result: true };

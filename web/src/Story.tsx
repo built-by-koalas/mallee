@@ -23,7 +23,7 @@ export function useStory(open:Open,ask:Link["ask"],enabled:boolean,up:boolean) {
   const refresh=useRef<(older?:boolean)=>void>(()=>{});
   useEffect(()=>{
     fail(undefined);
-    if(!source||!id||!up)return;
+    if(!source||!id||!up||open.state?.folder_gone)return;
     let done=false, busy=false, dirty=false, older=false;
     let timer:number|undefined;
     let data:Page|undefined;
@@ -55,7 +55,7 @@ export function useStory(open:Open,ask:Link["ask"],enabled:boolean,up:boolean) {
     refresh.current=schedule;
     schedule();
     return ()=>{window.removeEventListener("mallee-run-started",started);done=true;clearTimeout(timer);refresh.current=()=>{}};
-  },[id,up]);
+  },[id,up,open.state?.folder_gone]);
   useEffect(()=>refresh.current(),[open.entries,open.state?.busy,open.state?.asks]);
   return {page:page?.id===id?page?.data:undefined,error,earlier:()=>refresh.current(true)};
 }

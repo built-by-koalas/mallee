@@ -146,6 +146,21 @@ if (process.env.FRAME_URL) {
           assert.equal(await draft.inputValue(),"Keep this question");
           await p.getByText("Done: Describe the library",{exact:true}).first().waitFor();
           await shot("missing-folder");
+          const saved=home+"/config/mallee/projects";
+          const before=readFileSync(saved,"utf8");
+          assert(before.split("\n").includes(home+"/Library demo"));
+          await button("Forget this project").click();
+          await button("Cancel").press("Enter");
+          assert.equal(readFileSync(saved,"utf8"),before);
+          await button("Forget this project").press("Enter");
+          await button("Remove from recent projects").click();
+          await p.getByText(/Removed from recent projects/).waitFor();
+          assert.equal(readFileSync(saved,"utf8"),before.replace(home+"/Library demo\n",""));
+          assert.equal(await draft.inputValue(),"Keep this question");
+          // Wait through the next comments poll, which used to report a second checkout error.
+          await p.waitForTimeout(4200);
+          assert.equal(await p.getByText("Choose an existing checkout.",{exact:true}).count(),0);
+          await shot("forgotten");
           await find.press("Enter");
           await folder.getByRole("button",{name:"Moved library",exact:true}).press("Enter");
           await folder.locator("footer .pri").click();

@@ -48,7 +48,7 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
   const rules = useRules();
   const told = useMemo(() => gathered(blocks(entries ?? []), rules), [entries, rules?.tools, rules?.thoughts]);
   const { sent, goes, before } = desk.box(open.thread);
-  const origin=before&&runSource(open);
+  const origin=runSource(open);
   // What is asked now stands in its card, not twice.
   const all = state?.asks && told.at(-1)?.kind === "question" && !told.at(-1)?.turns[0]?.answer ? told.slice(0, -1) : told;
   /** The plan that the question's card shows whole. */
@@ -102,6 +102,7 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
           <p role="status">The folder {state.cwd} is gone.</p>
           <p>Your draft stays here. Choosing a folder opens a new project.</p>
           <button class="b" disabled={!up} onClick={() => setFinding(true)}>Find it</button>
+          {origin && <ForgetProject key={origin.cwd} path={origin.cwd} ask={ask} up={up}/>}
           {finding && <FolderDialog open ask={ask} up={up} onClose={() => setFinding(false)}
             onAdded={project => { setFinding(false); go({at:"new",project}); }} />}
         </div>
@@ -148,6 +149,28 @@ const Writing = ({ text }: { text: string }) => <div data-writing><Markdown text
 
 const Nothing = ({ kept }: { kept: boolean }) =>
   kept ? <Empty title="Nothing said yet" /> : <Empty title="This thread is on another machine">Open it there to read it. This window shows only what its agent does.</Empty>;
+
+function ForgetProject({path,ask,up}: {path:string;ask:Link["ask"];up:boolean}) {
+  const [step,setStep] = useState<"ready"|"confirm"|"saving"|"done">("ready");
+  const [error,fail] = useState("");
+  async function forget() {
+    setStep("saving");
+    fail("");
+    const reply=await ask("side_set",{forget_missing:path},crypto.randomUUID());
+    if ("error" in reply) {
+      fail(reply.error);
+      setStep("confirm");
+    } else setStep("done");
+  }
+  if (step==="done") return <p role="status">Removed from recent projects. Your files and threads are kept.</p>;
+  if (step==="ready") return <> <button class="b" disabled={!up} onClick={()=>setStep("confirm")}>Forget this project</button></>;
+  return <div>
+    <p>Remove this folder from recent projects? Your files and threads will stay.</p>
+    {error && <p role="alert">{error}</p>}
+    <button class="b" disabled={step==="saving"} onClick={()=>{fail("");setStep("ready");}}>Cancel</button>{" "}
+    <button class="b" disabled={!up||step==="saving"} onClick={forget}>Remove from recent projects</button>
+  </div>;
+}
 
 function SignIn({agent}: {agent: AgentName}) {
   const [show, setShow] = useState(false);

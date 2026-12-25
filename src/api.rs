@@ -174,6 +174,7 @@ pub enum Command {
     SideSet {
         group: Option<side::Group>,
         fold: Option<(String, bool)>,
+        forget_missing: Option<String>,
     },
     Team {
         log: Option<String>,
@@ -793,8 +794,13 @@ impl Backend {
             )?),
             Command::Inbox => Reply::Inbox(self.inbox()?),
             Command::Side { group } => Reply::Side(self.side(group.unwrap_or_else(side::group))?),
-            Command::SideSet { group, fold } => {
-                side::set(group, fold)?;
+            Command::SideSet { group, fold, forget_missing } => {
+                if let Some(path) = forget_missing {
+                    if group.is_some() || fold.is_some() { return Err("Forget one project at a time.".into()); }
+                    side::forget_missing(&path)?;
+                } else {
+                    side::set(group, fold)?;
+                }
                 Reply::Accepted
             }
             Command::Desk { action } => Reply::Desk(crate::web::desk::execute(
