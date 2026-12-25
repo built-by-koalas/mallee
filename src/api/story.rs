@@ -347,9 +347,8 @@ impl Backend {
         let cwd = Path::new(&key.cwd);
         let dir = artifacts::Store::directory(cwd)?;
         {
-            let address = format!("{}:{}", key.agent, key.id);
             for link in artifacts::Store::existing(cwd)? {
-                if link.thread != address {
+                if !link.belongs_to(&key) {
                     continue;
                 }
                 let id = super::stamp(&link)?;

@@ -27,6 +27,12 @@ pub struct Link {
     pub step: Option<String>,
     pub revision: Revision,
 }
+impl Link {
+    pub(crate) fn belongs_to(&self, thread: &crate::api::ThreadKey) -> bool {
+        self.thread == thread.id || self.thread.strip_prefix(&thread.agent)
+            .and_then(|rest| rest.strip_prefix(':')) == Some(thread.id.as_str())
+    }
+}
 pub struct Store {
     dir: PathBuf,
     db: Connection,

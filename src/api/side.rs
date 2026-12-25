@@ -376,7 +376,7 @@ impl Backend {
                         child.thread = Some(k.clone());
                         children.push(child);
                     }
-                    for link in links.iter().filter(|l| l.thread == k.id) {
+                    for link in links.iter().filter(|l| l.belongs_to(&k)) {
                         let (kind, slug) = match &link.revision {
                             artifacts::Revision::Note { slug, .. } => (Kind::Note, slug),
                             artifacts::Revision::Design { slug, .. } => (Kind::Design, slug),

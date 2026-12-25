@@ -290,7 +290,7 @@ pub(super) fn list(root: &Path, thread: Option<&super::ThreadKey>) -> Result<Vec
     let links = Store::existing(root)?;
     let mut here = std::collections::HashSet::new();
     for link in links {
-        if thread.is_some_and(|t| t.id == link.thread) {
+        if thread.is_some_and(|t| link.belongs_to(t)) {
             match link.revision {
                 Revision::Design { slug, .. } => {
                     here.insert((true, slug));

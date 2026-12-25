@@ -1801,6 +1801,10 @@ fn document_tabs_keep_versions_and_conflicts_in_a_plain_folder() {
     b.call(json!({"op":"desk","action":{"op":"connect"}}));
     let mut ask = |method:&str, params:Value| b.call(json!({"op":"desk","action":{"op":"request","method":method,"params":params}}));
     assert_eq!(ask("documents",json!({"checkout":root,"thread":thread}))["result"],list);
+    a.call(json!({"op":"link","link":{"thread":"claude:c1","revision":{"kind":"note","slug":"search","version":1}}}));
+    let owned = a.call(json!({"op":"documents","checkout":root,"thread":thread}));
+    assert_eq!(owned.as_array().unwrap().len(), 2);
+    assert!(owned.as_array().unwrap().iter().all(|item| item["here"] == true));
     assert!(ask("documents",json!({"checkout":home.path()}))["error"].is_string());
     let note = json!({"op":"read","slug":"search"});
     assert_eq!(ask("note",json!({"checkout":root,"action":note}))["result"]["body"],"original");
