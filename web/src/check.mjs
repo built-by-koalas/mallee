@@ -209,6 +209,7 @@ if (process.env.FRAME_URL) {
         await search.getByRole("button",{name:/Machines.*Page/}).first().click();
         await p.locator(".machine-row").first().click();
         await p.getByRole("button",{name:"Add a project"}).waitFor();
+        await p.locator(".machine-row").filter({hasText:"attic"}).getByText(/No answer since \d+:\d+/).waitFor();
         await shot("machines");
         await p.evaluate(()=>window.disconnectFixture("updated"));
         await p.getByRole("button",{name:"Reload",exact:true}).waitFor();

@@ -456,6 +456,7 @@ export interface Places {
   machines: {
     name: string;
     state: "ok" | "connecting" | "offline" | "old";
+    offline_since?: number;
     /** `id` is opaque; a worktree's name is "" for the main checkout */
     projects: { id: string; name: string; worktrees: { name: string; branch: string }[] }[];
     agents: Agent[];
