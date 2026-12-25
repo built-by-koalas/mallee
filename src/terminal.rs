@@ -50,9 +50,14 @@ pub struct Shared {
 }
 
 pub(crate) fn create(cwd: &Path, key: &str) -> Result<(), String> {
-    create_program(cwd, key, &[])
+    create_program(cwd, key, &[], None)
 }
-fn create_program(cwd: &Path, key: &str, program: &[String]) -> Result<(), String> {
+fn create_program(
+    cwd: &Path,
+    key: &str,
+    program: &[String],
+    provider: Option<&str>,
+) -> Result<(), String> {
     target(key)?;
     let name = format!("tab-{key}");
     let folder = cwd.to_str().ok_or("Invalid folder.")?;
@@ -108,15 +113,8 @@ fn create_program(cwd: &Path, key: &str, program: &[String]) -> Result<(), Strin
             6..6,
             std::iter::once("/usr/bin/env").chain(program.iter().map(String::as_str)),
         );
-        if matches!(first.as_str(), "claude" | "codex" | "pi") {
-            args.extend([
-                ";",
-                "set-option",
-                "-t",
-                &name,
-                "@mallee_provider",
-                first.as_str(),
-            ]);
+        if let Some(provider) = provider {
+            args.extend([";", "set-option", "-t", &name, "@mallee_provider", provider]);
         }
     }
     tmux(&socket(cwd)?, &args).map(|_| ())
@@ -126,8 +124,19 @@ pub fn new_tab(cwd: &Path) -> Result<Shared, String> {
     launch(cwd, &[])
 }
 pub fn launch(cwd: &Path, program: &[String]) -> Result<Shared, String> {
+    let provider = program
+        .first()
+        .map(String::as_str)
+        .filter(|p| crate::agents::AGENTS.contains(p));
+    launch_as(cwd, program, provider)
+}
+pub(crate) fn launch_as(
+    cwd: &Path,
+    program: &[String],
+    provider: Option<&str>,
+) -> Result<Shared, String> {
     let id = crate::local_http::key()?;
-    create_program(cwd, &id, program)?;
+    create_program(cwd, &id, program, provider)?;
     list(cwd)?
         .into_iter()
         .find(|t| t.id == id)

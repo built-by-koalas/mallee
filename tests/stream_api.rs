@@ -330,7 +330,32 @@ fn live_gatherly_reconnect() {
             let mut notices = Peer::open(&info);
             let n = notices.sub("notifications", Value::Null);
             assert_eq!(n["updates"][0]["data"][0]["key"], run["ask"]["key"]);
-            eprintln!("matching preview frames {frames:?}, decision confirmed");
+            // This disposable workflow only saves the copy locally.
+            let decision =
+                json!({"op":"decide","app":"gatherly","key":run["ask"]["key"],"pick":"approve"});
+            let finished = driver.call("call", decision.clone());
+            assert_eq!(finished["state"]["kind"], "finished", "{finished}");
+            for observer in [&mut a, &mut b] {
+                loop {
+                    let event = observer.next();
+                    let current = &event["params"]["updates"][0]["data"][0]["state"]["records"][0]
+                        ["runs"][0]["run"];
+                    if current["state"]["kind"] == "finished" {
+                        assert_eq!(current["id"], run["id"]);
+                        assert!(current["ask"].is_null());
+                        break;
+                    }
+                }
+            }
+            assert_eq!(notices.next()["params"]["updates"][0]["data"], json!([]));
+            driver
+                .0
+                .send(Message::text(request("call", decision).to_string()))
+                .unwrap();
+            assert_eq!(driver.next()["error"]["code"], -32000);
+            eprintln!(
+                "matching preview frames {frames:?}, saved, observers finished, duplicate refused"
+            );
             break;
         }
     }
@@ -444,4 +469,33 @@ fn standalone_agent_prompt_points_to_live_tab() {
     assert_eq!(prompt["options"], json!(["Red", "Blue"]));
     driver.terminal(json!({"op":"terminate","tab":tab["id"]}));
     assert_eq!(observer.next()["params"]["updates"][0]["data"], json!([]));
+}
+
+#[test]
+fn workspace_observer_can_refresh_documents_without_polling() {
+    let h = Host::start("--ws", false);
+    let info = h.next();
+    let mut a = Peer::open(&info);
+    let mut b = Peer::open(&info);
+    let first = b.sub("workspace", Value::Null);
+    let old = &first["updates"][0]["data"]["documents"];
+    assert!(old.is_string());
+    a.call(
+        "call",
+        json!({"op":"note","action":{"op":"write","slug":"shared","base":0,"body":"available"}}),
+    );
+    loop {
+        let next = b.next();
+        if next["params"]["updates"][0]["data"]["documents"]
+            .as_str()
+            .is_some_and(|d| old != d)
+        {
+            break;
+        }
+    }
+    let read = b.call(
+        "call",
+        json!({"op":"note","action":{"op":"read","slug":"shared","peek":true}}),
+    );
+    assert_eq!(read["note"]["body"], "available", "{read}");
 }

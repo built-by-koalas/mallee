@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod added;
 pub mod terminal;
+pub mod desk;
 pub(crate) use added::BIG as FILE_LIMIT;
 mod folders;
 mod words;
@@ -448,9 +449,9 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 }
 
 /// Every call the page can make, by its name in `wire.ts` (and `find/calls.ts`, a part of it). One that isn't here is refused.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Call { Terminals, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
+pub enum Call { Terminals, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
     StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File }
 
@@ -804,25 +805,29 @@ impl Server {
         if len > added::BIG { return no(413, refused(&format!("Too big: at most {} MB.", added::BIG >> 20), "big")); }
         if self.stopping.load(SeqCst) { return no(409, refused(STOPPED, "stream")); }
         let (thread, name, window) = (http::unescape(r.header("x-mallee-thread")), http::unescape(r.header("x-mallee-name")), r.header("x-mallee-stream").to_owned());
-        // a thread that isn't there yet has only its box. Any other is the one this window has, and its agent can read what lies here
-        if thread != "new" {
-            let Some(stream) = self.streams.lock().unwrap().get(&window).cloned() else { return no(409, lost()) };
-            let its = stream.thread.lock().unwrap().clone();
-            if !its.is_some_and(|its| self.same(&its, &thread)) { return no(409, refused("That thread isn't open here any more.", "gone")); }
-            let (agent, pane) = self.runs_pane(&stream, &thread);
-            if let Some(why) = no_files_for(self.takes_now(), &agent, pane.as_deref()) { return no(409, refused(&why, "unsupported")); }
-            let told = stream.ask("here", json!({"thread": thread}), None, false);
-            if told.get("error").is_some() { return no(409, told); }
-        }
-        self.words.cleans();
-        let told = self.words.added.receive(&name, len, |to| r.body_into(to, added::SLOW)).and_then(|file| {
-            let may = |now: &str| if self.elsewhere(&thread, now, &window) { Err(refused("Another window has this thread now. The file wasn't kept.", "changed")) } else { Ok(()) };
-            self.words.adds(&thread, &file, &may).map(|()| file)
-        });
+        let told = self.receive_file(thread, name, window, len, |to| r.body_into(to, added::SLOW));
         match told {
             Ok(file) => http::reply(socket, 200, HEADERS, &json!({"result": file})),
             Err(why) => no(409, why),
         }
+    }
+
+    fn receive_file(&self, thread:String, name:String, window:String, len:u64, body:impl FnOnce(&mut std::fs::File)->std::io::Result<()>) -> Result<added::Added,Value> {
+        // a thread that isn't there yet has only its box. Any other is the one this window has, and its agent can read what lies here
+        if thread != "new" {
+            let Some(stream) = self.streams.lock().unwrap().get(&window).cloned() else { return Err(lost()) };
+            let its = stream.thread.lock().unwrap().clone();
+            if !its.is_some_and(|its| self.same(&its, &thread)) { return Err(refused("That thread isn't open here any more.", "gone")); }
+            let (agent, pane) = self.runs_pane(&stream, &thread);
+            if let Some(why) = no_files_for(self.takes_now(), &agent, pane.as_deref()) { return Err(refused(&why, "unsupported")); }
+            let told = stream.ask("here", json!({"thread": thread}), None, false);
+            if told.get("error").is_some() { return Err(told); }
+        }
+        self.words.cleans();
+        self.words.added.receive(&name, len, body).and_then(|file| {
+            let may = |now: &str| if self.elsewhere(&thread, now, &window) { Err(refused("Another window has this thread now. The file wasn't kept.", "changed")) } else { Ok(()) };
+            self.words.adds(&thread, &file, &may).map(|()| file)
+        })
     }
 
     fn takes_now(&self) -> Option<&'static [&'static str]> { self.adds.then_some(self.takes) }
@@ -1326,7 +1331,7 @@ impl Server {
                 // (tried again by itself it would be refused for ever)
                 Err(json!({"event": "over", "code": "windows", "error": format!("Mallee is open in {WINDOWS} windows already. Close one of them first.")}))
             } else {
-                begin(tab, self.takes_now()).map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
+                begin(tab, self.takes_now(), None).map(|(child, stream)| { streams.insert(name.clone(), stream.clone()); (child, stream) }).map_err(|e| json!({"event": "over", "error": format!("Mallee could not start: {e}")}))
             }
         };
         let (mut child, stream) = match started {
@@ -1391,11 +1396,13 @@ impl Server {
     }
 }
 
-fn begin(tab: &str, takes: Option<&'static [&'static str]>) -> Result<(Child, Arc<Stream>), String> {
+fn begin(tab: &str, takes: Option<&'static [&'static str]>, root: Option<&std::path::Path>) -> Result<(Child, Arc<Stream>), String> {
     let exe = crate::executable().map_err(|e| e.to_string())?;
     // in a group of its own: ⌃C at the terminal, or closing it, ends `mallee web`, and the child by its stdin, once words
     // on their way are said. In the terminal's group they could stay half typed
-    let mut child = Command::new(exe).args(["connect", "--koala", "--sessions", "--web"]).process_group(0)
+    let mut command = Command::new(exe);
+    if let Some(root) = root { command.current_dir(root); }
+    let mut child = command.args(["connect", "--koala", "--sessions", "--web"]).process_group(0)
         // (`mallee web` can be started over ssh itself: its child is this computer's browser's all the same)
         .env_remove("SSH_CONNECTION").env_remove("SSH_ORIGINAL_COMMAND")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
@@ -1509,7 +1516,13 @@ fn layout_told(source: &str, write: &str) -> Value {
 
 /// All the child says, until it ends or nobody takes it.
 fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>) {
+    hear_with(stream, out, name, words, send, false)
+}
+
+fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>, headless: bool) {
     let send = Arc::new(send);
+    // An API caller waiting for a reply cannot drain its own queue. Disconnect on overflow.
+    let offer = |line| if headless { send.try_send(line).is_ok() } else { send.send(line).is_ok() };
     let mut out = BufReader::new(out);
     let mut line = String::new();
     let mut first = true;
@@ -1533,7 +1546,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             let file = |name: &str| std::fs::read_to_string(crate::config_file(name)).unwrap_or_default();
             hello["layout"] = layout_told(&file("tui.toml"), &file("write"));
             // only this computer's threads
-            if send.send(hello.to_string()).is_err() || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
+            if !offer(hello.to_string()) || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
             continue;
         }
         let Ok(head) = serde_json::from_str::<Line>(&line) else { continue };
@@ -1609,7 +1622,7 @@ fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::
             }
             _ => continue,
         };
-        if send.send(told).is_err() { return; }
+        if !offer(told) { return; }
     }
 }
 

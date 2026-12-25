@@ -22,6 +22,7 @@ mod remote;
 mod roster;
 mod share;
 pub mod ui;
+pub mod team;
 pub use envelope::SignedCheckpoint;
 pub use membership::Membership;
 pub use roster::{Prompt, Roster, recover};

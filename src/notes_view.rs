@@ -179,7 +179,7 @@ pub fn changes(title: &str, summary: &str, body: &str, now: &Note) -> Vec<Passag
 /// Tracks `notes.db`, `notes.db-wal`, the open note's file, and the sorted listing of `.md` files
 /// (name, modified time, size) without the folder's own mtime — SQLite updates the folder's mtime
 /// whenever it touches `-wal`/`-shm` during a read.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Stamp {
     db: Option<(SystemTime, u64)>,
     wal: Option<(SystemTime, u64)>,
@@ -191,7 +191,7 @@ fn file_stamp(path: PathBuf) -> Option<(SystemTime, u64)> {
     std::fs::symlink_metadata(path).and_then(|m| Ok((m.modified()?, m.len()))).ok()
 }
 
-fn list_md_stamps(dir: &Path) -> Vec<(String, Option<SystemTime>, u64)> {
+fn list_md_stamps(dir: &Path, suffix: &str) -> Vec<(String, Option<SystemTime>, u64)> {
     let mut found = Vec::new();
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
@@ -205,7 +205,7 @@ fn list_md_stamps(dir: &Path) -> Vec<(String, Option<SystemTime>, u64)> {
             let next = rel.join(&name);
             if kind.is_dir() {
                 stack.push(next);
-            } else if kind.is_file() && name.ends_with(".md") {
+            } else if kind.is_file() && name.ends_with(suffix) {
                 let meta = std::fs::symlink_metadata(entry.path()).ok();
                 let (mtime, len) = meta.map_or((None, 0), |m| (m.modified().ok(), m.len()));
                 found.push((next.to_string_lossy().into_owned(), mtime, len));
@@ -218,11 +218,15 @@ fn list_md_stamps(dir: &Path) -> Vec<(String, Option<SystemTime>, u64)> {
 
 /// Changes when the notes do. Take while `Notes` is closed (before or after opening, never within).
 pub fn stamp(dir: &Path, slug: Option<&str>) -> Stamp {
+    document_stamp(dir, slug, "notes.db", ".md")
+}
+
+pub(crate) fn document_stamp(dir: &Path, slug: Option<&str>, db: &str, suffix: &str) -> Stamp {
     Stamp {
-        db: file_stamp(dir.join("notes.db")),
-        wal: file_stamp(dir.join("notes.db-wal")),
-        open: slug.and_then(|s| file_stamp(dir.join(format!("{s}.md")))),
-        md_files: list_md_stamps(dir),
+        db: file_stamp(dir.join(db)),
+        wal: file_stamp(dir.join(format!("{db}-wal"))),
+        open: slug.and_then(|s| file_stamp(dir.join(format!("{s}{suffix}")))),
+        md_files: list_md_stamps(dir, suffix),
     }
 }
 

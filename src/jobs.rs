@@ -111,7 +111,7 @@ fn find(wt: &str, name: &str) -> Result<Job, String> {
         .ok_or_else(|| format!("no job named {name} in {wt}"))
 }
 
-fn current(wt: &str, name: &str, run_id: Option<&str>) -> Result<Job, String> {
+pub(crate) fn current(wt: &str, name: &str, run_id: Option<&str>) -> Result<Job, String> {
     let job = find(wt, name)?;
     if run_id.is_some_and(|id| id != job.run.id) {
         return Err(format!("{name} was replaced. Check mallee jobs again"));
@@ -128,7 +128,7 @@ pub fn stop(wt: &str, name: &str, run_id: Option<&str>) -> Result<(), String> {
     apply(&j, &format!("send-keys -t {} C-c", j.pane))
 }
 
-fn history(job: &Job) -> Result<Vec<Job>, String> {
+pub(crate) fn history(job: &Job) -> Result<Vec<Job>, String> {
     let snapshot = tmux::run(&["display-message", "-p", "-t", &job.pane, "#{@mallee_job}\t#{@mallee_history}"])?;
     let (tag, old) = snapshot.split_once('\t').ok_or("job no longer available")?;
     if serde_json::from_str::<Run>(tag).ok().as_ref() != Some(&job.run) {

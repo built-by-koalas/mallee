@@ -8,8 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX: u64 = 12 * 1024 * 1024;
-
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Subscribe {
@@ -153,6 +151,19 @@ impl Session {
                     "changes",
                     json!({"position":batch.position,"reset":batch.reset,"updates":updates}),
                 ))?;
+            }
+        }
+        if let Some(desk) = &mut self.backend.desk {
+            for _ in 0..16 {
+                match desk.next(0) {
+                    Ok(Some(line)) => send(event("desk", line))?,
+                    Ok(None) => break,
+                    Err(message) => {
+                        self.backend.desk = None;
+                        send(event("desk", json!({"event":"over","error":message})))?;
+                        break;
+                    }
+                }
             }
         }
         let mut closed = vec![];

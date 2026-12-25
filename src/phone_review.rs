@@ -264,7 +264,7 @@ pub(crate) fn picture(folder: &str, path: &str, before: bool) -> Result<Value, S
     })
 }
 
-fn open_checked(root: &Path, path: &str) -> Result<(std::fs::File, u64, String), String> {
+pub(crate) fn open_checked(root: &Path, path: &str) -> Result<(std::fs::File, u64, String), String> {
     use rustix::fs::{Mode, OFlags};
     use std::os::unix::fs::MetadataExt;
     use std::path::Component;

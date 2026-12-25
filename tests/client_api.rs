@@ -16,25 +16,29 @@ impl Drop for Client {
 }
 impl Client {
     fn new(root: &Path) -> Self {
+        Self::at(root, root)
+    }
+    fn at(root: &Path, home: &Path) -> Self {
         let mut c = Command::new(env!("CARGO_BIN_EXE_mallee"))
             .arg("api")
             .current_dir(root)
-            .env("HOME", root)
-            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
-            .env("CODEX_HOME", root.join(".codex"))
+            .env("HOME", home)
+            .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+            .env("CODEX_HOME", home.join(".codex"))
             .env(
                 "PATH",
                 std::env::join_paths(
-                    std::iter::once(root.to_owned())
+                    [home.to_owned(), home.join("bin")]
+                        .into_iter()
                         .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
                 )
                 .unwrap(),
             )
             .env("SHELL", "/bin/sh")
-            .env("XDG_CONFIG_HOME", root)
-            .env("XDG_DATA_HOME", root)
-            .env("MALLEE_MUX_TMUX_SOCKET", root.join("private"))
-            .env("TMUX_TMPDIR", root)
+            .env("XDG_CONFIG_HOME", home)
+            .env("XDG_DATA_HOME", home)
+            .env("MALLEE_MUX_TMUX_SOCKET", home.join("private"))
+            .env("TMUX_TMPDIR", home)
             .env_remove("TMUX")
             .env_remove("TMUX_PANE")
             .stdout(Stdio::piped())
@@ -221,7 +225,7 @@ fn standalone_transcript_and_provider_resume() {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    let log = root.join(".claude/projects").join(slug);
+    let log = root.join("mallee/accounts/claude/work/projects").join(slug);
     std::fs::create_dir_all(&log).unwrap();
     let id = "917280ba-a850-45d3-950b-5943e1436548";
     let turn = json!({"sessionId":id,"type":"user","timestamp":"2026-12-10T10:00:00Z","cwd":root,"message":{"role":"user","content":"outside the app"}});
@@ -229,7 +233,7 @@ fn standalone_transcript_and_provider_resume() {
     let script = root.join("claude");
     std::fs::write(
         &script,
-        "#!/bin/sh\necho \"fixture $*\"\nexec /bin/sleep 15\n",
+        "#!/bin/sh\necho \"fixture $*\"; echo \"$CLAUDE_CONFIG_DIR\"\nexec /bin/sleep 15\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -242,8 +246,19 @@ fn standalone_transcript_and_provider_resume() {
             .iter()
             .any(|h| h["id"] == id)
     );
+    // A Claude read must not start another provider's session discovery.
+    std::fs::create_dir(root.join("bin")).unwrap();
+    std::fs::create_dir(root.join("opencode")).unwrap();
+    let unrelated = root.join("bin/opencode");
+    std::fs::write(
+        &unrelated,
+        "#!/bin/sh\ntouch \"$HOME/queried-other-provider\"\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&unrelated, std::fs::Permissions::from_mode(0o700)).unwrap();
     let turns = c.call(json!({"op":"thread","agent":"claude","id":id,"cwd":root}));
     assert_eq!(turns[0]["text"], "outside the app");
+    assert!(!root.join("queried-other-provider").exists());
     let tab = c.call(json!({"op":"agent","provider":"claude","model":"sample","resume":id}))["id"]
         .clone();
     let mut screen = Value::Null;
@@ -256,10 +271,690 @@ fn standalone_transcript_and_provider_resume() {
     }
     c.term(json!({"op":"terminate","tab":tab}));
     assert!(
+        screen.as_str().unwrap().contains("/accounts/claude/work"),
+        "{screen}"
+    );
+    let other = root.join(".claude/projects").join(log.file_name().unwrap());
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::copy(
+        log.join(format!("{id}.jsonl")),
+        other.join(format!("{id}.jsonl")),
+    )
+    .unwrap();
+    let duplicate = c.request(json!({"op":"agent","provider":"claude","resume":id}));
+    assert_eq!(
+        duplicate["error"]["message"],
+        "Conversation exists in multiple accounts"
+    );
+    assert!(
         screen
             .as_str()
             .unwrap()
             .contains(&format!("fixture --resume {id} --model sample")),
         "{screen}"
     );
+}
+
+#[test]
+fn desk_uses_the_session_dispatcher_without_http() {
+    let tmp = tempfile::Builder::new()
+        .prefix("desk-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut c = Client::new(&root);
+    let mut desk = |a: Value| c.call(json!({"op":"desk","action":a}));
+    let hello = desk(json!({"op":"connect"}));
+    assert_eq!(hello["event"], "hello");
+    let req = |method: &str, params: Value| json!({"op":"request","method":method,"params":params});
+    let places = desk(req("places", json!({})));
+    assert!(places["result"]["machines"].is_array(), "{places}");
+    assert!(desk(req("folders", json!({})))["result"].is_object());
+    assert!(
+        desk(req(
+            "draft",
+            json!({"thread":"new","text":"Keep this","n":1})
+        ))
+        .get("result")
+        .is_some()
+    );
+    let file = desk(
+        json!({"op":"upload","thread":"new","name":"hello.txt","data":STANDARD.encode("hello")}),
+    );
+    assert_eq!(file["result"]["size"], 5, "{file}");
+    let saved = desk(req("kept", json!({"thread":"new"})));
+    assert_eq!(saved["result"]["draft"], "Keep this");
+    assert_eq!(saved["result"]["files"][0]["id"], file["result"]["id"]);
+    let denied = desk(req("say", json!({"thread":"new","text":"unkeyed"})));
+    assert!(denied.get("error").is_some());
+    assert!(desk(req("apps", json!({})))["result"].is_array());
+    assert!(desk(req("app_draft", json!({})))["result"]["guide"].is_string());
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let added = desk(json!({"op":"upload","thread":"new","name":"sample.png","data":png}));
+    let picture = desk(json!({"op":"picture","id":added["result"]["id"]}));
+    assert_eq!(picture["data"], png);
+    assert_eq!(desk(req("stop", json!({})))["result"], true);
+    assert_eq!(desk(json!({"op":"connect"}))["event"], "hello");
+    desk(json!({"op":"close"}));
+}
+
+#[test]
+fn document_history_links_and_stale_edits() {
+    let tmp = tempfile::Builder::new()
+        .prefix("docs-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut a = Client::new(&root);
+    let mut b = Client::new(&root);
+    for (op, field, content) in [
+        ("note", "body", "A paragraph"),
+        (
+            "design",
+            "html",
+            "<!--\nhome 1440x900 at 0,0\n-->\n<section data-frame=\"home\">A paragraph</section>",
+        ),
+    ] {
+        let create = json!({"op":op,"action":{"op":"write","slug":"first","base":0,field:content}});
+        assert_eq!(a.call(create.clone())["version"], 1);
+        assert!(b.request(create.clone()).get("error").is_some());
+        let mut edit = create;
+        edit["action"]["base"] = json!(1);
+        edit["action"][field] = json!(content.replace("paragraph", "sentence"));
+        assert_eq!(b.call(edit.clone())["version"], 2);
+        assert!(a.request(edit).get("error").is_some());
+        let link = json!({"thread":"test","revision":{"kind":op,"slug":"first","version":1}});
+        a.call(json!({"op":"link","link":link}));
+        assert_eq!(b.call(json!({"op":"artifact","link":link})), content);
+        let id = if op == "note" {
+            b.call(json!({"op":"note","action":{"op":"comment","slug":"first","quote":"sentence","text":"Explain"}}))
+        } else {
+            b.call(json!({"op":"design","action":{"op":"comment","slug":"first","frame":"home","path":[],"tags":[],"base":2,"text":"Explain"}}))
+        };
+        let mut action = |action: Value| a.call(json!({"op":op,"action":action}));
+        assert_eq!(action(json!({"op":"list"}))[0]["slug"], "first");
+        assert_eq!(
+            action(json!({"op":"comments","slug":"first"}))[0]["id"],
+            id["id"]
+        );
+        assert_eq!(
+            action(json!({"op":"search","words":["sentence"]}))[0]["slug"],
+            "first"
+        );
+        assert_eq!(
+            action(json!({"op":"version","slug":"first","version":1}))[field],
+            content
+        );
+        if op == "note" {
+            assert!(action(json!({"op":"unseen"})).is_array());
+            assert_eq!(
+                action(json!({"op":"revert","slug":"first","version":1,"base":2}))["body"],
+                content
+            );
+        } else {
+            action(json!({"op":"editing","slug":"first"}));
+            let reply = action(json!({"op":"reply","slug":"first","id":id["id"],"text":"Updated"}));
+            action(json!({"op":"resolve","id":reply["id"]}));
+            action(
+                json!({"op":"text","slug":"first","frame":"home","path":[],"tags":[],"base":3,"seen":"A sentence","text":"New text"}),
+            );
+            action(
+                json!({"op":"frame","slug":"first","base":4,"name":"extra","width":200,"height":200,"x":1500,"y":0}),
+            );
+        }
+        let read = json!({"op":op,"action":{"op":"read","slug":"first"}});
+        assert_eq!(a.call(read.clone())["comments"][0]["text"], "Explain");
+        a.call(json!({"op":op,"action":{"op":"resolve","id":id["id"]}}));
+        assert_eq!(b.call(read)["comments"], json!([]));
+    }
+}
+
+#[test]
+fn workspace_client_drives_checkout_board_memory_and_job() {
+    let (_tmp, root) = project();
+    let mut c = Client::new(&root);
+    let ws = |a: Value| json!({"op":"workspace","action":a});
+    std::fs::write(root.join("story.txt"), "opening\n").unwrap();
+    assert_eq!(
+        c.call(ws(json!({"op":"file","path":"story.txt"})))[0]["text"],
+        "opening"
+    );
+    assert!(
+        c.request(ws(json!({"op":"file","path":"../story.txt"})))
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(
+        c.call(ws(
+            json!({"op":"diff","path":"story.txt","uncommitted":true})
+        ))[0]["text"],
+        "opening"
+    );
+    let n = c.call(ws(json!({"op":"add_task","what":"check"})));
+    assert_eq!(c.call(ws(json!({"op":"tasks"})))[0]["n"], n);
+    assert!(c.call(ws(json!({"op":"inbox"}))).is_array());
+    assert!(c.call(ws(json!({"op":"edits"}))).is_array());
+    let target = json!({"pane":"%999","pid":1,"provider":"claude","thread":"gone","cwd":root});
+    for op in [
+        "screen",
+        "to_protocol",
+        "to_terminal",
+        "interrupt",
+        "end",
+        "answer",
+        "take_task",
+    ] {
+        let mut a = json!({"op":op,"target":target});
+        if op == "answer" {
+            a["shown"] = json!("gone");
+        }
+        if op == "take_task" {
+            a["n"] = n.clone();
+        }
+        assert_eq!(c.request(ws(a))["error"]["code"], "rejected", "{op}");
+    }
+    let done = ws(json!({"op":"done","n":n,"result":"passed"}));
+    assert_eq!(c.call(done.clone())["done"], true);
+    assert!(c.request(done).get("error").is_some());
+    c.call(ws(
+        json!({"op":"remember","global":false,"fact":"test locally"}),
+    ));
+    let facts = c.call(ws(json!({"op":"memory"})));
+    let forget = ws(json!({"op":"forget","global":false,"expected":facts[0][1]}));
+    c.call(forget.clone());
+    assert!(c.request(forget).get("error").is_some());
+    let target = c.call(ws(json!({"op":"new","branch":"feature"})));
+    let plan = c.call(ws(json!({"op":"removal","target":target})));
+    assert!(
+        c.request(ws(json!({"op":"remove","target":target,"stamp":"wrong"})))
+            .get("error")
+            .is_some()
+    );
+    assert!(Path::new(target.as_str().unwrap()).is_dir());
+    c.call(ws(
+        json!({"op":"remove","target":target,"stamp":plan["stamp"]}),
+    ));
+    assert!(!Path::new(target.as_str().unwrap()).exists());
+    let j = c.call(ws(
+        json!({"op":"launch","name":"check","argv":["printf","job-output"]}),
+    ));
+    let job = |op: &str| ws(json!({"op":op,"name":"check","run":j["id"]}));
+    assert!(
+        c.request(ws(json!({"op":"stop","name":"check","run":"old"})))
+            .get("error")
+            .is_some()
+    );
+    for _ in 0..50 {
+        if c.call(job("logs")).to_string().contains("job-output") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(c.call(job("logs")).to_string().contains("job-output"));
+    assert!(c.call(job("history")).is_array());
+    c.call(job("clear"));
+    assert_eq!(c.call(ws(json!({"op":"jobs"}))), json!([]));
+}
+
+fn project() -> (tempfile::TempDir, std::path::PathBuf) {
+    let tmp = tempfile::Builder::new()
+        .prefix("ma-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec![
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    (tmp, root)
+}
+#[test]
+fn review_finding_survives_a_second_client() {
+    let (_tmp, root) = project();
+    std::fs::write(root.join("story.txt"), "Hello\n").unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "story.txt"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut c = Client::new(&root);
+    use std::os::unix::fs::PermissionsExt;
+    let gh = root.join("gh");
+    std::fs::write(&gh, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(gh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let opened = c.call(json!({"op":"review","action":{"op":"open","target":"worktree"}}));
+    let review = |a: Value| json!({"op":"review","slug":opened["slug"],"action":a});
+    c.call(review(
+        json!({"op":"add","finding":{"file":"story.txt","line":1,"body":"question: greeting?"}}),
+    ));
+    let mut other = Client::new(&root);
+    let state = other.call(review(json!({"op":"state"})));
+    let id = &state["threads"][0]["id"];
+    assert!(id.is_string(), "{state}");
+    for action in [
+        json!({"op":"file","path":"story.txt"}),
+        json!({"op":"propose_path"}),
+        json!({"op":"set_path","stops":[{"file":"story.txt","line":1,"why":"Start here"}]}),
+        json!({"op":"read","path":"story.txt"}),
+        json!({"op":"set_summary","words":"Greeting"}),
+        json!({"op":"learn","text":"Keep the greeting short"}),
+        json!({"op":"rules"}),
+        json!({"op":"pass"}),
+        json!({"op":"verdict","verdict":"comment"}),
+        json!({"op":"resolve","id":id}),
+        json!({"op":"reopen","id":id}),
+    ] {
+        other.call(review(action));
+    }
+    other.call(review(json!({"op":"reply","id":id,"words":"Yes"})));
+    for action in [
+        json!({"op":"prs"}),
+        json!({"op":"base"}),
+        json!({"op":"description"}),
+        json!({"op":"pull"}),
+        json!({"op":"submit"}),
+        json!({"op":"fix","ids":["missing"]}),
+        json!({"op":"gate","name":"missing","state":"bad","why":"fixture"}),
+        json!({"op":"check","id":"missing"}),
+        json!({"op":"evidence","id":"missing"}),
+        json!({"op":"retype","id":"missing","kind":"question"}),
+        json!({"op":"wontfix","id":"missing","why":"fixture"}),
+        json!({"op":"apply","id":"missing"}),
+        json!({"op":"address","id":"missing","what":"fixture"}),
+        json!({"op":"send_back","id":"missing","why":"fixture"}),
+    ] {
+        let reply = c.request(review(action.clone()));
+        if !matches!(action["op"].as_str(), Some("prs" | "base" | "description")) {
+            assert_eq!(reply["error"]["code"], "rejected", "{action}: {reply}");
+        }
+    }
+    let state = c.call(review(json!({"op":"state"})));
+    assert_eq!(state["threads"][0]["posts"].as_array().unwrap().len(), 2);
+    assert!(
+        c.request(review(json!({"op":"reply","id":"missing","words":"oops"})))
+            .get("error")
+            .is_some()
+    );
+}
+
+#[test]
+fn team_routing_validates_before_loading_a_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = Client::new(tmp.path());
+    assert_eq!(
+        c.call(json!({"op":"team","action":{"op":"remotes"}})),
+        json!([])
+    );
+    assert_eq!(
+        c.request(json!({"op":"team","action":{"op":"threads"}}))["error"]["code"],
+        "rejected"
+    );
+    for (log, a) in [
+        ("invalid", json!({"op":"show"})),
+        (
+            "invalid",
+            json!({"op":"post","body":"fixture","code":"unapproved"}),
+        ),
+        ("invalid", json!({"op":"review","body":"fixture"})),
+        ("invalid", json!({"op":"drafts"})),
+        ("invalid", json!({"op":"drop","id":"fixture"})),
+        ("invalid", json!({"op":"handoff","seq":1,"agent":"claude"})),
+        ("invalid", json!({"op":"sync"})),
+        ("invalid", json!({"op":"presence"})),
+        ("invalid", json!({"op":"membership"})),
+        ("org/thread", json!({"op":"confirm","epoch":1,"head":""})),
+        ("org/thread", json!({"op":"admit","codes":["--remote"]})),
+    ] {
+        let v = c.request(json!({"op":"team","log":log,"action":a}));
+        assert_eq!(v["error"]["code"], "rejected", "{v}");
+    }
+}
+
+#[test]
+fn layout_round_trip_uses_native_validation_and_undo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = Client::new(tmp.path());
+    let ws = |a: Value| json!({"op":"workspace","action":a});
+    let layout = ws(json!({"op":"layout"}));
+    let before = c.call(layout.clone());
+    let save = |n: &str| ws(json!({"op":"save_layout","settings":{"sidebar-width":n}}));
+    assert!(c.request(save("8")).get("error").is_some());
+    assert_eq!(c.call(layout.clone()), before);
+    c.call(save("43"));
+    assert!(
+        c.call(layout.clone())
+            .as_str()
+            .unwrap()
+            .contains("sidebar-width = 43")
+    );
+    c.call(ws(json!({"op":"undo_layout"})));
+    assert_eq!(c.call(layout), before);
+    assert!(
+        c.call(ws(json!({"op":"keys"})))
+            .as_str()
+            .unwrap()
+            .contains("[sidebar]")
+    );
+}
+
+#[test]
+fn stack_and_worktree_names_use_the_same_repository() {
+    let (_tmp, root) = project();
+    let mut c = Client::at(&root, root.parent().unwrap());
+    let ws = |a: Value| json!({"op":"workspace","action":a});
+    let context = c.call(ws(json!({"op":"new_context","branch":"next"})));
+    assert_eq!(context["branch"], "next");
+    assert!(
+        c.request(ws(json!({"op":"new","branch":"next","with":"unknown"})))
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(c.call(ws(json!({"op":"remote_worktrees"}))), json!([]));
+    c.call(ws(
+        json!({"op":"rename_tree","target":root,"label":"Example"}),
+    ));
+    assert_eq!(c.call(ws(json!({"op":"worktrees"})))[0]["label"], "Example");
+    c.call(ws(json!({"op":"layer","name":"next"})));
+    let layers = c.call(ws(json!({"op":"stack"})));
+    assert!(
+        layers
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["current"] == true && x["branch"] == "next"),
+        "{layers}"
+    );
+    assert!(
+        c.request(ws(json!({"op":"checkout","branch":"--help"})))
+            .get("error")
+            .is_some()
+    );
+    c.call(ws(json!({"op":"pr_lines"})));
+    c.call(ws(json!({"op":"restack"})));
+    c.call(ws(json!({"op":"checkout","branch":"main"})));
+    c.call(ws(json!({"op":"unstack","branch":"next"})));
+    c.call(ws(json!({"op":"prefix","prefix":"topic"})));
+}
+
+#[test]
+fn machine_routes_use_the_selected_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, root) = project();
+    let ssh = root.join("ssh");
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\ncase \"$*\" in *worktrees*) echo '[{}]';; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut c = Client::new(&root);
+    let mut ws = |a: Value| c.call(json!({"op":"workspace","action":a}));
+    ws(json!({"op":"machine_add","name":"fixture","ssh":"fixture.invalid"}));
+    assert_eq!(ws(json!({"op":"machines"}))[0]["name"], "fixture");
+    ws(json!({"op":"map","name":"fixture","path":"/shop"}));
+    assert_eq!(ws(json!({"op":"location","name":"fixture"})), "/shop");
+    ws(json!({"op":"map","name":"fixture","path":null}));
+    ws(json!({"op":"machine_remove","name":"fixture"}));
+    assert_eq!(ws(json!({"op":"machines"})), json!([]));
+}
+
+#[test]
+fn personal_tools_use_private_state_and_a_real_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, root) = project();
+    let mut c = Client::new(&root);
+    let ws = |a: Value| json!({"op":"workspace","action":a});
+    assert!(c.call(ws(json!({"op":"hooks"})))["entries"].is_array());
+    assert_eq!(
+        c.call(ws(json!({"op":"private_drafts","thread":""}))),
+        json!([])
+    );
+    use sha2::{Digest, Sha256};
+    let dir = root.join("mallee/terminal-drafts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let name: String = Sha256::digest(format!("{}\0c1", root.display()).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let draft = dir.join(name);
+    std::fs::write(&draft, br#"["private",[]]"#).unwrap();
+    let active = std::fs::File::open(&draft).unwrap();
+    active.try_lock().unwrap();
+    let recover = ws(json!({"op":"private_drafts","thread":"c1"}));
+    assert_eq!(c.call(recover.clone()), json!([]));
+    drop(active);
+    assert_eq!(c.call(recover)[0]["text"], "private");
+    assert!(draft.exists());
+    assert!(
+        c.request(ws(json!({"op":"helper","agent":"claude","task":"--new"})))
+            .get("error")
+            .is_some()
+    );
+    assert!(
+        c.request(ws(json!({"op":"recap","agent":"claude","id":"absent"})))
+            .get("error")
+            .is_some()
+    );
+    let popups = root.join(".mallee/popups");
+    std::fs::create_dir_all(&popups).unwrap();
+    let path = popups.join("example");
+    std::fs::write(&path, "#!/bin/sh\necho popup-ready\nexec /bin/sleep 12\n").unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        c.call(ws(json!({"op":"popups"})))
+            .as_str()
+            .unwrap()
+            .contains("example")
+    );
+    let tab = c.call(ws(json!({"op":"popup","name":"example"})))["id"].clone();
+    let mut ready = false;
+    for _ in 0..50 {
+        if c.term(json!({"op":"screen","tab":tab}))
+            .to_string()
+            .contains("popup-ready")
+        {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    c.term(json!({"op":"terminate","tab":tab}));
+    assert!(ready);
+}
+
+#[test]
+fn every_web_method_reaches_the_desk_dispatcher() {
+    let (_dir, root) = project();
+    // Never let discovery or a quota refresh reach a signed-in CLI.
+    for name in ["claude", "pi", "codex", "grok", "opencode", "agy", "gh"] {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut client = Client::new(&root);
+    client.call(json!({"op":"desk","action":{"op":"connect"}}));
+    let mut count = 0;
+    for (source, interface) in [
+        (include_str!("../web/src/wire.ts"), "Calls"),
+        (include_str!("../web/src/find/calls.ts"), "FindCalls"),
+        (include_str!("../web/src/back/calls.ts"), "BackCalls"),
+        (include_str!("../web/src/stop/calls.ts"), "StopCalls"),
+    ] {
+        let (_, body) = source
+            .split_once(&format!("export interface {interface} "))
+            .unwrap();
+        for line in body.lines().take_while(|l| !l.starts_with('}')) {
+            let Some((method, _)) = line.strip_prefix("  ").and_then(|l| l.split_once(':')) else {
+                continue;
+            };
+            if method.is_empty() || !method.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+                continue;
+            }
+            let params = match method {
+                "visible" => json!({"visible":true}),
+                "usage" => json!({"days":7,"by":[]}),
+                "search" => json!({"words":"fixture"}),
+                "kept" => json!({"thread":"new"}),
+                "draft" => json!({"thread":"new","text":"fixture","n":1}),
+                _ => json!({}),
+            };
+            let answer = client.call(json!({"op":"desk","action":{"op":"request","method":method,
+                "params":params,"key":format!("fixture-{count}")}}));
+            assert!(
+                answer.get("result").is_some() || answer["error"].is_string(),
+                "{method}: {answer}"
+            );
+            assert_ne!(
+                answer["error"], "Mallee in the browser can't do that yet.",
+                "{method}: {answer}"
+            );
+            if matches!(
+                method,
+                "home"
+                    | "places"
+                    | "folders"
+                    | "visible"
+                    | "kept"
+                    | "draft"
+                    | "apps"
+                    | "app_draft"
+                    | "factory_runs"
+                    | "usage_decisions"
+                    | "back_look"
+                    | "stop_look"
+                    | "search"
+                    | "stop"
+            ) {
+                assert!(answer.get("result").is_some(), "{method}: {answer}");
+            }
+            if method == "stop" {
+                client.call(json!({"op":"desk","action":{"op":"connect"}}));
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 58);
+}
+
+#[test]
+fn all_driver_providers_get_a_named_standalone_tab() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::Builder::new()
+        .prefix("ma-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let mut c = Client::new(&root);
+    for &provider in mallee::agents::AGENTS {
+        let script = root.join(provider);
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho \"$0 $* $OPENCODE_CONFIG_CONTENT\"\nexec /bin/sleep 15\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tab = c.call(json!({"op":"agent","provider":provider,"model":"test-model"}));
+        let mut screen = String::new();
+        for _ in 0..40 {
+            screen = c.term(json!({"op":"screen","tab":tab["id"]})).to_string();
+            if screen.contains("test-model") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        c.term(json!({"op":"terminate","tab":tab["id"]}));
+        assert_eq!(tab["provider"], provider);
+        assert!(screen.contains("test-model"), "{provider}: {screen}");
+        if provider == "codex" {
+            assert!(screen.contains("--no-daemon -m test-model"), "{screen}");
+        }
+    }
+    assert!(
+        c.request(json!({"op":"agent","provider":"unlisted"}))
+            .get("error")
+            .is_some()
+    );
+}
+
+#[test]
+fn desk_and_native_terminal_share_the_open_threads_tab() {
+    let (_tmp, root) = project();
+    let slug: String = root
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let home = root.parent().unwrap();
+    let dir = home.join(".claude/projects").join(slug);
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = json!({"type":"user","cwd":root,"sessionId":"c1","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"Read the plan"}});
+    std::fs::write(dir.join("c1.jsonl"), format!("{line}\n")).unwrap();
+    let mut a = Client::at(&root, home);
+    let mut b = Client::at(&root, home);
+    let mut desk = |action: Value| a.call(json!({"op":"desk","action":action}));
+    desk(json!({"op":"connect"}));
+    let request =
+        |method: &str, params: Value| json!({"op":"request","method":method,"params":params});
+    let t = "claude:c1";
+    for _ in 0..32 {
+        let ev = desk(json!({"op":"next","wait_ms":400}));
+        if ev["event"] == "home"
+            && ev["threads"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|item| item["thread"] == t))
+        {
+            break;
+        }
+    }
+    let opened = desk(request("open", json!({"thread":t})));
+    assert_eq!(opened["result"], true, "{opened}");
+    let mut ready = false;
+    for _ in 0..40 {
+        let event = desk(json!({"op":"next","wait_ms":250}));
+        if event["event"] == "state" && event["thread"] == t {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready);
+    assert_eq!(desk(request("read", json!({"thread":t})))["result"], true);
+    let mut create = request("terminal_tab", json!({"thread":t,"op":"create"}));
+    create["key"] = json!("create-test-tab");
+    let tabs = desk(create.clone());
+    let id = tabs["result"][0]["id"].clone();
+    assert!(id.is_string(), "{tabs}");
+    let repeat = desk(create);
+    let native = b.term(json!({"op":"screen","tab":id}));
+    let mut end = request("terminal_tab", json!({"thread":t,"op":"end","tab":id}));
+    end["key"] = json!("close-test-tab");
+    let closed = desk(end);
+    assert_eq!(closed["result"], json!([]), "{closed}");
+    assert_eq!(repeat, tabs);
+    assert!(native.is_string());
+    assert_eq!(desk(request("home", json!({})))["result"], true);
+    desk(json!({"op":"close"}));
 }

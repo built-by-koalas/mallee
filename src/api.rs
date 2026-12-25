@@ -11,11 +11,22 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl ToString) -> String {
     e.to_string()
 }
+pub mod documents;
+pub mod review;
 pub mod rpc;
 pub mod stream;
+pub mod workspace;
 pub const VERSION: u32 = 1;
+// A 20 MiB attachment needs 26.7 MiB as base64 plus its envelope.
+const MAX: u64 = 28 * 1024 * 1024;
 const METHODS: &[&str] = &[
     "hello",
+    "desk",
+    "workspace",
+    "review",
+    "team",
+    "note",
+    "design",
     "sync",
     "files",
     "thread",
@@ -43,6 +54,28 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Hello,
+    Team {
+        log: Option<String>,
+        action: crate::relay::team::Action,
+    },
+    Review {
+        slug: Option<String>,
+        action: review::Action,
+    },
+    Workspace {
+        action: workspace::Action,
+    },
+    Note {
+        #[serde(default)]
+        mine: bool,
+        action: documents::Note,
+    },
+    Design {
+        action: documents::Design,
+    },
+    Desk {
+        action: crate::web::desk::Action,
+    },
     Files,
     Repository {
         action: Repository,
@@ -218,6 +251,10 @@ pub struct Workspace {
     pub threads: Vec<Thread>,
     pub recipients: Vec<PaneTarget>,
     pub tasks: Vec<board::Task>,
+    #[serde(default)]
+    pub jobs: Option<Vec<crate::job::Job>>,
+    #[serde(default)]
+    pub documents: String,
     pub runs: Vec<factory::Run>,
     pub links: Vec<artifacts::Link>,
     pub terminals: Vec<terminal::Shared>,
@@ -244,6 +281,11 @@ pub struct Changes {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum Reply {
     Hello { methods: Vec<String>, version: u32 },
+    Desk(serde_json::Value),
+    Team(serde_json::Value),
+    Review(serde_json::Value),
+    Workspace(serde_json::Value),
+    Document(serde_json::Value),
     Changes(Box<Changes>),
     Files(Vec<String>),
     Turns(Vec<readers::Turn>),
@@ -281,6 +323,7 @@ pub struct Backend {
     root: PathBuf,
     registry: apps::Registry,
     panes: BTreeMap<String, terminal::Attachment>,
+    desk: Option<crate::web::desk::Desk>,
 }
 fn stamp(value: &impl Serialize) -> Result<String> {
     Ok(crate::notes::hash(&serde_json::to_vec(value).map_err(err)?))
@@ -295,9 +338,14 @@ impl Backend {
             root,
             registry: apps::Registry::open()?,
             panes: BTreeMap::new(),
+            desk: None,
         })
     }
     fn sync(&mut self, old: Cursor) -> Result<Changes> {
+        let panes = recipients(self.root.to_str().ok_or("Invalid workspace path")?);
+        self.snapshot(old, panes.into_iter().map(|(t, _)| t).collect())
+    }
+    fn snapshot(&mut self, old: Cursor, recipients: Vec<PaneTarget>) -> Result<Changes> {
         let mut cursor = Cursor::default();
         let mut apps = vec![];
         for (manifest, state) in self.registry.installed()? {
@@ -354,8 +402,20 @@ impl Backend {
         } else {
             vec![]
         };
+        let dir = artifacts::Store::directory(&self.root)?;
         let workspace = Workspace {
-            recipients: recipients(&root).into_iter().map(|(t, _)| t).collect(),
+            jobs: workspace::jobs_in(&root).ok(),
+            documents: stamp(&(
+                crate::notes::stamp(&dir.join("mallee-notes"), None),
+                crate::notes::stamp(&crate::notes::global_dir(), None),
+                crate::notes_view::document_stamp(
+                    &dir.join("mallee-designs"),
+                    None,
+                    "designs.db",
+                    ".mled",
+                ),
+            ))?,
+            recipients,
             tasks: board::read(&board::file(&root)),
             projects,
             root,
@@ -376,6 +436,18 @@ impl Backend {
     }
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::Desk { action } => Reply::Desk(crate::web::desk::execute(
+                &self.root,
+                &mut self.desk,
+                action,
+            )?),
+            Command::Note { mine, action } => Reply::Document(action.execute(&self.root, mine)?),
+            Command::Design { action } => Reply::Document(action.execute(&self.root)?),
+            Command::Team { log, action } => Reply::Team(action.execute(log)?),
+            Command::Review { slug, action } => {
+                Reply::Review(action.execute(&self.root, slug).map_err(err)?)
+            }
+            Command::Workspace { action } => Reply::Workspace(action.execute(&self.root)?),
             Command::Hello => Reply::Hello {
                 methods: METHODS.iter().map(|s| s.to_string()).collect(),
                 version: VERSION,
@@ -426,7 +498,7 @@ impl Backend {
                 {
                     return Err("Unknown checkout".into());
                 }
-                let c = readers::list_all(&[cwd.clone()])
+                let c = readers::list(&agent, std::slice::from_ref(&cwd))
                     .into_iter()
                     .find(|c| c.id == id && c.agent == agent && c.cwd == cwd)
                     .ok_or("Unknown thread")?;
@@ -479,21 +551,41 @@ impl Backend {
                 model,
                 resume,
             } => {
-                if !matches!(provider.as_str(), "claude" | "codex" | "pi") {
+                if !crate::agents::AGENTS.contains(&provider.as_str()) {
                     return Err("Unsupported standalone provider".into());
                 }
-                let mut argv = if let Some(id) = resume {
+                let mut home = None;
+                let resume = if let Some(id) = resume {
                     let cwd = self.root.to_str().ok_or("Invalid directory")?;
-                    let c = readers::list_all(&[cwd.into()])
+                    let mut matches = readers::list(&provider, &[cwd.into()])
                         .into_iter()
-                        .find(|c| c.agent == provider && c.id == id && c.cwd == cwd)
-                        .ok_or("Unknown local conversation")?;
+                        .filter(|c| c.agent == provider && c.id == id && c.cwd == cwd);
+                    let c = matches.next().ok_or("Unknown local conversation")?;
+                    if matches.next().is_some() {
+                        return Err("Conversation exists in multiple accounts".into());
+                    }
+                    if !c.account.is_empty() {
+                        let variable = match c.agent {
+                            "claude" => "CLAUDE_CONFIG_DIR",
+                            "codex" => "CODEX_HOME",
+                            "pi" => "PI_CODING_AGENT_DIR",
+                            _ => return Err("Unexpected provider account".into()),
+                        };
+                        let (_, dir) = readers::homes(c.agent)
+                            .into_iter()
+                            .find(|(account, dir)| account == &c.account && c.file.starts_with(dir))
+                            .ok_or("Conversation account changed")?;
+                        home = Some(format!(
+                            "{variable}={}",
+                            dir.to_str().ok_or("Invalid account directory")?
+                        ));
+                    }
                     crate::mux::can_resume(&c, &crate::mux::panes(cwd))?;
                     readers::resume(&c)
                 } else {
-                    vec![provider]
+                    Vec::new()
                 };
-                if let Some(model) = model {
+                if let Some(model) = &model {
                     if model.is_empty()
                         || model.starts_with('-')
                         || model.len() > 128
@@ -501,9 +593,21 @@ impl Backend {
                     {
                         return Err("Invalid model".into());
                     }
-                    argv.extend(["--model".to_owned(), model]);
+                    crate::models::allow_with(&crate::models::load()?, &provider, model)?;
                 }
-                Reply::Terminal(terminal::launch(&self.root, &argv)?)
+                let mut argv = mallee_driver::agents::argv(
+                    &provider,
+                    model.as_deref().unwrap_or_default(),
+                    "",
+                    &resume,
+                );
+                if provider == "opencode" {
+                    crate::agents::opencode_ask_allowed(&self.root, &[])?;
+                }
+                if let Some(home) = home {
+                    argv.splice(..0, ["env".into(), home]);
+                }
+                Reply::Terminal(terminal::launch_as(&self.root, &argv, Some(&provider))?)
             }
             Command::Terminal { action } => match action {
                 Terminal::Screen { tab } => Reply::Screen(terminal::screen(&self.root, &tab)?),
@@ -599,15 +703,15 @@ pub fn stdio() -> Result<()> {
         bytes.clear();
         if input
             .by_ref()
-            .take(12 * 1024 * 1024 + 1)
+            .take(MAX + 1)
             .read_until(b'\n', &mut bytes)
             .map_err(err)?
             == 0
         {
             break;
         }
-        if bytes.len() > 12 * 1024 * 1024 {
-            return Err("API request exceeds 12 MiB".into());
+        if bytes.len() as u64 > MAX {
+            return Err("API request exceeds 28 MiB".into());
         }
         let response = match serde_json::from_slice::<Request>(&bytes) {
             Ok(req) => backend.handle(req),
