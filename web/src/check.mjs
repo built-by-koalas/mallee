@@ -75,6 +75,25 @@ if (process.env.FRAME_URL) {
       if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
       await side.getByRole("button",{name:/Empty search returns everything/}).first().press("Enter");
       const box=p.locator("main .dock textarea").first();
+      await p.locator("main [data-switch]").first().click();
+      const foot=p.locator(".plan-foot");
+      await foot.getByText("Used of your plan").waitFor();
+      await foot.scrollIntoViewIfNeeded();
+      await shot("agent");
+      await foot.getByRole("button",{name:/All usage/}).press("Enter");
+      const plan=tools.locator(".plan-sheet");
+      await plan.getByRole("table",{name:/Usage by Agent/}).waitFor();
+      await shot("usage");
+      for(const by of ["Project","Model","Day","Thread","Agent"]){
+        await plan.getByRole("radio",{name:by,exact:true}).check();
+        await plan.getByRole("table",{name:new RegExp("Usage by "+by)}).waitFor();
+      }
+      for(const days of ["Today","7 days","30 days"]){
+        await plan.getByRole("radio",{name:days}).check();
+        await plan.getByRole("table",{name:new RegExp(days)}).waitFor();
+      }
+      assert(await plan.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      if(phone)await button("Back to the agent").click();
       await box.fill("Existing draft");
       await chord("x");
       await tools.getByRole("button",{name:"Add to Tools"}).click();

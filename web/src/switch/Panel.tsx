@@ -1,3 +1,4 @@
+import {PlanFoot} from "../usage/Plan.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Logo } from "../Marks.tsx";
@@ -196,6 +197,7 @@ export function Panel({ count, now, agents, commands, threads, chosen, usage, ac
           </>
         )}
       </form>
+      {!count&&!found&&<PlanFoot key={to.agent} agent={to.agent} close={onClose}/>}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import {Plan} from "./usage/Plan.tsx";
 import {Tasks} from "./inbox/Tasks.tsx";
 import {Waiting} from "./inbox/Waiting.tsx";
 import {useNews} from "./tells/News.tsx";
@@ -570,6 +571,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ?
         <TerminalPane key={current.tab} tab={current.tab} checkout={checkout} sockets={does.shells}
           details={shells.find(t=>t.id===current.tab)} back={()=>activate(false,0,true)} restart={()=>void restart(current.tab)}/>
+      : page==="usage"?<Plan ask={ask}/>
       : page==="tasks"?<Tasks key={checkout} checkout={checkout} does={does} thread={at.thread}
           address={selected?.address===world.open?.thread&&!world.open?.refused?selected?.address??undefined:undefined}
           open={choose} back={()=>{
