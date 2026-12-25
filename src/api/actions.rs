@@ -211,6 +211,10 @@ impl Backend {
         let (panes, _) = self.panes(&at.checkout, None)?;
         let git = at.checkout != "koala" && crate::notes::repo_dir_in(Path::new(&at.checkout)).is_some();
         let mut list = catalog(at, &Keys::read().0, git)?;
+        if let Some(mode) = list.iter_mut().find(|a| a.id == "workspace.mode") {
+            mode.screen = false;
+            mode.target = Some(if crate::web::current_layout()["mode"] == "chat" { "canvas" } else { "chat" }.into());
+        }
         if let Some(right) = list.iter_mut().find(|a| a.id == "workspace.right_sidebar") {
             right.target = Some(if panes.right_open { "closed" } else { "open" }.into());
         }
@@ -247,6 +251,12 @@ impl Backend {
                 let group = if id == "workspace.projects" { side::Group::Project } else { side::Group::State };
                 side::set(Some(group), None)?;
                 return Ok(Reply::Side(self.side(group)?));
+            }
+            "workspace.mode" => {
+                let mode = target.ok_or("Choose Canvas or Chat.")?;
+                let (panes, stale) = self.panes(&at.checkout, None)?;
+                super::workspace::Action::SaveLayout { settings: [("mode".into(), mode.into())].into() }.execute(&self.root)?;
+                return Ok(Reply::Panes { panes, stale });
             }
             "workspace.right_sidebar" => panes::Action::Right { open: target == Some("open") },
             "pane.split_right" | "pane.split_down" => panes::Action::Split {

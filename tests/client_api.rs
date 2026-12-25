@@ -1280,6 +1280,13 @@ fn layout_actions_rebind_and_close_only_the_named_tab() {
     let mut c = Client::new(&root);
     let at = json!({"checkout":root,"sides":1,"tab":{"kind":"page","page":"usage"}});
     let actions = json!({"op":"actions","at":at});
+    let chat = json!({"op":"do","at":at,"id":"workspace.mode","target":"chat"});
+    c.call(chat.clone());
+    assert!(c.request(chat).get("error").is_some());
+    let mut other = Client::new(&root);
+    let list = other.call(actions.clone());
+    assert!(list.as_array().unwrap().iter().any(|a| a["id"] == "workspace.mode" && a["target"] == "canvas"));
+    other.call(json!({"op":"do","at":at,"id":"workspace.mode","target":"canvas"}));
     let before = c.call(json!({"op":"sync"}));
     assert_eq!(c.call(actions.clone())[0]["key"], "x");
     std::fs::write(config.join("keys.toml"), "[workspace]\ninbox='J'\n").unwrap();

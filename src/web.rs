@@ -1563,6 +1563,11 @@ fn with_files(line: &str) -> Option<String> {
     Some(told.to_string())
 }
 
+pub(crate) fn current_layout() -> Value {
+    let file = |name: &str| std::fs::read_to_string(crate::config_file(name)).unwrap_or_default();
+    layout_told(&file("tui.toml"), &file("write"))
+}
+
 /// Of tui.toml, only what the page follows too: which layout, and in each what is folded or hidden. Only these words go
 /// out, never what the file says. `write` is the file that held the layout before tui.toml did (the library has no `tui`).
 fn layout_told(source: &str, write: &str) -> Value {
@@ -1619,8 +1624,7 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
             let host = hello["host"].take();
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
             let mut hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
-            let file = |name: &str| std::fs::read_to_string(crate::config_file(name)).unwrap_or_default();
-            hello["layout"] = layout_told(&file("tui.toml"), &file("write"));
+            hello["layout"] = current_layout();
             // only this computer's threads
             if !offer(hello.to_string()) || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": true, "changes": true, "marks": true}})) { return; }
             continue;
