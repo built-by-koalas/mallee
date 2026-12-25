@@ -137,7 +137,6 @@ impl App {
                 Page::Worktrees => self.leader_key('p'),
                 Page::Machines => self.open_places(),
                 Page::Agents => self.leader_key('l'),
-                Page::Tasks => self.open_subs(),
                 other => self.frame_choose(Target::Tool(other)),
             },
             Opens::Tab { tab } => self.frame_choose(Target::Open(tab)),

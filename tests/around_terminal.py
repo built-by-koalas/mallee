@@ -70,6 +70,26 @@ def project(s):
     print("Project trust",ui.COLS)
 
 
+def tasks(s):
+    s.keys("C-z","x")
+    s.wait("Nothing waits",secs=8)
+    s.keys("C-q","c")
+    s.wait("A shell in",secs=8)
+    s.keys("lit:Tasks","Enter")
+    s.wait("No tasks yet",secs=8)
+    s.keys("a","lit:Try the filter","Enter")
+    s.wait("· Try the filter",secs=8)
+    s.shot("tasks")
+    s.keys("x")
+    s.wait("✓ Try the filter",secs=8)
+    s.keys("x")
+    s.wait("· Try the filter",secs=8)
+    s.keys("g")
+    s.wait("Try the filter",gone="Give to",secs=8)
+    assert not ui.run_api(op="tasks",checkout=str(ui.HOME/"code/sydney"))[0]["done"]
+    print("Tasks",ui.COLS)
+
+
 def play():
     ui.COLS=int(sys.argv[2])
     ui.ROWS=50 if ui.COLS==200 else 30
@@ -79,6 +99,8 @@ def play():
     try:
         if "--project" in sys.argv:
             return project(s)
+        if "--tasks" in sys.argv:
+            return tasks(s)
         if "--game" in sys.argv:
             return game(s)
         s.keys("C-z","x")

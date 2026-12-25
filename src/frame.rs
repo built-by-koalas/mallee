@@ -2,6 +2,7 @@
 mod begin;
 mod around;
 mod program;
+mod tasks;
 mod picker;
 mod focus;
 mod decision;
@@ -51,6 +52,7 @@ enum Request {
 }
 struct Snapshot {
     around: around::Around,
+    tasks: Result<Vec<mallee::api::inbox::Task>,String>,
     builder: Result<Option<builder::View>,String>,
     runs: runs::Pages,
     documents: documents::Pages,
@@ -249,7 +251,8 @@ impl Worker {
                     let runs = runs::read(&mut backend, &panes, &conversations);
                     let builder = builder::read(&mut backend, &panes);
                     let around=watch.read(&mut backend, if covered {None} else {at.tab.as_ref()})?;
-                    Ok(Snapshot { around, builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
+                    let tasks=tasks::read(&mut backend,&root,&panes);
+                    Ok(Snapshot { tasks, around, builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
                 let interval = if result.as_ref().is_ok_and(|d| !d.shells.is_empty() || d.runs.active()) {
                     Duration::from_millis(500)
@@ -304,6 +307,7 @@ enum Target {
 pub(super) struct Window {
     around: around::Local,
     program: program::Local,
+    tasks: tasks::Local,
     worker: Option<Worker>,
     data: Option<Snapshot>,
     focus: focus::State,
@@ -583,6 +587,7 @@ impl App {
 
         }
         if self.frame.around.expired(){self.session.dirty=true;}
+        self.task_tick();
         self.program_tick();
         self.builder_tick();
         self.run_tick();
@@ -902,7 +907,7 @@ impl App {
                 self.frame.right=true;
                 return true;
             }
-            if self.inbox_key(key) || self.builder_key(key) || self.run_key(key) || self.decision_key(key) || self.frame_doc_key(key) || self.changes_key(key) { return true; }
+            if self.tasks_key(key) || self.inbox_key(key) || self.builder_key(key) || self.run_key(key) || self.decision_key(key) || self.frame_doc_key(key) || self.changes_key(key) { return true; }
         }
         if !self.prefix && !self.leader && self.focus_key(key) { return true; }
         if !self.prefix && !self.leader && self.frame.picker.is_some() && self.frame.cursor.is_none() {
@@ -1691,6 +1696,7 @@ fn tools(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: boo
     if matches!(tab, Some(Tab::Page { page: Page::Changes })) {
         return changes::draw(app, f, area, front);
     }
+    if matches!(tab, Some(Tab::Page { page: Page::Tasks })) {return tasks::draw(app,f,area,front)}
     if matches!(tab, Some(Tab::Page { page: Page::Inbox })) {return around::inbox(app,f,area,front)}
     if matches!(tab, Some(Tab::Page { page: Page::Jobs })) {
         return jobs::draw(app, f, area, front);
