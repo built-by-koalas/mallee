@@ -330,7 +330,32 @@ fn live_gatherly_reconnect() {
             let mut notices = Peer::open(&info);
             let n = notices.sub("notifications", Value::Null);
             assert_eq!(n["updates"][0]["data"][0]["key"], run["ask"]["key"]);
-            eprintln!("matching preview frames {frames:?}, decision confirmed");
+            // This disposable workflow only saves the copy locally.
+            let decision =
+                json!({"op":"decide","app":"gatherly","key":run["ask"]["key"],"pick":"approve"});
+            let finished = driver.call("call", decision.clone());
+            assert_eq!(finished["state"]["kind"], "finished", "{finished}");
+            for observer in [&mut a, &mut b] {
+                loop {
+                    let event = observer.next();
+                    let current = &event["params"]["updates"][0]["data"][0]["state"]["records"][0]
+                        ["runs"][0]["run"];
+                    if current["state"]["kind"] == "finished" {
+                        assert_eq!(current["id"], run["id"]);
+                        assert!(current["ask"].is_null());
+                        break;
+                    }
+                }
+            }
+            assert_eq!(notices.next()["params"]["updates"][0]["data"], json!([]));
+            driver
+                .0
+                .send(Message::text(request("call", decision).to_string()))
+                .unwrap();
+            assert_eq!(driver.next()["error"]["code"], -32000);
+            eprintln!(
+                "matching preview frames {frames:?}, saved, observers finished, duplicate refused"
+            );
             break;
         }
     }
