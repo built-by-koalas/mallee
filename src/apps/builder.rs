@@ -13,7 +13,74 @@ pub struct Draft {
     pub good: String,
     pub base: Option<String>,
     pub original: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problems: Option<Vec<Problem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_count: Option<usize>,
 }
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Problem {
+    pub step: String,
+    pub field: String,
+    pub words: String,
+}
+
+// Keep the undo texts out of API replies. The flattened shape reads pre-layout drafts.
+#[derive(Serialize, Deserialize, Default)]
+struct Saved {
+    #[serde(flatten)]
+    draft: Draft,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    undo: Vec<String>,
+}
+
+impl Draft {
+    fn describe(&mut self, count: usize) {
+        self.undo_count = Some(count);
+        let mut problems = Vec::new();
+        if let Err(error) = Manifest::parse(&self.source) {
+            if let Ok(m) = toml::from_str::<Manifest>(&self.source) {
+                for f in m.factories {
+                    let mut prior = Vec::new();
+                    for step in f.steps {
+                        let mut issue = |field: &str, words: &str| {
+                            problems.push(Problem {
+                                step: step.id.clone(),
+                                field: field.into(),
+                                words: words.into(),
+                            })
+                        };
+                        if !label(&step.title) {
+                            issue("name", "Give this step a name.")
+                        }
+                        if !label(&step.owner) {
+                            issue("owner", "Give this step an owner.")
+                        }
+                        if step.text.trim().is_empty() {
+                            issue("text", "Fill in this step.")
+                        }
+                        if step.back.as_ref().is_some_and(|b| !prior.contains(b)) {
+                            issue(
+                                "back",
+                                &format!("{} needs to go back to an earlier step.", step.title),
+                            )
+                        }
+                        prior.push(step.id);
+                    }
+                }
+            }
+            if problems.is_empty() {
+                problems.push(Problem {
+                    step: String::new(),
+                    field: "source".into(),
+                    words: error,
+                });
+            }
+        }
+        self.problems = Some(problems);
+    }
+}
+
 impl Default for Draft {
     fn default() -> Self {
         Self {
@@ -23,6 +90,8 @@ impl Default for Draft {
             good: BLANK.into(),
             base: None,
             original: String::new(),
+            problems: None,
+            undo_count: None,
         }
     }
 }
@@ -136,9 +205,98 @@ impl Draft {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct Installing {
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+    pub reordered: Vec<String>,
+    pub may_run: Vec<String>,
+    pub may_use: Vec<String>,
+    pub new_permissions: Vec<Permission>,
+    pub running: u32,
+}
+
 impl Registry {
+    pub fn installing(&mut self, revision: u64) -> Result<Installing> {
+        if !crate::api::side::enabled() {
+            return Err("Enable New layout first.".into());
+        }
+        let d = self.draft(None)?;
+        if revision != d.revision {
+            return Err("Draft changed in another window. Reload before saving.".into());
+        }
+        let app = Manifest::parse(&d.source)?;
+        let mut summary = Installing::default();
+        let old = if d.base.as_ref() == Some(&app.id) {
+            let current: String = self
+                .0
+                .query_row(
+                    "SELECT source FROM apps WHERE installed AND id=?1",
+                    [&app.id],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if current != d.original {
+                return Err("Installed version changed. Reopen and reconcile.".into());
+            }
+            summary.running = self
+                .read(&app.id)?
+                .records
+                .iter()
+                .flat_map(|r| &r.runs)
+                .filter(|job| !job.run.state.over())
+                .count() as u32;
+            Some(Manifest::parse(&current)?)
+        } else {
+            None
+        };
+        for p in &app.permissions {
+            if !old.as_ref().is_some_and(|m| m.permissions.contains(p)) {
+                summary.new_permissions.push(p.clone());
+            }
+        }
+        for f in &app.factories {
+            let before = old.iter().flat_map(|m| &m.factories).find(|v| v.id == f.id);
+            let mut last = None;
+            for s in &f.steps {
+                if let Some(provider) = s.action.provider()
+                    && !summary.may_use.iter().any(|v| v == provider)
+                {
+                    summary.may_use.push(provider.into());
+                }
+                let previous =
+                    before.and_then(|v| v.steps.iter().enumerate().find(|(_, t)| t.id == s.id));
+                if let Some((index, t)) = previous {
+                    if t != s {
+                        summary.changed.push(s.title.clone());
+                    }
+                    if last.is_some_and(|n| index < n) {
+                        summary.reordered.push(s.title.clone());
+                    }
+                    last = Some(index);
+                } else {
+                    summary.added.push(s.title.clone());
+                }
+            }
+        }
+        for f in old.iter().flat_map(|m| &m.factories) {
+            let after = app.factories.iter().find(|v| v.id == f.id);
+            for t in &f.steps {
+                if !after.is_some_and(|v| v.steps.iter().any(|s| s.id == t.id)) {
+                    summary.removed.push(t.title.clone());
+                }
+            }
+        }
+        Ok(summary)
+    }
+
     pub fn draft(&mut self, edit: Option<(u64, Edit)>) -> Result<Draft> {
         self.0.execute_batch("CREATE TABLE IF NOT EXISTS app_draft (singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL)").map_err(err)?;
+        let layout = crate::api::side::enabled();
+        if layout {
+            self.0.execute_batch("CREATE TABLE IF NOT EXISTS app_drafts (id TEXT PRIMARY KEY, body TEXT NOT NULL)").map_err(err)?;
+        }
         let tx = self
             .0
             .transaction_with_behavior(if edit.is_some() {
@@ -151,16 +309,47 @@ impl Registry {
             .query_row("SELECT body FROM app_draft", [], |r| r.get(0))
             .optional()
             .map_err(err)?;
-        let mut d: Draft = raw
-            .map(|s| serde_json::from_str(&s))
+        let Saved {
+            draft: mut d,
+            mut undo,
+        } = raw
+            .map(|s| serde_json::from_str::<Saved>(&s))
             .transpose()
             .map_err(err)?
             .unwrap_or_default();
+        if layout {
+            if d.undo_count.is_none() && !d.previous.is_empty() {
+                undo.push(d.previous.clone());
+            }
+            d.describe(undo.len());
+        } else {
+            d.problems = None;
+            d.undo_count = None;
+        }
         let Some((rev, op)) = edit else { return Ok(d) };
         if d.revision != rev {
             return Err("Draft changed in another window. Reload before saving.".into());
         }
         let old = d.source.clone();
+        let switching = matches!(op, Edit::Open { .. } | Edit::Blank | Edit::Starter);
+        let reset = switching || matches!(op, Edit::Install);
+        let reverting = matches!(op, Edit::Undo);
+        if layout && switching {
+            let key = d.base.clone().unwrap_or(d.preview()?.id);
+            tx.execute(
+                "INSERT OR REPLACE INTO app_drafts VALUES(?1,?2)",
+                params![
+                    key,
+                    serde_json::to_string(&Saved {
+                        draft: d.clone(),
+                        undo: std::mem::take(&mut undo)
+                    })
+                    .map_err(err)?
+                ],
+            )
+            .map_err(err)?;
+        }
+
         match op {
             Edit::Assign {
                 factory,
@@ -220,6 +409,9 @@ impl Registry {
                 }
                 d.source = source;
             }
+            Edit::Undo if layout => {
+                d.source = undo.pop().ok_or("No earlier edit")?;
+            }
             Edit::Undo => {
                 if d.previous.is_empty() {
                     return Err("No earlier edit".into());
@@ -227,15 +419,35 @@ impl Registry {
                 d.source = d.previous.clone();
             }
             Edit::Open { id } => {
-                d.source = tx
-                    .query_row(
-                        "SELECT source FROM apps WHERE id=?1 AND installed",
-                        [&id],
-                        |r| r.get(0),
-                    )
-                    .map_err(err)?;
-                d.base = Some(id);
-                d.original = d.source.clone();
+                let cached: Option<String> = if layout {
+                    tx.query_row("SELECT body FROM app_drafts WHERE id=?1", [&id], |r| {
+                        r.get(0)
+                    })
+                    .optional()
+                    .map_err(err)?
+                } else {
+                    None
+                };
+                if let Some(saved) = cached
+                    .map(|raw| serde_json::from_str::<Saved>(&raw))
+                    .transpose()
+                    .map_err(err)?
+                    && (saved.draft.base.is_none() || saved.draft.source != saved.draft.original)
+                {
+                    d = saved.draft;
+                    d.revision = rev;
+                    undo = saved.undo;
+                } else {
+                    d.source = tx
+                        .query_row(
+                            "SELECT source FROM apps WHERE id=?1 AND installed",
+                            [&id],
+                            |r| r.get(0),
+                        )
+                        .map_err(err)?;
+                    d.base = Some(id);
+                    d.original = d.source.clone();
+                }
             }
             Edit::Blank | Edit::Starter => {
                 d.source = if matches!(op, Edit::Starter) {
@@ -274,24 +486,41 @@ impl Registry {
                         );
                     }
                 }
+                if layout {
+                    tx.execute("DELETE FROM app_drafts WHERE id=?1", [&app.id])
+                        .map_err(err)?;
+                }
                 d.base = Some(app.id);
                 d.original = d.source.clone();
             }
         }
-        if old != d.source {
+        if layout {
+            if reset && !switching {
+                undo.clear();
+            } else if !reset && !reverting && old != d.source {
+                undo.push(old);
+                if undo.len() > 50 {
+                    undo.remove(0);
+                }
+            }
+            d.previous = undo.last().cloned().unwrap_or_default();
+            d.describe(undo.len());
+        } else if old != d.source {
             d.previous = old;
+            undo.clear();
         }
         if Manifest::parse(&d.source).is_ok() {
             d.good = d.source.clone();
         }
         d.revision += 1;
+        let saved = Saved { draft: d, undo };
         tx.execute(
             "INSERT OR REPLACE INTO app_draft VALUES(1,?1)",
-            [serde_json::to_string(&d).map_err(err)?],
+            [serde_json::to_string(&saved).map_err(err)?],
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
-        Ok(d)
+        Ok(saved.draft)
     }
 }
 

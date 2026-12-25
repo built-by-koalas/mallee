@@ -43,6 +43,7 @@ const METHODS: &[&str] = &[
     "graph_answer",
     "graph_start",
     "graph_control",
+    "installing",
     "actions",
     "do",
     "panes",
@@ -181,6 +182,7 @@ pub enum Command {
         cwd: String,
     },
     Draft,
+    Installing { revision: u64 },
     Edit {
         revision: u64,
         edit: apps::Edit,
@@ -416,6 +418,7 @@ pub enum Reply {
     Setup(Box<factory::Preview>),
     Run(Box<factory::Run>),
     Draft(apps::Draft),
+    Installing(apps::Installing),
     Simulation(apps::Snapshot),
     Preview { stamp: String },
     State(apps::Snapshot),
@@ -767,6 +770,7 @@ impl Backend {
                     .ok_or("Unknown thread")?;
                 Reply::Turns(readers::read(&c))
             }
+            Command::Installing { revision } => Reply::Installing(self.registry.installing(revision)?),
             Command::Draft => Reply::Draft(self.registry.draft(None)?),
             Command::Edit { revision, edit } => {
                 Reply::Draft(self.registry.draft(Some((revision, edit)))?)

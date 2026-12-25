@@ -13,7 +13,7 @@ pub struct Factory {
     pub steps: Vec<Task>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
     pub id: String,
@@ -65,7 +65,7 @@ pub struct Job {
 }
 
 /// In v2 the list is topologically ordered. Every dependency is required.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
     pub after: Vec<String>,

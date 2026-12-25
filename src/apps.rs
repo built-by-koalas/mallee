@@ -1,7 +1,7 @@
 //! Local applications. Installed definitions are snapshots, never executable code.
 mod agent;
 mod builder;
-pub use builder::{Draft, Edit, GUIDE};
+pub use builder::{Draft, Edit, GUIDE, Installing, Problem};
 mod repository;
 pub use repository::{RepositoryRun, Work};
 mod sdk;

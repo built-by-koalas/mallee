@@ -150,3 +150,7 @@ env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$(mktemp -d)" python3 -B tests/web_gatherl
 ```
 
 The pairing scene changes the editor in the terminal and then in Chromium, runs Lantern Walk and stops at human review. To exercise the signed-in Claude writer and Codex editor, set `MALLEE_LIVE_PAIRING=1` in the command above and append `pairing` after `--browser=chromium`. To exercise the Claude-only scene live, add `MALLEE_LIVE_CLAUDE=1` after the TMUX_TMPDIR assignment. This uses real model calls with synthetic event data. The test uses temporary app storage and private tmux sockets.
+
+### Drafts in New layout
+
+Opening another app saves your draft, including invalid text. Open the app again to continue. Undo restores the exact earlier text for up to 50 edits. Installing clears undo for that draft. Review the permissions and providers in the installation preview. Installation never starts a run. Existing jobs keep their own definition.

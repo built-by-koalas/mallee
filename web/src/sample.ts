@@ -897,6 +897,10 @@ class Host {
       if (this.kind === "changesFindings") return { result: withFindings(thread) } as Told<M>;
       return { result: many ? manyFiles(this.more) : fails || this.kind === "changes" ? growing(this.more) : reviewOf(thread) } as Told<M>;
     }
+    if (method === "installing") {
+      const result: Calls["installing"]["result"] = {added:["Lint"],removed:[],changed:[],reordered:[],may_run:["npm run lint"],may_use:["claude","codex"],new_permissions:[],running:1};
+      return {result} as Told<M>;
+    }
     if (method === "graph" || method === "graph_answer" || method === "graph_start" || method === "graph_control") {
       const result:Calls["graph"]["result"]={
         id:"sample-run",app:"repair",factory:"work",record:"a",title:"Repair",icon:"▦",revision:"3",

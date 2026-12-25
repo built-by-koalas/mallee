@@ -498,7 +498,8 @@ export interface Sent {
 }
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
-export type AppDraft = {source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
+export type DraftProblem = { step:string; field:string; words:string };
+export type AppDraft = {problems?:DraftProblem[];undo_count?:number;source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
 export type AppAgent = "worker"|"claude"|"codex"|"pi";
 export type DraftEdit = {op:"assign";factory:string;step:string;agent:AppAgent} | {op: "blank"|"starter"|"undo"|"install"} | {op:"open";id:string} | {op:"save";source:string};
 export type AppPage = { id: string; title: string; text: string; layout: "board" | "list" | "timeline" | "evidence"; fields: string[]; actions: string[] };
@@ -707,6 +708,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   file: { params: { thread: ThreadId; path: string }; result: { file: string; rows: DiffRow[]; cut: boolean; picture?: Calls["picture"]["result"] } };
   /** Read-only token and limit summary. Starts background counting once if none runs. */
   apps: { params: Record<string, never>; result: LocalApp[] };
+  installing: {params:{revision:number};result:{added:string[];removed:string[];changed:string[];reordered:string[];may_run:string[];may_use:string[];new_permissions:string[];running:number}};
   app_draft: { params: {failure?: boolean;fields?: Record<string,string>}; result: AppDraft };
   app_edit: { params: {revision:number;edit:DraftEdit}; result: AppDraft };
   app_read: { params: { app: string }; result: AppView };

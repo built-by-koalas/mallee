@@ -2100,3 +2100,62 @@ steps=[
     }
     panic!("parallel steps did not join");
 }
+
+#[test]
+fn builder_drafts_keep_fifty_edits_per_app_across_clients() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    let mut a = Client::at(&root, root.parent().unwrap());
+    let mut b = Client::at(&root, root.parent().unwrap());
+    let edit = |revision: u64, edit: Value| json!({"op":"edit","revision":revision,"edit":edit});
+    a.call(edit(0, json!({"op":"starter"})));
+    let installed = a.call(edit(1, json!({"op":"install"})));
+    let original = installed["source"].as_str().unwrap();
+    for n in 0..50 {
+        a.call(edit(2+n,json!({"op":"save","source":format!("# {n}\n{original}")})));
+    }
+    assert!(b.request(edit(2, json!({"op":"undo"})))["error"].is_object());
+    let other = b.call(edit(52, json!({"op":"blank"})));
+    assert_eq!(other["undo_count"],0);
+    b.call(edit(53, json!({"op":"install"})));
+    b.call(edit(54, json!({"op":"save","source":"broken = ["})));
+    let back = a.call(edit(55, json!({"op":"open","id":"brief"})));
+    assert_eq!(back["undo_count"],50);
+    for n in 0..50 {
+        let d = a.call(edit(56+n, json!({"op":"undo"})));
+        if n == 49 { assert_eq!(d["source"], original); }
+    }
+    assert!(a.request(edit(106, json!({"op":"undo"})))["error"].is_object());
+    let invalid = b.call(edit(106, json!({"op":"open","id":"my-app"})));
+    assert_eq!(invalid["source"], "broken = [");
+    assert_eq!(invalid["problems"][0]["field"], "source");
+    assert!(a.request(edit(107, json!({"op":"install"})))["error"].is_object());
+    assert_eq!(a.call(edit(107,json!({"op":"undo"})))["source"], other["source"]);
+}
+
+#[test]
+fn builder_install_preview_matches_the_reviewed_revision() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    let mut a = Client::at(&root, root.parent().unwrap());
+    let mut b = Client::at(&root, root.parent().unwrap());
+    a.call(json!({"op":"edit","revision":0,"edit":{"op":"starter"}}));
+    let new = b.call(json!({"op":"installing","revision":1}));
+    assert_eq!(new["added"], json!(["Write","Source check","Brief"]));
+    assert_eq!(new["new_permissions"], json!(["records","factories"]));
+    assert!(a.call(json!({"op":"sync"}))["apps"].as_array().unwrap().is_empty());
+    a.call(json!({"op":"edit","revision":1,"edit":{"op":"install"}}));
+    b.call(json!({"op":"edit","revision":2,"edit":{"op":"assign","factory":"summarize","step":"write","agent":"pi"}}));
+    let diff = a.call(json!({"op":"installing","revision":3}));
+    assert_eq!(diff["changed"],json!(["Write"]));
+    assert_eq!(diff["may_use"],json!(["pi"]));
+    assert_eq!(diff["new_permissions"],json!(["pi"]));
+    b.call(json!({"op":"edit","revision":3,"edit":{"op":"undo"}}));
+    assert!(a.request(json!({"op":"installing","revision":3}))["error"].is_object());
+    assert!(a.request(json!({"op":"edit","revision":3,"edit":{"op":"install"}}))["error"].is_object());
+    assert_eq!(a.call(json!({"op":"installing","revision":4}))["changed"], json!([]));
+}

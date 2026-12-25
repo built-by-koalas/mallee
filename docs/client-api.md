@@ -321,3 +321,9 @@ For an individual step send `graph_control` with the run ID, displayed revision 
 ```
 
 Read one attempt with `story` and `of: {"kind":"step","run":"app-0123456789abcdef","step":"fix","attempt":1}`. Installed agent steps can show their task, targeted messages, live text and saved output without a provider transcript. Refresh while working. Historical runs without an output index may only have the saved result line. A live terminal is available only when the backend advertises it.
+
+### Reviewing an app draft in New layout
+
+Read `draft` (`app_draft` on the web). `problems` lists step, field and words for each issue. An empty step identifies the source as a whole. Use the current revision for each `edit` (`app_edit` on the web). Opening another app saves the current work and its undo history. Reopening it returns a fresh revision. On conflict, reload before sending any more edits.
+
+Send `{"op":"installing","revision":3}` before offering Install. Both transports return added, removed, changed and reordered step titles, may_run, may_use, new_permissions and a count of running jobs. This starts nothing. To confirm, send `{"op":"edit","revision":3,"edit":{"op":"install"}}` with the same revision. An invalid draft or a changed revision prevents installation.
