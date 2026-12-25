@@ -138,3 +138,89 @@ fn push_without_read_requests() {
     h.call("call", terminal(json!({"op":"terminate","tab":tab})));
     assert!(String::from_utf8_lossy(&raw).contains("ready"));
 }
+
+use std::net::TcpStream;
+use tungstenite::{Message, WebSocket};
+struct Peer(WebSocket<TcpStream>);
+impl Peer {
+    fn raw(info: &Value) -> Self {
+        let url = info["url"].as_str().unwrap();
+        let stream =
+            TcpStream::connect(url.trim_start_matches("ws://").trim_end_matches('/')).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(12)))
+            .unwrap();
+        Self(tungstenite::client(url, stream).unwrap().0)
+    }
+    fn open(info: &Value) -> Self {
+        let mut p = Self::raw(info);
+        p.0.send(Message::text(info["token"].as_str().unwrap().to_owned()))
+            .unwrap();
+        assert_eq!(p.next()["method"], "ready");
+        p
+    }
+    fn next(&mut self) -> Value {
+        let frame = self.0.read().unwrap();
+        serde_json::from_str(frame.to_text().unwrap()).unwrap()
+    }
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.0
+            .send(Message::text(request(method, params).to_string()))
+            .unwrap();
+        loop {
+            let v = self.next();
+            if v["id"] == 7 {
+                assert!(v.get("error").is_none(), "{v}");
+                return v["result"]["data"].clone();
+            }
+        }
+    }
+    fn sub(&mut self, topic: &str, after: Value) -> Value {
+        self.call("subscribe", json!({"topics":[topic],"after":after}));
+        let v = self.next();
+        assert_eq!(v["method"], "changes");
+        v["params"].clone()
+    }
+}
+#[test]
+fn authenticated_clients_replay_and_recover() {
+    let h = Host::new("--ws");
+    let info = h.next();
+    let mut denied = Peer::raw(&info);
+    denied.0.send(Message::text("wrong")).unwrap();
+    assert!(denied.0.read().is_err());
+    let mut a = Peer::open(&info);
+    let mut b = Peer::open(&info);
+    let snap = a.sub("git", Value::Null);
+    assert_eq!(snap, b.sub("git", Value::Null));
+    drop(b);
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&h.root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(h.root.join("file with spaces"), "one").unwrap();
+    let first = a.next()["params"].clone();
+    let mut c = Peer::open(&info);
+    let replay = c.sub("git", snap["position"].clone());
+    assert_eq!(first, replay);
+    assert_eq!(replay["reset"], false);
+    let mut pos = replay["position"].clone();
+    pos["epoch"] = json!("retired");
+    let fresh = c.sub("git", pos);
+    assert_eq!(fresh["reset"], true);
+    let mut update = fresh;
+    for _ in 0..3 {
+        if update["updates"][0]["data"]["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|f| f["path"] == "file with spaces"))
+        {
+            return;
+        }
+        update = c.next()["params"].clone();
+    }
+    panic!("missing change");
+}

@@ -247,3 +247,140 @@ pub fn stdio() -> Result<()> {
         client.drain(&mut send)?;
     }
 }
+
+// A launching client owns stdin and receives the secret over its private stdout pipe.
+// The secret never appears in a URL, an argument or an HTTP access log.
+pub fn websocket() -> Result<()> {
+    use std::net::TcpListener;
+    let root = std::env::current_dir().map_err(err)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(err)?;
+    let addr = listener.local_addr().map_err(err)?;
+    let key = crate::local_http::key()?;
+    let feed = Feed::open(&root)?;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(
+        stdout,
+        "{}",
+        json!({"url":format!("ws://{addr}/"),"token":key})
+    )
+    .map_err(err)?;
+    stdout.flush().map_err(err)?;
+    drop(stdout);
+    let (done, closed) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        drop(done);
+    });
+    listener.set_nonblocking(true).map_err(err)?;
+    let slots = std::sync::Arc::new(());
+    loop {
+        if closed
+            .try_recv()
+            .is_err_and(|e| e == mpsc::TryRecvError::Disconnected)
+        {
+            return Ok(());
+        }
+        match listener.accept() {
+            Ok((socket, _)) => {
+                if std::sync::Arc::strong_count(&slots) > 32 {
+                    continue;
+                }
+                let slot = slots.clone();
+                let key = key.clone();
+                let root = root.clone();
+                let feed = feed.clone();
+                std::thread::Builder::new()
+                    .spawn(move || {
+                        let _slot = slot;
+                        let _ = serve(socket, &root, feed, &key);
+                    })
+                    .map_err(err)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(15))
+            }
+            Err(e) => return Err(err(e)),
+        }
+    }
+}
+fn serve(socket: std::net::TcpStream, root: &std::path::Path, feed: Feed, key: &str) -> Result<()> {
+    use tungstenite::{
+        Message,
+        handshake::server::{ErrorResponse, Request, Response},
+        protocol::WebSocketConfig,
+    };
+    // macOS can inherit O_NONBLOCK from the listener. Authentication needs a bounded blocking read.
+    socket.set_nonblocking(false).map_err(err)?;
+    let host = socket.local_addr().map_err(err)?.to_string();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(err)?;
+    socket
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(err)?;
+    socket.set_nodelay(true).map_err(err)?;
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX as usize))
+        .max_frame_size(Some(MAX as usize));
+    let mut ws = tungstenite::accept_hdr_with_config(
+        socket,
+        |req: &Request, res: Response| {
+            let origin = req.headers().get("origin");
+            let local = origin.is_none_or(|h| {
+                h.to_str()
+                    .ok()
+                    .and_then(|s| s.parse::<tungstenite::http::Uri>().ok())
+                    .is_some_and(|uri| {
+                        matches!(uri.scheme_str(), Some("http" | "https"))
+                            && matches!(uri.host(), Some("127.0.0.1" | "localhost"))
+                    })
+            });
+            if req.uri() != "/"
+                || req.headers().get("host").is_none_or(|h| h != host.as_str())
+                || !local
+            {
+                let mut response = ErrorResponse::new(None);
+                *response.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+                return Err(response);
+            }
+            Ok(res)
+        },
+        Some(config),
+    )
+    .map_err(err)?;
+    let Message::Text(token) = ws.read().map_err(err)? else {
+        return Err("Authentication required".into());
+    };
+    if !crate::local_http::same(token.as_str(), key) {
+        return Err("Authentication failed".into());
+    }
+    let mut client = Session::new(root, feed)?;
+    ws.send(Message::text(
+        event("ready", json!({"version":VERSION})).to_string(),
+    ))
+    .map_err(err)?;
+    ws.get_mut()
+        .set_read_timeout(Some(Duration::from_millis(12)))
+        .map_err(err)?;
+    loop {
+        match ws.read() {
+            Ok(Message::Text(line)) => {
+                if let Some(reply) = client.request(line.as_bytes()) {
+                    ws.send(Message::text(reply.to_string())).map_err(err)?
+                }
+            }
+            Ok(Message::Close(_)) => {
+                let _ = ws.flush();
+                return Ok(());
+            }
+            Ok(Message::Ping(_) | Message::Pong(_)) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            _ => return Ok(()),
+        }
+        client.drain(|v| ws.send(Message::text(v.to_string())).map_err(err))?;
+    }
+}
