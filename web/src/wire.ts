@@ -71,6 +71,8 @@ export type StoryBody =
   | {kind:"ask";id:string;text:string;options:string[];answer:string;asking:{call?:string;place:number;of:number;notes?:string[];many?:boolean;picked?:number[];own?:string}|null};
 export type StoryItem = {id:string;at:number;body:StoryBody};
 export type SideState = "asks" | "working" | "failed" | "stopped" | "done" | "idle";
+export type PopupEntry = { name:string; hint:string; from:"built_in"|"project"|"yours"; trusted:boolean; open:string|null };
+export type PopupOpen = {kind:"confirm";question:string;sha256:string}|{kind:"terminal";tab:TerminalTab};
 export type InboxWaiting = {
   id:string;kind:"question"|"decision"|"permission";from:string;title:string;thread:ThreadKey|null;
   run:string|null;step:string|null;checkout:string;asked_at:number;
@@ -592,6 +594,8 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   panes: { params: {checkout:string}; result: PaneReply };
   pane_action: { params: {checkout:string; action: {action:"open"|"close"; tab:PaneTab} | {action:"began";id:string;thread:ThreadKey} | {action:"split";tab:PaneTab;split:"beside"|"below";room:PaneRoom} | {action:"right"; open:boolean}}; result:PaneReply };
   save_panes: { params: {checkout:string; expect:number; panes:Panes}; result: PaneReply };
+  popups: { params:{checkout:string}; result:PopupEntry[] };
+  popup: { params:{checkout:string;name:string;agent:string;trust?:string}; result:PopupOpen };
   inbox: { params: Record<string,never>; result: InboxWaiting[] };
   tasks: { params: { checkout:string }; result: BoardTask[] };
   task: { params: { checkout:string; action:BoardEdit }; result: true };

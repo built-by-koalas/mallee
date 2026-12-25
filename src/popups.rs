@@ -8,6 +8,11 @@ use std::process::Command;
 /// In tmux: a floating window of tmux's, mallee drawing on under it (returned None: nothing to wait for);
 /// else the command to take mallee's screen with.
 pub fn open(p: &Popup, root: &Path, agent: &str) -> Result<Option<Command>, String> {
+    if mallee::api::side::enabled() {
+        let mut cmd=Command::new(mallee::executable().map_err(|e|e.to_string())?);
+        cmd.current_dir(root).env("MALLEE_AGENT",agent).args(["popup","open",&p.name]);
+        return Ok(Some(cmd));
+    }
     let env = [("MALLEE_ROOT", root.to_string_lossy().into_owned()), ("MALLEE_AGENT", agent.to_string()), ("MALLEE_POPUP", p.name.clone())];
     let mut program = p.command();
     crate::mux::folder(&root.to_string_lossy())?;
@@ -91,6 +96,12 @@ pub fn tab_menu() -> Result<(), String> {
     rows.push(Entry { key: Some('t'), mark: sign("$"), name: "Terminal".into(), opens: shell });
     for tool in list(&root) {
         // Only installed tools also open as tabs. Keep the built-in game in the popup picker.
+        if mallee::api::side::enabled() && matches!(tool.source, Source::Project(_)) {
+            let mut cmd=window();
+            cmd.arg(&exe).args(["popup","open",&tool.name]);
+            rows.push(Entry { key: None, mark: sign("▫"), name: tool.name, opens: cmd });
+            continue;
+        }
         let (Source::Project(path) | Source::Personal(path)) = tool.source else { continue };
         let mut cmd = window();
         cmd.args(["-n", &tool.name, "-e", &format!("MALLEE_ROOT={}", root.display()), "-e", &format!("MALLEE_POPUP={}", tool.name)])
@@ -225,6 +236,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             println!("{}\nedit it to make it yours; ⌃K opens it as Popup · {name}", path.display());
+            Ok(())
+        }
+        ["open", name] if mallee::api::side::enabled() => {
+            use mallee::popup::{self, Open};
+            use std::io::{IsTerminal,Write};
+            let agent=std::env::var("MALLEE_AGENT").unwrap_or_default();
+            let mut result=popup::open(&root,name,&agent,None)?;
+            if let Open::Confirm{question,sha256}=result {
+                if !std::io::stdin().is_terminal(){return Err(question)}
+                eprint!("{question} [y/N] ");
+                std::io::stderr().flush().map_err(|e|e.to_string())?;
+                let mut answer=String::new();
+                std::io::stdin().read_line(&mut answer).map_err(|e|e.to_string())?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(),"y"|"yes"){return Ok(())}
+                result=popup::open(&root,name,&agent,Some(&sha256))?;
+            }
+            let Open::Terminal{tab}=result else {return Err("The popup changed. Open it again.".into())};
+            let status=Command::new("tmux").env_remove("TMUX").env_remove("TMUX_PANE")
+                .args(mallee::terminal::attach(&root,&tab.id)?).status().map_err(|e|e.to_string())?;
+            if !status.success(){return Err("Could not attach to the popup.".into())}
             Ok(())
         }
         ["open", name] => {

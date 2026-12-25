@@ -982,6 +982,15 @@ class Host {
       const panes = "panes" in params ? params.panes : { revision: 0, left: empty, right: empty, right_open: false };
       return { result: { panes, stale: false } } as Told<M>;
     }
+    if (method === "popups") {
+      const result:Calls["popups"]["result"]=[{name:"type",hint:"Typing game",from:"built_in",trusted:true,open:null},
+        {name:"demo",hint:"Project popup",from:"project",trusted:false,open:null}];
+      return {result} as Told<M>;
+    }
+    if (method === "popup") {
+      const result:Calls["popup"]["result"]={kind:"confirm",question:"demo comes with this project. Run it?",sha256:"0".repeat(64)};
+      return {result} as Told<M>;
+    }
     if (method === "inbox") {
       const result: Calls["inbox"]["result"] = [{id:"demo",kind:"decision",from:"Repair",title:"Keep this change?",thread:null,
         run:"sample-run",step:"approve",checkout:"/shop",asked_at:1}];

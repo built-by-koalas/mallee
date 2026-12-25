@@ -870,7 +870,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 90);
+    assert_eq!(count, 92);
 }
 
 #[test]
@@ -2444,4 +2444,54 @@ fn limits_only_launch_the_requested_provider_on_an_explicit_ask() {
     let count=c.call(json!({"op":"usage","days":7,"by":["agent","day"]}));
     assert_eq!(count["by"],json!(["agent","day"]));
     assert_eq!(count["days"],7);
+}
+
+#[test]
+fn popup_trust_is_bound_to_the_project_name_and_reviewed_bytes() {
+    use std::{fs,os::unix::fs::PermissionsExt};
+    let tmp=tempfile::tempdir_in("/tmp").unwrap();
+    let home=tmp.path().canonicalize().unwrap();
+    let root=home.join("project");
+    let dir=root.join(".mallee/popups");
+    fs::create_dir_all(&dir).unwrap();
+    story_fixture(&root);
+    let tool=dir.join("demo");
+    let script=|v|format!("#!/bin/sh\necho {v} \"$MALLEE_AGENT $MALLEE_POPUP\" > \"$MALLEE_ROOT/started\"\nexec cat\n");
+    fs::write(&tool,script(1)).unwrap();
+    fs::set_permissions(&tool,fs::Permissions::from_mode(0o700)).unwrap();
+    let mut a=Client::at(&root,&home);
+    let mut b=Client::at(&root,&home);
+    let open=|name:&str,trust:Value|json!({"op":"popup","checkout":root,"name":name,"agent":"pi","trust":trust});
+    let listing=json!({"op":"popups","checkout":root});
+    for name in ["..","../demo","demo/other","demo..sh"] {
+        assert!(a.request(open(name,Value::Null))["error"].is_object());
+    }
+    let first=a.call(open("demo",Value::Null));
+    assert_eq!(first["kind"],"confirm");
+    assert_eq!(first["sha256"].as_str().unwrap().len(),64);
+    fs::write(&tool,script(2)).unwrap();
+    let second=b.call(open("demo",first["sha256"].clone()));
+    assert_eq!(second["kind"],"confirm");
+    assert_ne!(second["sha256"],first["sha256"]);
+    assert!(!root.join("started").exists());
+    let launch=a.call(open("demo",second["sha256"].clone()));
+    let id=launch["tab"]["id"].clone();
+    let guard=Guard(Client::at(&root,&home),id.clone());
+    assert!(id.is_string(),"{launch}");
+    for _ in 0..40 {
+        if root.join("started").exists(){break}
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert_eq!(fs::read_to_string(root.join("started")).unwrap(),"2 pi demo\n");
+    assert_eq!(b.call(open("demo",Value::Null))["tab"]["id"],id);
+    assert!(b.request(open("type",Value::Null))["error"].is_object());
+    assert_eq!(b.call(json!({"op":"sync"}))["workspace"]["terminals"],json!([]));
+    let rows=b.call(listing.clone());
+    let entry=rows.as_array().unwrap().iter().find(|t|t["name"]=="demo").unwrap();
+    assert_eq!(entry["trusted"],true);
+    assert_eq!(entry["open"],id);
+    drop(guard);
+    fs::write(&tool,script(3)).unwrap();
+    assert_eq!(a.call(open("demo",Value::Null))["kind"],"confirm");
+    assert_eq!(fs::read_to_string(root.join("started")).unwrap(),"2 pi demo\n");
 }

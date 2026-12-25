@@ -56,13 +56,14 @@ pub struct Shared {
 }
 
 pub(crate) fn create(cwd: &Path, key: &str) -> Result<(), String> {
-    create_program(cwd, key, &[], None)
+    create_program(cwd, key, &[], None, None)
 }
 fn create_program(
     cwd: &Path,
     key: &str,
     program: &[String],
     provider: Option<&str>,
+    popup: Option<&str>,
 ) -> Result<(), String> {
     target(key)?;
     let name = format!("tab-{key}");
@@ -107,7 +108,9 @@ fn create_program(
     ];
     let mut args = args.to_vec();
     args.extend([";", "set-option", "-t", &name, "@mallee_ours", "1"]);
-    if crate::api::side::enabled() {
+    if let Some(name_of_popup) = popup {
+        args.extend([";", "set-option", "-t", &name, "@mallee_popup", name_of_popup]);
+    } else if crate::api::side::enabled() {
         // tmux's own exit banner clears the last screen on macOS.
         args.extend([
             ";",
@@ -229,7 +232,7 @@ pub(crate) fn launch_as(
     } else {
         program
     };
-    create_program(cwd, &id, program, provider)?;
+    create_program(cwd, &id, program, provider,None)?;
     list(cwd)?
         .into_iter()
         .find(|t| t.id == id)
@@ -244,6 +247,20 @@ macro_rules! foreground {
 pub(crate) use foreground;
 
 pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
+    sessions(cwd,false)
+}
+
+pub(crate) fn popup(cwd:&Path) -> Result<Option<Shared>,String> {
+    Ok(sessions(cwd,true)?.into_iter().next())
+}
+
+pub(crate) fn launch_popup(cwd:&Path,name:&str,program:&[String])->Result<Shared,String>{
+    let id=crate::local_http::key()?;
+    create_program(cwd,&id,program,None,Some(name))?;
+    popup(cwd)?.filter(|t|t.id==id).ok_or_else(||"The popup ended.".into())
+}
+
+fn sessions(cwd:&Path,popups:bool) -> Result<Vec<Shared>, String> {
     let socket = socket(cwd)?;
     if !socket.exists() {
         return Ok(vec![]);
@@ -254,7 +271,7 @@ pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
             "list-sessions",
             "-F",
             concat!(
-                "#{session_id} #{session_name} #{@mallee_provider} #{@mallee_ours} ",
+                "#{session_id} #{session_name} #{@mallee_popup}\t#{@mallee_provider} #{@mallee_ours} ",
                 "#{pane_dead} #{pane_dead_status} #{pane_dead_signal} #{b:default-shell} ",
                 foreground!(),
                 "\t#{?pane_current_path,#{pane_current_path},#{session_path}}"
@@ -275,6 +292,8 @@ pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
         let Some(n) = index.strip_prefix('$').and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
+        let Some((popup,title)) = title.split_once('\t') else {continue};
+        if popup.is_empty()==popups {continue}
         let Some((fields, path)) = title.split_once('\t') else {
             continue;
         };
@@ -293,7 +312,7 @@ pub fn list(cwd: &Path) -> Result<Vec<Shared>, String> {
             provider: (!provider.is_empty()).then(|| provider.to_owned()),
             id: tab.into(),
             n: n + 1,
-            title: title.into(),
+            title: if popups {popup.into()} else {title.into()},
             cwd: path.into(),
             ours: ours == "1",
             running,
@@ -363,6 +382,9 @@ impl std::fmt::Display for CloseError {
 }
 pub fn close(cwd: &Path, tab: &str, sure: bool) -> Result<(), CloseError> {
     target(tab)?;
+    if popup(cwd)?.is_some_and(|p|p.id==tab && p.ours){
+        return terminate(cwd,tab).map_err(Into::into);
+    }
     let Some(found) = list(cwd)?.into_iter().find(|t| t.id == tab && t.ours) else {
         return Ok(());
     };

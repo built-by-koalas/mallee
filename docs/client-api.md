@@ -354,3 +354,9 @@ For a command step, add kind `command`, then set its `text` to a program and arg
 Read `{"op":"usage","days":7,"by":["agent"]}` for the available count while the local index updates. Group by agent, project, model, day or thread. The totals use the CLI's prices. `used` takes a ThreadKey in thread and returns that conversation's input (including cached tokens) and output. Unknown counts are null.
 
 `{"op":"limits","agent":"grok","ask":false}` reads saved limits. Only after a person presses Ask, send ask true for agy, grok or opencode. It runs only the selected provider. The browser requires a live session and a key per limits request. A missing percentage is unknown. The agent remains available.
+
+### Persistent popups in New layout
+
+`popups` takes checkout and returns the name, hint, origin (from), trusted flag and open tab ID for each popup. Send `popup` with checkout, name and agent. A reply of kind confirm includes question and sha256. Cancel sends nothing. Only after user confirmation, repeat the request with that exact sha256 as trust and a new request key. Changed bytes return another confirmation.
+
+A reply of kind terminal contains a tab. Attach to its ID as for a normal terminal. Detaching leaves the process running. Opening the same name returns it again. Only one popup can run per checkout and it is omitted from the ordinary terminal list. Closing the popup ends the session. A browser must use a live local stream and a separate action key for each press.

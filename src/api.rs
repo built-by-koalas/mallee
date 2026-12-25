@@ -55,6 +55,8 @@ const METHODS: &[&str] = &[
     "usage",
     "used",
     "limits",
+    "popups",
+    "popup",
     "inbox",
     "tasks",
     "task",
@@ -147,6 +149,8 @@ pub enum Command {
     Usage { days:u32, by:Vec<mallee_threads::usage::By> },
     Limits { agent:String, ask:bool },
     Used { thread:ThreadKey },
+    Popups { checkout:String },
+    Popup { checkout:String, name:String, agent:String, trust:Option<String> },
     Inbox,
     Tasks { checkout: String },
     Task { checkout: String, action: inbox::Edit },
@@ -423,6 +427,8 @@ pub enum Reply {
     Usage(serde_json::Value),
     Limits(serde_json::Value),
     Used { input:Option<u64>, output:Option<u64> },
+    Popups(Vec<crate::popup::Entry>),
+    Popup(crate::popup::Open),
     Inbox(Vec<inbox::Waiting>),
     Tasks(Vec<inbox::Task>),
     Side(Vec<side::Row>),
@@ -716,6 +722,10 @@ impl Backend {
                 action.apply(&self.checkout_dir(&checkout)?)?;
                 Reply::Accepted
             }
+            Command::Popups { checkout } => Reply::Popups(crate::popup::entries(&self.checkout_dir(&checkout)?)?),
+            Command::Popup { checkout, name, agent, trust } => Reply::Popup(crate::popup::open(
+                &self.checkout_dir(&checkout)?, &name, &agent, trust.as_deref()
+            )?),
             Command::Inbox => Reply::Inbox(self.inbox()?),
             Command::Side { group } => Reply::Side(self.side(group.unwrap_or_else(side::group))?),
             Command::SideSet { group, fold } => {
@@ -750,6 +760,7 @@ impl Backend {
                                 | "begin"
                                 | "story"
                                 | "usage" | "used" | "limits"
+                                | "popups" | "popup"
                                 | "inbox" | "tasks" | "task"
                                 | "side"
                                 | "side_set"
