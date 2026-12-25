@@ -1,3 +1,4 @@
+import {AppList,AppBoard,StepSettings,useAppEditor} from "./AppEditor.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Does } from "./App.tsx";
@@ -556,12 +557,16 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   useLayoutEffect(()=>mark(undefined),[checkout,address,current?.kind,documentOpen?current.name:undefined]);
   const docs:Place={ask,checkout,thread:at.thread,open:choose,select:mark,selected:selection,builder,
     build:(name,v)=>builder.current?.(name,v)??"Open a conversation first."};
+  const appId=current?.kind==="page"&&typeof current.page==="object"?current.page.app:undefined;
+  const editor=useAppEditor(ask,choose,appId,single);
   function tools(current:PaneTab|undefined,front:boolean){
     const page=front&&(route.at==="build"||route.at==="start")?route.at:current?.kind==="page"&&typeof current.page==="string"?current.page:current?.kind;
     return (front&&chooser)||!page||page==="new" ? <Offers key={checkout} side="right" ask={ask} checkout={checkout} thread={at.thread}
       open={openOffer} cancel={()=>{if(chooser)choosePage(false);else if(current)close(current);else toggleRight(false)}}/> : current?.kind==="terminal" ?
         <TerminalPane key={current.tab} tab={current.tab} checkout={checkout} sockets={does.shells}
           details={shells.find(t=>t.id===current.tab)} back={()=>activate(false,0,true)} restart={()=>void restart(current.tab)}/>
+      : page==="apps"?<AppList ask={ask} checkout={checkout} open={choose}/>
+      : current?.kind==="page"&&typeof current.page==="object"?<AppBoard editor={editor}/>
       : current?.kind==="run"? <RunGraph key={current.run} run={current.run}/>
       : current?.kind==="design"||current?.kind==="note"? <DocumentTab key={JSON.stringify([checkout,current])} tab={current}/>
       : page==="notes"||page==="designs"||page==="docs"? <DocumentTab key={checkout} tab={page}/>
@@ -574,6 +579,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   }
   function chat(t:PaneTab|undefined){
     const id=owner(t,rows)?.address;
+    if(t?.kind==="setup")return t.app===appId?<StepSettings editor={editor}/>:<button onClick={()=>choose({kind:"page",page:{app:t.app}})}>Edit {t.app}</button>;
     if(t?.kind==="step")return <StepThread key={JSON.stringify(t)} run={t.run} id={t.step}/>;
     if(t?.kind==="chooser")return <div class="frame-pages">
       <button onClick={()=>does.go({at:"new",...(selected?.project&&{project:selected.project})})}>New thread</button>
@@ -598,7 +604,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       return <section key={i} data-pane={target} data-current={focused} hidden={(zoom||!!focus)&&!front}
         class="main frame-pane" aria-label={title(t,rows)}
         onFocusIn={()=>activate(toRight,target)} onPointerDown={()=>activate(toRight,target)}>
-        <TabRow changeCounts={changeCounts} shells={shells} label={toRight?"Tools":"Conversations"} first={first&&!zoom&&!focus&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
+        <TabRow setupName={editor.step?.title||"Add a step"} changeCounts={changeCounts} shells={shells} label={toRight?"Tools":"Conversations"} first={first&&!zoom&&!focus&&(!toRight?sideButton:single&&<>{back}{sideButton}</>)}
           pane={p} rows={rows} choose={choose} close={close} split={split}
           add={()=>addTab(toRight)}
           last={<>{focused&&normalLabel}

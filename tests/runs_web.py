@@ -57,11 +57,15 @@ if grep -q 'Check spaces too'; then sleep 1; echo 'Spaces handled'; else sleep 1
 
 def play():
     root = prepare()
+    if os.getenv("FRAME_BUILDER"):
+        edits=[dict(op="add_step",kind="decision",factory="work",at="end")]
+        reply=json.dumps(dict(is_error=False,result=json.dumps(edits)))
+        (ui.HOME/"bin/claude").write_text("#!/bin/sh\ncat >/dev/null\ncat <<'END'\n"+reply+"\nEND\n")
     screen = None
     try:
         screen=ui.new_frame()
         url=re.search(r'https?://\S+',ui.mallee("web","--no-open")).group()
-        env={**ui.env(),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
+        env={**ui.env(),"FRAME_BUILDER":os.getenv("FRAME_BUILDER",""),"FRAME_URL":url,"CHANNEL":"chrome","RUN_LONG":os.getenv("RUN_LONG",""),"FRAME_RUNS":os.environ.get("RUN_WIDTH","1440"),
              "PW":os.environ.get("PW","playwright-core"),"OUT":str(ui.OUT),"BIN":ui.BIN,"PROJECT":str(root)}
         subprocess.run(["node","web/src/check.mjs"],env=env,timeout=165,check=True)
     finally:

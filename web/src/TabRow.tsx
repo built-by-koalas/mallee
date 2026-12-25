@@ -29,8 +29,8 @@ export function title(tab:PaneTab|undefined, rows:SideRow[]):string {
   }
 }
 
-export function TabRow({changeCounts,pane,rows,shells,first,last,choose,close,add,label,split}:{
-  changeCounts:string; pane:Pane|undefined;rows:SideRow[];shells:(TerminalTab & {unsaved:boolean})[];first?:ComponentChildren;last?:ComponentChildren;
+export function TabRow({setupName,changeCounts,pane,rows,shells,first,last,choose,close,add,label,split}:{
+  setupName?:string; changeCounts:string; pane:Pane|undefined;rows:SideRow[];shells:(TerminalTab & {unsaved:boolean})[];first?:ComponentChildren;last?:ComponentChildren;
   choose:(t:PaneTab)=>void;close:(t:PaneTab)=>void;add:()=>void;label:string;split:(tab:PaneTab,dir:"beside"|"below")=>void;
 }) {
   const [menu,show]=useState<PaneTab>();
@@ -58,7 +58,7 @@ export function TabRow({changeCounts,pane,rows,shells,first,last,choose,close,ad
     <div class="tab-strip" ref={list} role="tablist" aria-label={label}>
       {pane?.tabs.map((tab,i)=>{
         const shell=tab.kind==="terminal"?shells.find(t=>t.id===tab.tab):undefined;
-        const name=(shell?.running||title(tab,rows))+(shell?.unsaved?" +":""), active=i===pane.current;
+        const name=(tab.kind==="setup"&&setupName||shell?.running||title(tab,rows))+(shell?.unsaved?" +":""), active=i===pane.current;
         return <div class="frame-tab" key={JSON.stringify(tab)}>
           <button role="tab" title={name} aria-selected={active} tabIndex={active?0:-1} onClick={()=>choose(tab)} onContextMenu={e=>{e.preventDefault();show(tab)}}
             onKeyDown={e=>{

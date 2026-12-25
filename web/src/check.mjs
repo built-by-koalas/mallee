@@ -44,6 +44,55 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
+  if(process.env.FRAME_BUILDER){
+    const width=Number(process.env.FRAME_BUILDER), phone=width===390;
+    const shot=stage=>p.screenshot({path:process.env.OUT+"/builder-"+stage+".png"});
+    try {
+      await p.setViewportSize({width,height:phone?844:width===1180?760:900});
+      await p.goto(url.href);
+      if(phone){await p.locator(".frame-pane").first().waitFor();await p.waitForTimeout(700);await button("Show sidebar").first().click()}
+      await side.getByRole("button",{name:"Apps",exact:true}).click();
+      await p.locator(".app-choice").filter({hasText:"Repair"}).first().click();
+      await p.locator(".app-sheet").getByRole("button",{name:"Edit",exact:true}).click();
+      const board=p.locator(".flow-editor"),nodes=board.locator("[data-node]");
+      await nodes.first().waitFor();
+      await p.waitForTimeout(500);
+      await shot("graph");
+      if(!phone){
+        const tile=p.locator(".app-kinds").first().getByRole("button",{name:/Your decision/});
+        await tile.dragTo(board.locator(".app-plus").last());
+      }else{
+        await board.locator(".app-plus").last().click();
+        await board.getByRole("button",{name:/Your decision/}).click();
+        await p.locator(".app-sheet").getByText("‹ Back").click();
+      }
+      await nodes.nth(2).waitFor();
+      await nodes.nth(2).press("Alt+ArrowUp");
+      await board.locator("[data-node=review-1]:visible").waitFor();
+      await p.waitForFunction(()=>document.querySelectorAll("[data-node]")[1]?.dataset.node==="review-1");
+      await board.getByRole("button",{name:"Undo"}).click();
+      await p.waitForFunction(()=>document.querySelectorAll("[data-node]")[2]?.dataset.node==="review-1");
+      await board.getByRole("button",{name:"Undo"}).click();
+      await nodes.nth(2).waitFor({state:"detached"});
+      await board.locator("form input").fill("Ask for one more decision");
+      await button("Suggest change").click();
+      await button("Apply").waitFor();await shot("suggestion");
+      await button("Apply").click();
+      await button("Apply").waitFor({state:"detached"});
+      await board.locator("header").getByRole("button",{name:"Install"}).click();
+      const dialog=board.locator("dialog[open]");
+      await dialog.waitFor();await shot("install");
+      assert.equal(await p.evaluate(()=>document.activeElement?.textContent),"Not now");
+      await dialog.getByRole("button",{name:"Install",exact:true}).click();
+      await dialog.waitFor({state:"detached"});
+      await p.emulateMedia({colorScheme:"dark"});await p.waitForTimeout(350);await shot("dark");
+      assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+      assert.deepEqual(errors,[]);
+      console.log("Installed a suggested step",width);
+    } catch(e){await shot("failure");console.error((await p.locator("body").innerText()).slice(-600),errors);throw e}
+    finally {await browser.close()}
+    process.exit(0);
+  }
   if(process.env.FRAME_RUN_ANSWER){
     const width=Number(process.env.FRAME_RUN_ANSWER);
     try {
