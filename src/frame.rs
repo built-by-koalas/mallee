@@ -1643,9 +1643,11 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
             let selected = i == p.current as usize;
             let title = match tab {
                 Tab::Terminal { tab } => {
-                    let running = data.shells.iter().find(|t| t.id == *tab).and_then(|t| t.running.as_deref());
+                    let shell = data.shells.iter().find(|t| t.id == *tab);
+                    let running = shell.and_then(|t| t.running.as_deref());
+                    let machine = shell.and_then(|t| t.machine.as_ref()).map_or(String::new(), |m| format!("{m} · "));
                     let dirty = data.editors.get(tab).is_some_and(|e| e.unsaved);
-                    format!("$ {}{}{}", running.unwrap_or("Terminal"), if dirty { " +" } else { "" }, if running.is_some() { " ●" } else { "" })
+                    format!("$ {machine}{}{}{}", running.unwrap_or("Terminal"), if dirty { " +" } else { "" }, if running.is_some() { " ●" } else { "" })
                 }
                 Tab::Setup{app} => window.builder.title(app),
                 Tab::Run {run} => data.runs.title(run).unwrap_or_else(||label(tab,&data.rows)),

@@ -580,7 +580,11 @@ impl App {
                 if place.is_none() { typing = false; }
                 match place {
                     Some((host, dir)) => {
-                        head.extend([format!(" · {}", view::home_path(Path::new(&dir))), format!(" · {}", host_label(&host))].map(|s| Span::styled(s, DIM)));
+                        if let Some(peer) = self.tabs.strip.shared.get(n).and_then(|s|s.machine.as_ref()) {
+                            head.push(Span::styled(format!(" · {peer}"), DIM));
+                        } else {
+                            head.extend([format!(" · {}", view::home_path(Path::new(&dir))), format!(" · {}", host_label(&host))].map(|s| Span::styled(s, DIM)));
+                        }
                         lines.collect()
                     }
                     None if self.tabs.strip.shared.contains_key(n) => vec!["Shared terminal disconnected · Enter to reconnect".into()],

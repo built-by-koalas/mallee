@@ -1,4 +1,4 @@
-"""python3 tests/states_terminal.py target/debug/mallee 120 [--starting | --retry | --outside | --gone-link | --empty-docs | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers]
+"""python3 tests/states_terminal.py target/debug/mallee 120 [--starting | --retry | --outside | --gone-link | --empty-docs | --first | --ended | --missing-folder | --signed-out | --no-agents | --peers | --peer-tabs]
 For PNGs set MALLEE_SCREENS_TEXT=0, MALLEE_SCREENS_OUT and MALLEE_SCREENS_THEME (dark, light or mono).
 """
 import os
@@ -217,6 +217,9 @@ def play():
     if "--gone-link" in sys.argv:
         file=ui.HOME/"code/sydney/discontinued.txt"
         file.write_text("Old listing")
+    if "--peer-tabs" in sys.argv:
+        import peer_tabs
+        peer=peer_tabs.prepare(ui.HOME,ui.HOME/"code/sydney",ui.BIN)
     if "--peers" in sys.argv:
         ssh=ui.HOME/"bin/ssh"
         assert " " not in str(ssh)
@@ -233,6 +236,34 @@ esac
             '[{"name":"fast","ssh":"fast.invalid"},{"name":"slow","ssh":"slow.invalid"}]')
     s=ui.new_frame(outside="--outside" in sys.argv)
     try:
+        if "--peer-tabs" in sys.argv:
+            s.keys("C-z","i")
+            s.wait("A shell in",secs=8)
+            s.keys("lit:Terminal on studio","Enter")
+            s.wait("· studio",secs=10)
+            s.wait("‹ Back",secs=10)
+            s.keys("lit:echo remote''ready; echo there > check-peer","Enter")
+            s.wait("remoteready",secs=10)
+            s.keys("C-q","c")
+            s.wait("A shell in",secs=10)
+            s.keys("1")
+            s.wait("‹ Back",secs=10)
+            s.keys("lit:echo local''ready; echo here > check-local","Enter")
+            s.wait("localready",secs=10)
+            s.shot("peer-tabs")
+            s.keys("C-q","c")
+            s.wait("A shell in",secs=10)
+            s.keys("lit:Editor on studio","Enter")
+            s.wait("editor-ready",secs=10)
+            s.keys("lit:Edited in TUI","Enter")
+            s.wait("ended",secs=12)
+            root=ui.HOME/"code/sydney"
+            assert (root/"check-local").read_text().strip()=="here"
+            assert (peer/"check-peer").read_text().strip()=="there"
+            assert (peer/"edited").read_text().strip()=="Edited in TUI"
+            assert not (peer/"check-local").exists() and not (root/"check-peer").exists()
+            print("Mixed local and remote tabs",ui.COLS)
+            return
         if "--empty-docs" in sys.argv:
             for page,label in [("Docs","No notes or designs yet"),("Notes","No notes yet"),("Designs","No designs yet")]:
                 s.keys("C-k","lit:"+page)
