@@ -381,6 +381,13 @@ if (process.env.FRAME_URL) {
         await p.keyboard.press("Control+k");
         const search=p.getByRole("dialog",{name:"Search",exact:true});
         const field=search.getByRole("textbox");
+        const results=search.locator(".panel-result");
+        await results.nth(1).waitFor();
+        await field.press("ArrowDown");
+        assert(await field.evaluate(el=>el===document.activeElement));
+        await results.first().focus();
+        await p.keyboard.press("ArrowDown");
+        assert(await results.nth(1).evaluate(el=>el===document.activeElement),"Search focus follows the highlighted result");
         await field.fill("Tasks");
         await search.getByRole("button",{name:/Tasks.*Page/}).first().waitFor();
         await shot("find");
@@ -393,6 +400,10 @@ if (process.env.FRAME_URL) {
         const filter=settings.getByRole("textbox");
         await settings.getByText("Sidebar side",{exact:true}).waitFor();
         await shot("settings");
+        const rows=settings.locator(".setting");
+        await rows.first().locator("button").first().focus();
+        await p.keyboard.press("ArrowDown");
+        assert(await rows.nth(1).evaluate(el=>el.contains(document.activeElement)),"Settings focus follows the highlighted row");
         await filter.fill("Notices");
         const ask=settings.getByRole("switch",{name:"Questions"});
         await ask.waitFor();
