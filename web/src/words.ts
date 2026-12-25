@@ -312,6 +312,7 @@ export function writingOf(state: OpenState, entries: readonly Entry[], extraSent
 }
 
 /** Recovery text never claims an operation was rolled back unless the server confirmed it. */
+export const signedOut = (agent: AgentName): string => `${agent} isn't signed in.`;
 export const disconnected = "Not connected. Your words are kept. Trying again…";
 export function failureText(reply:{error:string;kind?:import("./wire.ts").FailureKind;undo?:string}):string {
   const {error,kind,undo}=reply;

@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","states","first","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","states","first","signed-out","no-agents","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -100,9 +100,10 @@ if (process.env.FRAME_URL) {
         await browser.close();
         process.exit(0);
       }
-      if(process.env.BUILD_MODE==="first"){
+      if(["first","signed-out"].includes(process.env.BUILD_MODE)){
         await p.getByText("No projects yet",{exact:true}).waitFor();
-        await shot("first");
+        const signedOut=process.env.BUILD_MODE==="signed-out";
+        if(!signedOut)await shot("first");
         await button("Open a folder").click();
         const folder=p.getByRole("dialog");
         await folder.getByRole("button",{name:"Library demo",exact:true}).press("Enter");
@@ -110,6 +111,25 @@ if (process.env.FRAME_URL) {
         const message=p.locator("main .first textarea");
         await p.locator('main select[aria-label="Agent"]').selectOption("claude");
         await message.fill("Describe the library");
+        if(signedOut){
+          const {writeFileSync,readFileSync}=await import("node:fs");
+          writeFileSync(process.env.PROJECT+"/signed-out","yes");
+          await message.press("Enter");
+          await p.getByText("claude isn't signed in.",{exact:true}).waitFor({timeout:18000});
+          const draft=p.locator("main .dock textarea").first();
+          await draft.fill("Keep this question");
+          await draft.press("Enter");
+          await button("Sign in").press("Enter");
+          await p.getByText(/Open this thread in Mallee/).waitFor();
+          await shot("signed-out");
+          assert.equal(await draft.inputValue(),"Keep this question");
+          const told=readFileSync(process.env.PROJECT+"/told","utf8").trim().split("\n");
+          assert.deepEqual(told.map(line=>JSON.parse(line)[1]),["Describe the library"]);
+          assert.deepEqual(errors,[]);
+          console.log("Signed out with draft intact",width);
+          await browser.close();
+          process.exit(0);
+        }
         await shot("new");
         await message.press("Enter");
         await p.getByText("Done: Describe the library",{exact:true}).first().waitFor({timeout:18000});
