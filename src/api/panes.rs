@@ -180,6 +180,14 @@ pub(crate) fn file(checkout: &str) -> PathBuf {
     crate::config_file("panes").join(format!("{}.json", notes::hash(checkout.as_bytes())))
 }
 
+/// Only a known missing directory counts. A permission error does not mean it moved.
+pub fn missing_checkout(path: &Path) -> bool {
+    path.is_absolute() && match path.metadata() {
+        Ok(info) => !info.is_dir(),
+        Err(e) => matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+    }
+}
+
 impl Backend {
     pub(crate) fn checkout_dir(&self, checkout: &str) -> Result<PathBuf> {
         if !side::enabled() {
