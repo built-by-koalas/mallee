@@ -496,7 +496,7 @@ impl Backend {
                 {
                     return Err("Unknown checkout".into());
                 }
-                let c = readers::list_all(&[cwd.clone()])
+                let c = readers::list(&agent, std::slice::from_ref(&cwd))
                     .into_iter()
                     .find(|c| c.id == id && c.agent == agent && c.cwd == cwd)
                     .ok_or("Unknown thread")?;

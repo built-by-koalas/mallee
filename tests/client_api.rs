@@ -25,7 +25,8 @@ impl Client {
             .env(
                 "PATH",
                 std::env::join_paths(
-                    std::iter::once(root.to_owned())
+                    [root.to_owned(), root.join("bin")]
+                        .into_iter()
                         .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
                 )
                 .unwrap(),
@@ -242,8 +243,19 @@ fn standalone_transcript_and_provider_resume() {
             .iter()
             .any(|h| h["id"] == id)
     );
+    // A Claude read must not start another provider's session discovery.
+    std::fs::create_dir(root.join("bin")).unwrap();
+    std::fs::create_dir(root.join("opencode")).unwrap();
+    let unrelated = root.join("bin/opencode");
+    std::fs::write(
+        &unrelated,
+        "#!/bin/sh\ntouch \"$HOME/queried-other-provider\"\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&unrelated, std::fs::Permissions::from_mode(0o700)).unwrap();
     let turns = c.call(json!({"op":"thread","agent":"claude","id":id,"cwd":root}));
     assert_eq!(turns[0]["text"], "outside the app");
+    assert!(!root.join("queried-other-provider").exists());
     let tab = c.call(json!({"op":"agent","provider":"claude","model":"sample","resume":id}))["id"]
         .clone();
     let mut screen = Value::Null;
