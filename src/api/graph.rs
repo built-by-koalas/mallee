@@ -143,7 +143,7 @@ fn question(a: &factory::Ask) -> Question {
     }
 }
 
-fn attempt(a: &factory::Attempt, r: &Run, kind: StepKind) -> AttemptView {
+pub(super) fn attempt(a: &factory::Attempt, r: &Run, kind: StepKind) -> AttemptView {
     let state = match a.state {
         AttemptState::Waiting if kind == StepKind::Question => State::Asks,
         AttemptState::Asking => State::Asks,
@@ -199,10 +199,15 @@ fn available(task: Option<&Task>, run: Option<&Run>, step: &factory::RunStep) ->
     }
     let Some(t) = task else { return can };
     let provider = t.action.provider().is_some() && run.at.as_ref() == Some(&step.id);
-    if provider || t.action == Action::Worker {
+    if provider || (t.action == Action::Worker && t.route.is_some()) {
         match a.state {
             AttemptState::Waiting if a.ended.is_none() => can.push(Can::Stop),
-            AttemptState::Stopped if a.ended.is_none() => can.push(Can::GoOn),
+            AttemptState::Stopped if a.ended.is_none() => {
+                can.push(Can::GoOn);
+                if !provider {
+                    can.push(Can::StartOver)
+                }
+            }
             AttemptState::Passed if t.action == Action::Worker && step.passed => can.push(Can::StartOver),
             _ => {}
         }
@@ -354,7 +359,78 @@ fn select<'a>(m: &'a apps::Manifest, id: Option<&str>) -> Result<&'a Factory, St
         (Some(id), all) => all.iter().find(|f| f.id == id).ok_or_else(|| "Unknown workflow".into()),
     }
 }
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum StepCommand {
+    Stop,
+    GoOn,
+    StartOver,
+    Message { text: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GraphAction {
+    StopRun,
+    Step { step: String, attempt: u32, command: StepCommand },
+}
+
 impl Backend {
+    pub fn graph_control(&mut self, run: String, revision: String, action: GraphAction) -> Result<Graph, String> {
+        use factory::app::{Control, Target, WorkerAction};
+        let graph = self.graph(GraphOf::Run(run.clone()))?;
+        if graph.revision != revision {
+            return Err("The run changed. Look again.".into());
+        }
+        let revision = revision.parse().map_err(|_| "Invalid revision.")?;
+        if let Some(id) = graph.record {
+            let act = match action {
+                GraphAction::StopRun => apps::Action::Stop { id, run: run.clone() },
+                GraphAction::Step { step, attempt, command } => {
+                    let view = graph.rows.iter().flatten().find(|v| v.id == step).ok_or("Unknown step.")?;
+                    if view.attempts.last().is_none_or(|a| a.number != attempt) {
+                        return Err("That try is over. Send it to the new one?".into());
+                    }
+                    let required = match &command {
+                        StepCommand::Stop => Can::Stop,
+                        StepCommand::GoOn => Can::GoOn,
+                        StepCommand::StartOver => Can::StartOver,
+                        StepCommand::Message { .. } => Can::Message,
+                    };
+                    if !view.can.contains(&required) {
+                        return Err("This step changed. Look again.".into());
+                    }
+                    if view.can.contains(&Can::Message) {
+                        let thread = self.registry.show(&graph.app, &run)?.thread;
+                        let target = Target { thread, run: run.clone(), step, attempt, revision };
+                        let command = match command {
+                            StepCommand::Stop => Control::Pause,
+                            StepCommand::GoOn => Control::Resume,
+                            StepCommand::StartOver => Control::Retry,
+                            StepCommand::Message { text } => Control::Message { text },
+                        };
+                        apps::Action::Agent { id, target, command }
+                    } else {
+                        let command = match command {
+                            StepCommand::Stop => WorkerAction::Pause,
+                            StepCommand::GoOn => WorkerAction::Resume,
+                            StepCommand::StartOver => WorkerAction::Retry,
+                            StepCommand::Message { .. } => return Err("No agent here.".into()),
+                        };
+                        apps::Action::Worker { id, run: run.clone(), step, attempt, command }
+                    }
+                }
+            };
+            self.registry.act_at(&graph.app, act, run.clone(), revision)?;
+        } else if matches!(action, GraphAction::StopRun) {
+            let (root, _) = self.project_run(&run)?;
+            factory::stop_at(&root, &run, Some(revision))?;
+        } else {
+            return Err("This step has no controls.".into());
+        }
+        self.graph(GraphOf::Run(run))
+    }
+
     fn project_run(&self, id: &str) -> Result<(std::path::PathBuf, Run), String> {
         let mut found = None;
         for root in crate::catalog::Sources::read(&self.root).1.roots {
@@ -427,6 +503,15 @@ impl Backend {
                         for rec in state.records {
                             if let Some(job) = rec.runs.into_iter().find(|job| job.run.id == id) {
                                 let mut graph = Graph::draw(&job.run.setup.workflow, Some(&job.factory), None, Some(&job.run))?;
+                                for step in graph.rows.iter_mut().flatten() {
+                                    if let Some(last) = step.attempts.last_mut()
+                                        && let Some(text) = job.output(&step.id, last.number)
+                                        && let Some(line) = text.lines().find(|line| !line.trim().is_empty())
+                                    {
+                                        last.line = line.into();
+                                        step.line = line.into();
+                                    }
+                                }
                                 graph.app = m.id;
                                 graph.record = Some(rec.id);
                                 return Ok(graph);

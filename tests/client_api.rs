@@ -870,7 +870,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 81);
+    assert_eq!(count, 82);
 }
 
 #[test]
@@ -1921,6 +1921,10 @@ steps=[
         assert_eq!(current["rows"][0][0]["attempts"].as_array().unwrap().len(),attempt);
         assert_eq!(current["waits"]["step"],"approve");
     }
+    let story = |attempt| json!({"op":"story","of":{"kind":"step","run":id,"step":"fix","attempt":attempt},"limit":10});
+    assert_eq!(b.call(story(1))["items"][1]["body"]["parts"][0]["data"], "Fixed");
+    assert_eq!(b.call(story(3))["items"][1]["body"]["parts"][0]["data"], "OK");
+    assert!(b.request(story(4))["error"].is_object());
     let last=answer(&current["waits"],"approve","");
     let done=b.call(last.clone());
     assert_eq!(done["state"],"done");
@@ -1945,4 +1949,68 @@ steps=[
     let task = records.iter().find(|r|r["title"]=="Check the checkout").unwrap();
     assert_eq!(task["runs"][0]["run"]["origin_thread"], origin);
     assert_eq!(task["runs"].as_array().unwrap().len(), 1);
+    let step = |graph:&Value, command:&str| json!({"op":"graph_control","run":launched["id"],"revision":graph["revision"],
+        "action":{"op":"step","step":"review","attempt":1,"command":command}});
+    let mut fix = worker("fix",json!({"complete":{"output":"Fixed"}}));
+    fix["action"]["id"]=task["id"].clone();
+    fix["action"]["run"]=launched["id"].clone();
+    a.call(fix);
+    let parallel = a.call(json!({"op":"graph","of":{"run":launched["id"]}}));
+    let paused = b.call(step(&parallel,"stop"));
+    assert!(a.request(step(&parallel,"go_on"))["error"].is_object());
+    let resumed = a.call(step(&paused,"go_on"));
+    let paused = b.call(step(&resumed,"stop"));
+    let retry = a.call(step(&paused,"start_over"));
+    assert_eq!(retry["rows"][1][1]["attempts"][1]["number"], 2);
+    assert_eq!(retry["rows"][1][0], parallel["rows"][1][0]);
+    assert!(b.request(step(&retry,"stop"))["error"].is_object());
+    let stopped = a.call(json!({"op":"graph_control","run":launched["id"],"revision":retry["revision"],"action":{"op":"stop_run"}}));
+    assert_eq!(stopped["state"], "stopped");
+}
+
+#[test]
+fn graph_messages_reach_only_the_displayed_agent_attempt() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    std::fs::write(home.path().join("pi"), r#"#!/bin/sh
+if grep -q 'Check spaces too'; then echo 'Spaces handled'; else sleep 5; echo 'Late result'; fi
+"#).unwrap();
+    let mut a = Client::at(&root, root.parent().unwrap());
+    let mut b = Client::at(&root, root.parent().unwrap());
+    let source = r#"version=2
+id="repair"
+name="Repair"
+entry="tasks"
+permissions=["records","factories","pi"]
+pages=[{id="tasks",title="Tasks",fields=["goal"],actions=["work"]}]
+[[factories]]
+id="work"
+title="Repair"
+steps=[
+{id="fix",title="Fix",owner="Writer",action="pi",text="Repair it",route={after=[]}},
+{id="approve",title="Approve",owner="You",action="review",text="Ready?",back="fix",route={after=["fix"],input="fix"}}
+]"#;
+    a.call(json!({"op":"edit","revision":0,"edit":{"op":"save","source":source}}));
+    a.call(json!({"op":"edit","revision":1,"edit":{"op":"install"}}));
+    let of = json!({"before":{"app":"repair","project":root,"words":"Empty search"}});
+    let card = a.call(json!({"op":"graph","of":of}));
+    let first = a.call(json!({"op":"graph_start","of":of,"revision":card["revision"],"request":"spaces"}));
+    let send = json!({"op":"graph_control","run":first["id"],"revision":first["revision"],
+        "action":{"op":"step","step":"fix","attempt":1,"command":{"message":{"text":"Check spaces too"}}}});
+    let second = b.call(send.clone());
+    assert_eq!(second["rows"][0][0]["attempts"][1]["number"], 2);
+    assert!(a.request(send)["error"].is_object());
+    for _ in 0..60 {
+        let g = a.call(json!({"op":"graph","of":{"run":first["id"]}}));
+        if g["state"] == "asks" {
+            assert_eq!(g["rows"][0][0]["line"], "Spaces handled");
+            let story = b.call(json!({"op":"story","of":{"kind":"step","run":first["id"],"step":"fix","attempt":1},"limit":10}));
+            assert_eq!(story["items"][1]["body"]["text"], "Check spaces too");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("fixture agent did not reach approval");
 }

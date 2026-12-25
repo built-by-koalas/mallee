@@ -311,3 +311,11 @@ Start only after confirmation. Send the same `of` as the card, its `revision`, a
 Use `graph_answer` only on the separate Send answer action. Send `run`, the displayed question's `key` and `seen`, the choice ID as `pick`, and `reason` when required. For the browser, the outer request also needs a unique action key. The nested question key belongs to the question and is distinct from that outer request key. The reply is the updated graph.
 
 A mismatched change returns “The change is newer than this question. Look again.” An old attempt or an already answered question is also refused. Read the graph again and show its current `waits` or the decision in `answers`. Each answer records its source when known. Never replay an old choice on a new question.
+
+For an individual step send `graph_control` with the run ID, displayed revision and the exact step and attempt. Offer only actions in `can`. A step's `stop` pauses it. Use `go_on` to continue, `start_over` for a fresh attempt, or `{"message":{"text":"Check spaces too"}}` for an agent. If the target changed, refresh and ask before sending again. A confirmed whole-run stop uses `{"op":"stop_run"}` as the action instead. The response is the new graph.
+
+```json
+{"op":"graph_control","run":"app-0123456789abcdef","revision":"3","action":{"op":"step","step":"review","attempt":1,"command":"stop"}}
+```
+
+Read one attempt with `story` and `of: {"kind":"step","run":"app-0123456789abcdef","step":"fix","attempt":1}`. Installed agent steps can show their task, targeted messages, live text and saved output without a provider transcript. Refresh while working. Historical runs without an output index may only have the saved result line. A live terminal is available only when the backend advertises it.

@@ -42,6 +42,7 @@ const METHODS: &[&str] = &[
     "graph",
     "graph_answer",
     "graph_start",
+    "graph_control",
     "actions",
     "do",
     "panes",
@@ -82,6 +83,7 @@ pub struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Graph { of: graph::GraphOf },
+    GraphControl { run: String, revision: String, action: graph::GraphAction },
     GraphStart { of: graph::GraphOf, revision: String, request: String, origin_thread: Option<ThreadKey> },
     GraphAnswer {
         run: String, key: String, seen: String, pick: factory::Pick,
@@ -590,6 +592,8 @@ impl Backend {
 
     pub fn execute(&mut self, command: Command) -> Result<Reply> {
         Ok(match command {
+            Command::GraphControl { run, revision, action } =>
+                Reply::Graph(Box::new(self.graph_control(run,revision,action)?)),
             Command::GraphStart { of, revision, request, origin_thread } =>
                 Reply::Graph(Box::new(self.graph_start(of,revision,request,origin_thread)?)),
             Command::GraphAnswer { run, key, seen, pick, reason } => {

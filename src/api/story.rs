@@ -253,6 +253,103 @@ fn transcript(agent: &str, turns: Vec<readers::Turn>, state: State) -> Vec<Item>
     items
 }
 
+impl factory::app::Job {
+    pub(super) fn output(&self, step: &str, number: u32) -> Option<&str> {
+        let index = self
+            .attempt_outputs
+            .get(&format!("{step}:{number}"))
+            .or_else(|| {
+                let s = self.run.steps.iter().find(|s| s.id == step)?;
+                if s.passed && s.attempts.last()?.number == number {
+                    self.outputs.get(step)
+                } else {
+                    None
+                }
+            })?;
+        self.artifacts.get(*index).map(String::as_str)
+    }
+
+    fn step_story(&self, step: &str, number: u32) -> Result<Vec<Item>> {
+        let task = self
+            .factory
+            .steps
+            .iter()
+            .find(|t| t.id == step)
+            .ok_or("Unknown step")?;
+        let a = self
+            .run
+            .steps
+            .iter()
+            .find(|s| s.id == step)
+            .and_then(|s| s.attempts.iter().find(|a| a.number == number))
+            .ok_or("Unknown attempt")?;
+        let id = format!("{}:{step}:{number}", self.run.id);
+        let mut items = vec![Item {
+            id: format!("{id}:task"),
+            at: a.started,
+            body: Body::App {
+                name: self.factory.title.clone(),
+                text: task.text.clone(),
+            },
+        }];
+        for (i, m) in self
+            .instructions
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.target.step == step && m.target.attempt == number)
+        {
+            items.push(Item {
+                id: format!("{id}:message:{i}"),
+                at: a.started,
+                body: Body::You {
+                    text: m.text.clone(),
+                    about: None,
+                    comments: vec![],
+                    pictures: vec![],
+                },
+            });
+        }
+        let state = super::graph::attempt(a, &self.run, super::graph::StepKind::Agent).state;
+        let text = self
+            .output(step, number)
+            .map(str::to_owned)
+            .or_else(|| {
+                (a.ended.is_none() && self.run.at.as_deref() == Some(step))
+                    .then(|| self.live())
+                    .flatten()
+            })
+            .unwrap_or_else(|| a.line.clone());
+        items.push(Item {
+            id: format!("{id}:reply"),
+            at: a.ended.unwrap_or(a.started),
+            body: Body::Agent {
+                by: task.action.provider().unwrap_or(&task.owner).into(),
+                parts: vec![Part::Text(text)],
+                state,
+                why: None,
+            },
+        });
+        Ok(items)
+    }
+}
+
+fn page(
+    mut items: Vec<Item>,
+    before: Option<&str>,
+    limit: u16,
+    usage: Option<Window>,
+) -> Result<(Vec<Item>, bool, Option<Window>)> {
+    if let Some(cursor) = before {
+        let end = items
+            .iter()
+            .position(|i| i.id == cursor)
+            .ok_or("Unknown story item")?;
+        items.truncate(end);
+    }
+    let start = items.len().saturating_sub(limit as usize);
+    Ok((items.split_off(start), start != 0, usage))
+}
+
 impl Backend {
     pub fn story(
         &mut self,
@@ -281,7 +378,14 @@ impl Backend {
             }
         }
         for (_, s) in self.registry.installed()? {
-            runs.extend(s.records.into_iter().flat_map(|r| r.runs).map(|j| j.run));
+            for job in s.records.into_iter().flat_map(|r| r.runs) {
+                if let Of::Step { run, step, attempt } = of
+                    && job.run.id == *run
+                {
+                    return page(job.step_story(step, *attempt)?, before, limit, None);
+                }
+                runs.push(job.run);
+            }
         }
         let key = match of {
             Of::Thread(k) => {
@@ -341,7 +445,10 @@ impl Backend {
             items.push(Item {
                 id: format!("run:{}", r.id),
                 at: r.started,
-                body: Body::Run { run: r.id.clone(), title: r.setup.workflow.title.clone() },
+                body: Body::Run {
+                    run: r.id.clone(),
+                    title: r.setup.workflow.title.clone(),
+                },
             });
         }
         let cwd = Path::new(&key.cwd);
@@ -387,21 +494,13 @@ impl Backend {
             }
         }
         items.sort_by_key(|i| i.at);
-        if let Some(cursor) = before {
-            let end = items
-                .iter()
-                .position(|i| i.id == cursor)
-                .ok_or("Unknown story item")?;
-            items.truncate(end);
-        }
-        let start = items.len().saturating_sub(limit as usize);
         let usage = readers::usage::cached_highest(c.agent, &c.account, &c.model).and_then(|l| {
             Some(Window {
                 name: l.name,
                 used_percent: l.used_percent?,
             })
         });
-        Ok((items.split_off(start), start != 0, usage))
+        page(items, before, limit, usage)
     }
 }
 

@@ -54,6 +54,9 @@ pub struct Job {
     pub events: Vec<String>,
     #[serde(default)]
     pub outputs: BTreeMap<String, usize>,
+    /// Unlike outputs, this survives a send-back. Never show a later try's work in an older tab.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) attempt_outputs: BTreeMap<String, usize>,
     #[serde(default)]
     pub instructions: Vec<Instruction>,
 }
@@ -273,6 +276,7 @@ impl Job {
             producers: BTreeMap::new(),
             events: vec![],
             outputs: BTreeMap::new(),
+            attempt_outputs: BTreeMap::new(),
             instructions: vec![],
         };
         job.advance()?;
@@ -362,7 +366,8 @@ impl Job {
             WorkerAction::Resume if a.state == AttemptState::Stopped && a.ended.is_none() => {
                 a.state = AttemptState::Waiting
             }
-            WorkerAction::Retry if a.ended.is_some() && a.state == AttemptState::Passed => {
+            WorkerAction::Retry if (a.ended.is_some() && a.state == AttemptState::Passed)
+                || (a.ended.is_none() && a.state == AttemptState::Stopped && crate::api::side::enabled()) => {
                 self.reset_branch(i)
             }
             _ => return Err("Invalid worker transition".into()),
@@ -646,6 +651,10 @@ impl Job {
         }
         self.outputs
             .insert(r.steps[step].id.clone(), self.artifacts.len());
+        if crate::api::side::enabled() {
+            let current = &r.steps[step];
+            self.attempt_outputs.insert(format!("{}:{}", current.id, current.attempts.len()), self.artifacts.len());
+        }
         self.artifacts.push(output);
         carry::pass(r, "Worker artifact recorded");
         if graph {

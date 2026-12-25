@@ -555,6 +555,7 @@ export type TextEdit = {op:"text";slug:string;base:number;frame:string;path:numb
 export interface Calls extends FindCalls, StopCalls, BackCalls {
   graph: {params:{of:GraphOf};result:Graph};
   graph_answer: {params:{run:string;key:string;seen:string;pick:string;reason?:string};result:Graph};
+  graph_control: {params:{run:string;revision:string;action:{op:"stop_run"}|{op:"step";step:string;attempt:number;command:"stop"|"go_on"|"start_over"|{message:{text:string}}}};result:Graph};
   graph_start: {params:{of:Extract<GraphOf,{before:object}>;revision:string;request:string;origin_thread?:ThreadKey};result:Graph};
   documents: {params:{checkout:string;thread?:ThreadKey};result:DocumentSummary[]};
   note: {params:{checkout:string;action:ReadRevision|{op:"write";slug:string;base:number;body:string}};result:NoteRevision};

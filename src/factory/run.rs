@@ -638,9 +638,14 @@ fn reachable(store: &Store, run: &Run) -> Result<(), String> { store.ensure(run)
 
 /// Stop a run at any time. Its process halts what is running and keeps the work: `Stopping` until it has.
 pub fn stop(dir: &Path, id: &str) -> Result<Run, String> {
+    stop_at(dir, id, None)
+}
+
+pub(crate) fn stop_at(dir: &Path, id: &str, expected: Option<u64>) -> Result<Run, String> {
     let store = Store::at(dir, id)?;
     let (mut before, mut over) = (false, false);
     let run = store.update(|r| {
+        if expected.is_some_and(|n| n != r.revision) { return Err("The run changed. Look again.".into()); }
         if r.state.over() { over = true; return Ok::<_, String>(()); }
         before = r.stop;
         (r.stop, r.state) = (true, RunState::Stopping);

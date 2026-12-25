@@ -426,7 +426,14 @@ impl Registry {
                     let stamp = snap.record(&id)?.preview(flow)?;
                     snap.apply(&m, Action::Start { id, factory, stamp, request, origin_thread })?;
                 }
-                Change::Act(action) => snap.apply(&m, action)?,
+                Change::Act(action, expected) => {
+                    if let Some((run, revision)) = expected
+                        && !snap.jobs().any(|j| j.run.id == run && j.run.revision == revision)
+                    {
+                        return Err("The run changed. Look again.".into());
+                    }
+                    snap.apply(&m, action)?;
+                }
                 Change::Answer(key, pick, reason, screen) => {
                     if !m.permissions.contains(&Permission::Factories)
                         || crate::mux::factory_run().is_some()
@@ -531,7 +538,11 @@ impl Registry {
         Ok(self.access(id, None)?.1)
     }
     pub fn act(&mut self, id: &str, action: Action) -> Result<Snapshot> {
-        Ok(self.access(id, Some(Change::Act(action)))?.1)
+        Ok(self.access(id, Some(Change::Act(action, None)))?.1)
+    }
+    pub(crate) fn act_at(&mut self, id: &str, action: Action, run: String, revision: u64) -> Result<()> {
+        self.access(id, Some(Change::Act(action, Some((run, revision)))))?;
+        Ok(())
     }
     pub fn waiting(&mut self) -> Result<Vec<factory::Run>> {
         let mut runs = vec![];
@@ -590,7 +601,7 @@ enum Change {
     },
     Finish(String, u64, Result<String>),
     Attach(String, RepositoryRun),
-    Act(Action),
+    Act(Action, Option<(String, u64)>),
     Answer(factory::AskKey, factory::Pick, String, factory::Screen),
 }
 
