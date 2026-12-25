@@ -2136,6 +2136,28 @@ fn builder_drafts_keep_fifty_edits_per_app_across_clients() {
 }
 
 #[test]
+fn builder_import_is_a_draft_and_never_replaces_an_existing_app() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let root = home.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&root).unwrap();
+    story_fixture(&root);
+    let mut a = Client::at(&root, root.parent().unwrap());
+    let source = include_str!("../examples/apps/brief/mallee.toml");
+    let import = |revision, text: &str| json!({"op":"edit","revision":revision,"edit":{"op":"import","source":text}});
+    assert!(a.request(import(0,"bad"))["error"].is_object());
+    let draft = a.call(import(0,source));
+    assert_eq!(draft["source"],source);
+    assert_eq!(draft["undo_count"],0);
+    assert!(a.request(import(1,source))["error"].is_object());
+    let review = a.call(json!({"op":"installing","revision":1}));
+    assert_eq!(review["new_permissions"],json!(["records","factories"]));
+    assert!(a.call(json!({"op":"sync"}))["apps"].as_array().unwrap().is_empty());
+    a.call(json!({"op":"edit","revision":1,"edit":{"op":"install"}}));
+    assert!(a.request(import(2,source))["error"].is_object());
+    assert_eq!(a.call(json!({"op":"draft"}))["revision"],2);
+}
+
+#[test]
 fn builder_install_preview_matches_the_reviewed_revision() {
     let home = tempfile::tempdir_in("/tmp").unwrap();
     let root = home.path().canonicalize().unwrap().join("project");
