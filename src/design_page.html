@@ -99,7 +99,8 @@ button, select, textarea { font: inherit; color: inherit; background: none; bord
   <span class="sep"></span>
   <button id="copy" title="Copy the selected element as HTML, with the design's styles (⌘C)" disabled>Copy as HTML</button>
 </div>
-<script>
+<script type="module">
+import { frameStyle, framePoint, NO_TEXT, textField } from "/lib/canvas.mjs";
 const params = new URLSearchParams(location.search);
 // the key is taken out of the address at once: a design's frames are drawn here, and an image in one could
 // send this page's address on as its referrer. Kept for the tab, so a reload still works.
@@ -146,9 +147,7 @@ function fit() {
 // The iframe is sandboxed without scripts (and says so again in its CSP), so nothing in a .mled runs,
 // and its CSS stays inside it.
 function frameDoc(html, f) {
-  const name = f.name.replace(/[\\"]/g, '\\$&');
-  return `<meta http-equiv="Content-Security-Policy" content="script-src 'none'">${html}\n<style data-mallee>html, body { margin: 0 !important; padding: 0 !important } [data-frame]:not([data-frame="${name}"]) { display: none !important }
-[data-frame="${name}"] { position: static !important; margin: 0 !important; box-sizing: border-box; width: ${f.width}px !important; height: ${f.height}px !important; overflow: hidden }</style>\n`;
+  return `<meta http-equiv="Content-Security-Policy" content="script-src 'none'">${html}\n<style data-mallee>${frameStyle(f)}</style>\n`;
 }
 
 function draw() {
@@ -297,10 +296,8 @@ function hit(e) {
   const el = e.target.closest('.frame'), doc = el && docOf(el), root = rootOf(el, doc);
   if (!root) return null;
   const r = el.getBoundingClientRect(), t = doc.elementFromPoint((e.clientX - r.left) / z, (e.clientY - r.top) / z);
-  if (!t || !root.contains(t)) return null;
-  const path = [], tags = [];
-  for (let n = t; n !== root; n = n.parentElement) { path.unshift([...n.parentElement.children].indexOf(n)); tags.unshift(n.tagName.toLowerCase()); }
-  return { el, node: t, frame: el.dataset.name, path, tags, box: t.getBoundingClientRect(), base: +el.querySelector('iframe:not(.next)').dataset.v };
+  const point = framePoint(root, t);
+  return point && { ...point, el, frame: el.dataset.name, base: +el.querySelector('iframe:not(.next)').dataset.v };
 }
 function hoverOn(h) {
   world.querySelector('.hover')?.remove();
@@ -423,21 +420,13 @@ async function copy() {
 $('#copy').onclick = copy;
 
 // text: an element holding text alone, edited over itself in its own font; Enter or a click elsewhere saves, Esc leaves it
-const NO_TEXT = /^(img|input|br|hr|video|audio|iframe|canvas|svg|select|object|embed)$/;
 let textSaving = false, carried = null;
 function editText(h) {
   world.querySelector('.edit')?.blur();
   if (!h) return;
   if (textSaving) return toast('Saving your last edit: click again in a moment');
   if (h.node.children.length || NO_TEXT.test(h.tags.at(-1) || '')) return toast('Only an element holding text alone is edited here: click the text itself');
-  const cs = getComputedStyle(h.node), ta = document.createElement('textarea'), b = h.box, o = { ...h, at: slug };
-  // what is behind it: its own background, else the first an element around it has
-  let bg = 'rgb(255, 255, 255)';
-  for (let n = h.node; n; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { bg = c; break; } }
-  ta.className = 'edit';
-  ta.style.cssText += `;left:${b.left}px;top:${b.top}px;width:${b.width}px;height:${b.height}px;background:${bg};color:${cs.color};font:${cs.font};line-height:${cs.lineHeight};letter-spacing:${cs.letterSpacing};text-align:${cs.textAlign};text-transform:${cs.textTransform};padding:${cs.padding}`;
-  // as it reads: its whitespace collapsed unless the element keeps it (a <pre>); a no-break space kept
-  const was = /^pre|break-spaces/.test(cs.whiteSpace) ? h.node.textContent : h.node.textContent.replace(/[ \t\n\r\f]+/g, ' ').replace(/^ | $/g, '');
+  const { ta, was } = textField(h), o = { ...h, at: slug };
   // a draft refused comes back on the same element of the same design alone (and is checked against what it shows)
   const back = carried && carried.at === slug && carried.frame === h.frame && String(carried.path) === String(h.path) && carried.was === was;
   ta.value = back ? carried.text : was; carried = null;

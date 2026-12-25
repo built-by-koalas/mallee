@@ -26,6 +26,8 @@ base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nX-Content-Type-Op
 const CANVAS: &str = include_str!("design_page.html");
 /// The editor (Quill) and markdown both ways (marked in, turndown out), served from mallee itself: nothing from the network.
 const LIBS: &[(&str, &str, &str)] = &[
+    ("/lib/canvas.mjs", "text/javascript", include_str!("../web/src/docs/canvas.mjs")),
+    ("/lib/editor.js", "text/javascript", include_str!("notes_editor.js")),
     ("/lib/quill.js", "text/javascript", include_str!("notes_vendor/quill.js")),
     ("/lib/quill.bubble.css", "text/css", include_str!("notes_vendor/quill.bubble.css")),
     ("/lib/marked.js", "text/javascript", include_str!("notes_vendor/marked.umd.js")),
