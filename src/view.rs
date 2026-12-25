@@ -3259,7 +3259,8 @@ fn status(app: &App, frame: &mut Frame, x: u16, y: u16, w: u16, menu: &[Item]) {
         (vec![Span::styled(format!("{prefix}{} still running · {terminal} then /ps", app.session.state.background), Style::new().fg(Color::Yellow))], vec![])
     } else if app.uses_frame() && app.session.state.interrupted && app.session.queue.is_empty()
         && matches!(app.session.note.as_str(), "" | "Interrupted") {
-        (vec![word("■ Stopped. Type Continue or send new instructions.")], vec![])
+        if app.shows_resume_turn() { (vec![], vec![]) }
+        else { (vec![word("■ Stopped. Type Continue or send new instructions.")], vec![]) }
     } else if app.session.note.lines().count() > 1 {
         (vec![word(&app.keys.hint("esc", "close"))], vec![])
     } else if app.koala_welcome() && !app.session.note.is_empty() && y > 0 {

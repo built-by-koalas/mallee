@@ -125,7 +125,15 @@ def play():
             s.wait("Esc stop",secs=10)
             s.keys("Escape")
             s.wait("■ Stopped.",secs=10)
+            s.wait("F5 Continue",secs=5)
+            assert "Interrupted" not in s.text(),s.text()
             s.shot("stopped")
+            s.keys("lit:Keep this draft","F5")
+            s.wait("Keep this draft",secs=4)
+            assert len((ui.HOME/"told").read_text().splitlines())==2
+            s.keys("C-u")
+            choose("F5 Continue","F5")
+            s.wait("Done: Go on from where you stopped.",secs=15)
             (ui.HOME/"usage-limit").touch()
             s.keys("lit:Review the catalogue","Enter")
             s.wait("Go on with another agent",secs=12)
@@ -135,7 +143,7 @@ def play():
             s.keys("Escape")
             s.wait("Go on with another agent",gone="Enter choose",secs=5)
             messages=(ui.HOME/"told").read_text().splitlines()
-            assert [json.loads(m)[1] for m in messages]==["Describe the library","work on the catalogue","Review the catalogue"]
+            assert [json.loads(m)[1] for m in messages]==["Describe the library","work on the catalogue","Go on from where you stopped.","Review the catalogue"]
             print("First folder, exactly one reply and limit recovery",ui.COLS)
         finally:
             s.close()

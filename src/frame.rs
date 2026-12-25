@@ -975,8 +975,15 @@ impl App {
         self.session.dirty = true;
         true
     }
+    pub(super) fn shows_resume_turn(&self) -> bool {
+        self.frame.targets.iter().any(|(_, t)| matches!(t, Target::ResumeTurn))
+    }
+
     fn can_resume_turn(&self) -> bool {
-        self.session.ended_early().is_some() && self.input.text.is_empty() && self.input.images.is_empty()
+        let stopped = self.session.state.interrupted && !self.session.busy && self.session.state.background == 0
+            && self.session.state.asks.is_none() && self.session.at_limit().is_none()
+            && matches!(self.session.note.as_str(), "" | "Interrupted");
+        (self.session.ended_early().is_some() || stopped) && self.input.text.is_empty() && self.input.images.is_empty()
             && self.session.queue.is_empty() && !self.sending() && self.session.pending.is_none()
             && !self.frame.missing_folder && self.waiting_comments() == 0
     }
@@ -1007,7 +1014,7 @@ impl App {
             return true;
         }
         if !self.prefix && !self.leader && self.frame.picker.is_none() && self.frame.cursor.is_none() && self.frame.focus.mode.is_none() {
-            if !self.frame.right && self.frame.panel.is_none() && self.session.ended_early().is_some()
+            if !self.frame.right && self.frame.panel.is_none() && (self.shows_resume_turn() || self.session.ended_early().is_some())
                 && self.session.note.lines().count() <= 1 && self.overlay == super::Overlay::None {
                 if let Some((_, target)) = self.frame.targets.iter().find(|(_,t)| matches!((key.code,t),
                     (F(5),Target::ResumeTurn) | (F(6),Target::FinalScreen))) {
@@ -1706,6 +1713,12 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
             at += len+2;
         }
         h-3
+    } else if h >= 9 && w >= 36 && app.session.state.interrupted && app.can_resume_turn() {
+        let label = app.keys.hint("f5","Continue");
+        line(f,x+3,y+h-1,11,"■ Stopped.",view::HOME_TEXT);
+        line(f,x+14,y+h-1,w-15,&label,view::home_key());
+        app.frame.targets.push((Rect::new(x+14,y+h-1,label.len() as u16,1),Target::ResumeTurn));
+        h-1
     } else { h };
     let count = app.waiting_comments();
     let h = if count > 0 && h > 6 {
