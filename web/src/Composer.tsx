@@ -29,11 +29,25 @@ export function Field(props: { text: string; label: string; hint: string; rows?:
     const e = field.current;
     const around = e?.parentElement;
     if (!e || !around) return;
-    // What is around it keeps its height meanwhile: the thread above would be taller for that moment, and be scrolled.
-    around.style.height = `${around.offsetHeight}px`;
-    e.style.height = "auto";
-    e.style.height = `${e.scrollHeight}px`;
-    around.style.height = "";
+    const fit=()=>{
+      if(!around.offsetWidth)return;
+      // What is around it keeps its height meanwhile: the thread above would be taller for that moment, and be scrolled.
+      around.style.height = `${around.offsetHeight}px`;
+      e.style.height = "auto";
+      e.style.height = `${e.scrollHeight}px`;
+      around.style.height = "";
+    };
+    fit();
+    // A task can fill a draft while its conversation is hidden in the narrow layout.
+    if(!around.closest("[data-new-layout]"))return;
+    let width=around.offsetWidth;
+    const resize=new ResizeObserver(()=>{
+      if(around.offsetWidth===width)return;
+      width=around.offsetWidth;
+      fit();
+    });
+    resize.observe(around);
+    return ()=>resize.disconnect();
   }, [props.text]);
   useLayoutEffect(() => {
     if (props.focus) field.current?.focus();

@@ -1,0 +1,9 @@
+.task-sheet :is(header,form,.task-actions){display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.task-sheet header{justify-content:space-between}
+.task-sheet h3{font-size:var(--ui);font-weight:600;color:var(--t1);margin:24px 0 8px}
+.task-sheet button:not(.around-row){cursor:pointer;border-radius:var(--button-radius);min-height:32px;padding:4px 8px;color:var(--tint-t)}
+.task-sheet button:not(.around-row):hover{background:var(--hov)}
+.task-sheet button:disabled{color:var(--t3);cursor:default}
+.task-sheet input{min-width:120px;flex:1;background:var(--sel);border-radius:var(--button-radius);color:var(--t1);padding:8px}
+.task-sheet .around-row span{overflow-wrap:anywhere}
+.task-sheet .task-actions{padding:0 0 8px 16px}
