@@ -180,6 +180,7 @@ struct Anchor {
     id: Option<String>,
 }
 struct Sending {
+    build: bool,
     thread: ThreadKey,
     input: Composer,
     done: mpsc::Receiver<Result<(), String>>,
@@ -272,11 +273,11 @@ impl App {
             self.session.note = match result {
                 Err(e) => e,
                 Ok(()) => {
-                    if self.frame.observed_thread.as_ref() == Some(&sent.thread) && self.input == sent.input {
+                    if !sent.build && self.frame.observed_thread.as_ref() == Some(&sent.thread) && self.input == sent.input {
                         self.input.clear();
                         self.edited();
                     }
-                    "Comments sent".into()
+                    if sent.build {"Build request sent".into()} else {"Comments sent".into()}
                 }
             };
             self.request_frame(Request::Refresh);
@@ -563,6 +564,15 @@ fn deliver(mut message: Say) -> Result<(), String> {
 
 impl App {
     pub(crate) fn send_comments(&mut self) -> bool {
+        self.send_with_context(None)
+    }
+    pub(super) fn send_document(&mut self, about:mallee::api::story::About) {
+        if !self.send_with_context(Some(about)){
+            self.session.note="Open a thread to build this design.".into();
+        }
+    }
+    fn send_with_context(&mut self, design:Option<mallee::api::story::About>) -> bool {
+        let build=design.is_some();
         if !self.uses_frame() {
             return false;
         }
@@ -574,7 +584,7 @@ impl App {
             self.session.note = "Wait for your comment to save.".into();
             return true;
         }
-        if self.waiting_comments() == 0 {
+        if !build && self.waiting_comments() == 0 {
             return false;
         }
         let Some(data) = self.frame.data.as_ref() else {
@@ -611,10 +621,10 @@ impl App {
         let message = Say {
             thread: thread.clone(),
             key: format!("{key:016x}"),
-            text: input.clone().sent(),
-            about: self.focus_about(),
+            text: if build {"Build it".into()} else {input.clone().sent()},
+            about: design.or_else(||self.focus_about()).or_else(||self.document_about()),
             comments: vec![],
-            remarks: data.changes.waiting.iter().map(|r| r.id.clone()).collect(),
+            remarks: if build {vec![]} else {data.changes.waiting.iter().map(|r| r.id.clone()).collect()},
             pictures: vec![],
             how: How::Now,
             step: None,
@@ -632,8 +642,8 @@ impl App {
             n: None,
         };
         let (tx, done) = mpsc::channel();
-        self.frame.changes.sending = Some(Sending { thread, input, done });
-        self.session.note = "Sending comments…".into();
+        self.frame.changes.sending = Some(Sending { build, thread, input, done });
+        self.session.note = if build {"Sending build request…".into()}else{"Sending comments…".into()};
         std::thread::spawn(move || {
             let _ = tx.send(deliver(message));
         });

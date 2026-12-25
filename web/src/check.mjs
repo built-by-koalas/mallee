@@ -8,6 +8,19 @@ const pw = createRequire(import.meta.url)(process.env.PW ?? "playwright-core");
 const AT = process.env.AT ?? "http://127.0.0.1:5173";
 const browser = inChat(await pw[process.env.BROWSER ?? "chromium"].launch({channel:process.env.CHANNEL}));
 
+// A disposable opener captures the local launch file from the terminal's o key.
+if(process.env.DOC_FROM_TERMINAL){
+  try {
+    const p=await browser.fresh();
+    assert.equal(process.env.CHANNEL,"chrome");
+    await p.goto(process.env.DOC_FROM_TERMINAL);
+    await p.locator("aside .doc-tab").getByRole("button",{name:"Title, Phone",exact:true}).waitFor({timeout:12000});
+    assert.equal(new URL(p.url()).hostname,"127.0.0.1");
+    console.log("Opened the same design in Chrome");
+  } finally {await browser.close()}
+  process.exit(0);
+}
+
 // FRAME_URL is a fresh loopback address from an isolated mallee web --no-open
 // with New layout on, fixture histories and no waiting questions.
 if (process.env.FRAME_URL) {
@@ -96,9 +109,14 @@ if (process.env.FRAME_URL) {
       await editor.pressSequentially(" updated");
       await version("2");
       await p.screenshot({path:out+"/note-"+width+".png"});
-      const write=body=>execFileSync(process.env.BIN,["notes","write","search"],{cwd:process.env.PROJECT,input:body});
+      const write=(body,base)=>{
+        const command={op:"note",action:{op:"write",slug:"search",body,base}};
+        const input=JSON.stringify({id:1,version:1,command})+"\n";
+        const reply=execFileSync(process.env.BIN,["api"],{cwd:process.env.PROJECT,input,encoding:"utf8"});
+        assert.equal(JSON.parse(reply).result.data.version,base+1);
+      };
       await editor.pressSequentially(" mine");
-      write("Another edit");
+      write("Another edit",2);
       await button("See both").click();
       const compare=p.locator(".doc-compare");
       assert.match(await compare.innerText(),/mine/);
@@ -106,7 +124,7 @@ if (process.env.FRAME_URL) {
       await button("Keep mine").click();
       await version("4");
       await editor.pressSequentially(" again");
-      write("Last edit");
+      write("Last edit",4);
       await button("Take theirs").click();
       await editor.getByText("Last edit").waitFor();
       await tab.locator("select").selectOption("1");

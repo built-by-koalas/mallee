@@ -846,6 +846,30 @@ def frame_agent():
     return s
 
 @scene
+def frame_documents():
+    cwd = HOME / "code/sydney"
+    path = Path(mallee("design", "path", "empty-results", cwd=cwd).strip())
+    path.write_text("""<!--
+Wide 960x600 at 0,0
+Phone 390x600 at 1000,0
+-->
+<style>main {text-align:center}</style>""" + "".join(
+        f'<section data-frame="{name}"><header>shop　　[ zzz ]</header><main><h1>No matches</h1>'
+        '<p>Check the spelling or try a shorter word.</p><a>See all products</a></main></section>'
+        for name in ["Wide","Phone"]))
+    s = new_frame()
+    s.keys("C-z", "i")
+    s.wait("A shell in", secs=10)
+    s.keys("lit:docs", "Enter")
+    s.wait("Elsewhere in", secs=10)
+    s.keys("Enter")
+    s.wait("A sketch in text", secs=10)
+    s.keys("Right", "Down")
+    s.wait("▌No matches", secs=10)
+    s.shot("frame-documents")
+    return s
+
+@scene
 def frame_changes():
     s = new_frame()
     s.keys("C-r")

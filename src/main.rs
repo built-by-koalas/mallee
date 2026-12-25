@@ -3734,7 +3734,7 @@ impl App {
         }
         let commented = if command { None } else { self.plan_commented(text) };
         let planned = if command || commented.is_some() { text.to_string() } else { self.session.planned(text.to_string()) };
-        let planned = if !command && commented.is_none() && let Some(place) = self.focus_about() {
+        let planned = if !command && commented.is_none() && let Some(place) = self.focus_about().or_else(||self.document_about()) {
             match mallee::api::composer::pack(planned, Some(place), vec![]) {
                 Ok(message) => message,
                 Err(error) => {
@@ -9750,7 +9750,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             if matches!(ev, Term::Paste(_) | Term::Resize(..) | Term::FocusLost) { app.jobs = None; app.leader = false; app.selection = None; }
             match ev {
                 Term::Key(key) if key.kind == KeyEventKind::Press && app.shell_key(key) => {}
-                Term::Paste(text) if app.picker_paste(&text) || app.changes_paste(&text) || app.decision_paste(&text) || app.shell_paste(&text) || app.begin_paste(&text) || app.frame_waiting() => {}
+                Term::Paste(text) if app.picker_paste(&text) || app.document_paste(&text) || app.changes_paste(&text) || app.decision_paste(&text) || app.shell_paste(&text) || app.begin_paste(&text) || app.frame_waiting() => {}
                 Term::Key(key) if key.kind == KeyEventKind::Press => {
                     if app.selection.take().is_some() && key.code == KeyCode::Esc { break; }
                     if app.prefix || app.leader {

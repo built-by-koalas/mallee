@@ -1,4 +1,5 @@
 """Run with PW=/path/to/playwright-core python3 tests/documents_web.py target/debug/mallee."""
+import json
 import os
 import re
 import subprocess
@@ -50,13 +51,28 @@ def document(words):
 '''
 
 
-def play():
+def prepare():
     ui.make_home()
     tools = f"BINARY={ui.BIN!r}\nDESIGN={DESIGN!r}\n" + PROVIDER
     script = CLAUDE.replace("tty.setraw(0)", tools + "\ntty.setraw(0)").replace('reply("Done: " + words.splitlines()[0])','reply(document(words))')
     (ui.HOME/"bin/claude").write_text(script)
     root = ui.HOME/"code/sydney"
-    subprocess.run([ui.BIN,"notes","write","search"],cwd=root,env=ui.env(),input="Original text.\n\nSearch the catalogue.\n",text=True,check=True)
+    if os.getenv("DOC_PLAIN"):
+        (root/".git").rename(root/".git-fixture")
+        ui.SHOP=root
+    write_note(root, "Original text.\n\nSearch the catalogue.\n", 0)
+    return root
+
+
+def write_note(root, body, base):
+    action = dict(op="write",slug="search",body=body,base=base)
+    request = dict(id=1,version=1,command=dict(op="note",action=action))
+    result = subprocess.run([ui.BIN,"api"],cwd=root,env=ui.env(),input=json.dumps(request)+"\n",text=True,check=True,capture_output=True)
+    assert json.loads(result.stdout)["result"]["data"]["version"] == base + 1
+
+
+def play():
+    root = prepare()
     screen = None
     try:
         screen=ui.new_frame()

@@ -138,7 +138,6 @@ impl App {
                 Page::Machines => self.open_places(),
                 Page::Agents => self.leader_key('l'),
                 Page::Tasks => self.open_subs(),
-                Page::Docs => self.frame_choose(Target::Tool(Page::Notes)),
                 other => self.frame_choose(Target::Tool(other)),
             },
             Opens::Tab { tab } => self.frame_choose(Target::Open(tab)),
