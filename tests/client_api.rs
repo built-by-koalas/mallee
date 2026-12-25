@@ -530,3 +530,38 @@ fn layout_round_trip_uses_native_validation_and_undo() {
             .contains("[sidebar]")
     );
 }
+
+#[test]
+fn stack_and_worktree_names_use_the_same_repository() {
+    let (_tmp, root) = project();
+    let mut c = Client::new(&root);
+    let ws = |a: Value| json!({"op":"workspace","action":a});
+    let context = c.call(ws(json!({"op":"new_context","branch":"next"})));
+    assert_eq!(context["branch"], "next");
+    assert!(
+        c.request(ws(json!({"op":"new","branch":"next","with":"unknown"})))
+            .get("error")
+            .is_some()
+    );
+    assert_eq!(c.call(ws(json!({"op":"remote_worktrees"}))), json!([]));
+    c.call(ws(
+        json!({"op":"rename_tree","target":root,"label":"Example"}),
+    ));
+    assert_eq!(c.call(ws(json!({"op":"worktrees"})))[0]["label"], "Example");
+    c.call(ws(json!({"op":"layer","name":"next"})));
+    let layers = c.call(ws(json!({"op":"stack"})));
+    assert!(
+        layers
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["current"] == true && x["branch"] == "next"),
+        "{layers}"
+    );
+    assert!(
+        c.request(ws(json!({"op":"checkout","branch":"--help"})))
+            .get("error")
+            .is_some()
+    );
+    c.call(ws(json!({"op":"checkout","branch":"main"})));
+}

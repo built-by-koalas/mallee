@@ -28,11 +28,41 @@ pub enum Action {
         text: Option<String>,
     },
     Worktrees,
+    RemoteWorktrees,
+    NewContext {
+        branch: Option<String>,
+    },
+    RenameTree {
+        target: String,
+        label: Option<String>,
+    },
+    Stack,
+    Layer {
+        name: String,
+        #[serde(default)]
+        insert: bool,
+        #[serde(default)]
+        worktree: bool,
+    },
+    Checkout {
+        branch: String,
+    },
+    Unstack {
+        branch: String,
+    },
+    Restack {
+        #[serde(default)]
+        abort: bool,
+    },
+    PrLines,
     New {
         branch: String,
         from: Option<String>,
         machine: Option<String>,
         prefix: Option<String>,
+        with: Option<String>,
+        #[serde(default)]
+        say: String,
     },
     Removal {
         target: String,
@@ -225,8 +255,56 @@ impl Action {
                 Value::Null
             }
             Self::Worktrees => json!(alone::worktrees(wt)),
-            Self::New { branch, from, machine, prefix } => {
-                let spec = branch::WorktreeSpec { checkout: wt.into(), branch, from, prefix, machine, ..Default::default() };
+            Self::RemoteWorktrees => json!(alone::machines(wt)),
+            Self::NewContext { branch } => {
+                let c = branch::new_worktree_context(root)?;
+                let name = branch.map(|b| c.names.worktree(&b));
+                let destination = name.as_ref().map(|b| branch::destination_path(&c.root, b, c.names.place.as_deref()));
+                json!({"root":c.root, "checkout":c.checkout, "from":c.from, "current_from":c.current_from,
+                    "prefix":c.names.prefix, "place":c.names.place,"branch":name,"destination":destination})
+            }
+            Self::RenameTree { target, label } => {
+                let tree = mallee_branches::Repo::open(root)?.resolve(&target)?;
+                let label = match label {
+                    Some(name) if name.trim() == "--clear" => return Err("Use a null label to clear".into()),
+                    Some(name) => name,
+                    None => "--clear".into(),
+                };
+                json!(alone::run(&["rename".into(), tree.path.to_str().ok_or("Invalid target")?.into(), label])?)
+            }
+            Self::Stack => json!(crate::stack::layers(root)?),
+            Self::PrLines => json!(crate::stack::pr_lines(&crate::stack::layers(root)?, root)),
+            Self::Layer { name, insert, worktree } => {
+                mallee_branches::check_branch(&name)?;
+                let mut args = vec!["new".into(), name];
+                if insert {
+                    args.push("--insert".into())
+                }
+                if worktree {
+                    args.push("--worktree".into())
+                }
+                json!(crate::stack::run_in(root, &args)?)
+            }
+            Self::Checkout { ref branch } | Self::Unstack { ref branch } => {
+                mallee_branches::check_branch(branch)?;
+                if !crate::stack::layers(root)?.iter().any(|l| l.branch == *branch) {
+                    return Err("Not in this stack".into());
+                }
+                let op = if matches!(self, Self::Checkout { .. }) { "go" } else { "forget" };
+                json!(crate::stack::run_in(root, &[op.into(), branch.clone()])?)
+            }
+            Self::Restack { abort } => {
+                let mut args = vec!["restack".into()];
+                if abort {
+                    args.push("--abort".into())
+                }
+                json!(crate::stack::run_in(root, &args)?)
+            }
+            Self::New { branch, from, machine, prefix, with, say } => {
+                if with.as_deref().is_some_and(|agent| agent != "shell" && !crate::mux::AGENTS.contains(&agent)) || (with.is_none() && !say.is_empty()) {
+                    return Err("Choose a provider or shell for the first task".into());
+                }
+                let spec = branch::WorktreeSpec { checkout: wt.into(), branch, from, prefix, machine, with, say };
                 json!(alone::create_worktree(&spec)?)
             }
             Self::Removal { target } => json!(removal::preview(wt, &target)?),
