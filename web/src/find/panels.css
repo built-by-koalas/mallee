@@ -1,0 +1,58 @@
+.over:is(.frame-settings,.frame-find) { left:50%; translate:-50%; color:var(--t1); border:0; border-radius:var(--dialog-radius); box-shadow:var(--float); }
+.frame-settings { top:10vh; width:min(780px,100vw - 24px) }
+.frame-find { top:min(126px,15vh); width:min(560px,100vw - 24px) }
+.frame-settings > div { height:min(540px,80dvh); display:flex; flex-direction:column }
+.panel-line,.panel-result,.setting-row { display:flex; align-items:center; gap:12px; padding-inline:16px; width:100%; text-align:left }
+.panel-line { border-bottom:1px solid var(--line); height:40px; flex:none; color:var(--t2) }
+.frame-settings .panel-line { height:34px; margin-bottom:10px; padding-inline:10px; background:var(--bg); border:1px solid var(--line);border-radius:var(--button-radius) }
+.frame-settings .panel-line:focus-within {border-color:var(--tint)}
+.frame-settings .panel-line input { font-size:var(--ui) }
+.over .panel-line input { font:var(--read)/var(--read-l) var(--sans); flex:1; color:var(--t1); background:none; caret-color:var(--tint); border:0; outline:0; min-width:0 }
+.panel-list { overflow:auto; overscroll-behavior:contain; min-width:0; flex:1 }
+.panel-list p { padding:16px; overflow-wrap:anywhere }
+.panel-list p button { color:var(--tint-t) }
+.frame-find .panel-list { max-height:min(456px,72dvh) }
+.panel-result { height:38px }
+.panel-result span.cut,.setting-name { flex:1; min-width:0 }
+.panel-result small,.setting-name small { color:var(--t3); font:var(--small)/var(--small-l) var(--sans) }
+.panel-result kbd { max-width:45% }
+.panel-result[aria-disabled=true] { color:var(--t3) }
+.settings-pages { display:flex; min-height:0; flex:1 }
+.settings-sections { flex:none; width:190px; background:var(--side); padding:12px; overflow:auto }
+.settings-sections button { text-align:left; padding:8px 12px; width:100%; border-radius:var(--row-radius) }
+.settings-sections [aria-current=true],.panel-result[data-selected=true],.setting[data-selected=true] { background:var(--sel) }
+.setting { border-bottom:1px solid var(--line) }
+.setting-row { min-height:44px; font:var(--setting-size)/var(--ui-l) var(--sans) }
+.setting-name { overflow-wrap:anywhere }
+.setting-name small { display:block }
+.setting-values { display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end }
+.setting > .setting-values { padding:4px 16px 12px }
+.setting-values button { padding:4px 8px; border-radius:var(--row-radius); color:var(--t2) }
+.setting-values button[aria-pressed=true] { color:var(--tint-t); background:var(--bg); box-shadow:inset 0 0 0 1px var(--line); font-weight:600 }
+.setting-switch { width:32px; height:18px; border-radius:var(--card-radius); background:var(--t3); padding:2px }
+.setting-switch::after { content:""; display:block; width:14px; height:14px; border-radius:var(--button-radius); background:var(--bg) }
+[aria-checked=true] .setting-switch { background:var(--tint) }
+[aria-checked=true] .setting-switch::after { transform:translateX(14px) }
+@media (hover:hover) {
+  :is(.settings-sections button,.setting-row,.setting-values button,.panel-result):hover { background:var(--sel) }
+}
+@media (max-width:680px) {
+  .settings-pages { flex-direction:column }
+  .frame-settings { top:12px }
+  .frame-settings > div {height:calc(100dvh - 24px)}
+  .settings-sections {width:100%;padding:10px}
+  .settings-tabs {display:flex;overflow:auto}
+  .settings-sections button { width:auto; padding:8px }
+  .setting-row { padding:8px 12px; gap:6px }
+  .setting-values { max-width:58% }
+  .setting > .setting-values { max-width:none }
+}
+
+.settings-body { display:flex; flex-direction:column; flex:1; min-height:0; min-width:0 }
+.settings-body header { display:flex; align-items:center; justify-content:space-between; padding:12px 24px }
+.settings-body h2 { font:600 var(--title)/var(--read-l) var(--sans) }
+.settings-body header button { width:32px; height:32px; color:var(--t2) }
+.settings-body .panel-list { padding-inline:14px }
+.settings-body .setting-row { padding-inline:10px }
+.settings-sections { border-right:1px solid var(--line) }
+.setting-row .setting-values { background:var(--sel); border-radius:var(--button-radius); padding:2px }

@@ -64,6 +64,7 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 
 [data-new-layout] {
+  --setting-size: 14.5px;
   --read: 15px; --read-l: 23px; --title: 19px; --code-size: 12.5px;
   --row-radius: 6px; --button-radius: 7px; --card-radius: 9px; --menu-radius: 10px; --dialog-radius: 12px;
 }

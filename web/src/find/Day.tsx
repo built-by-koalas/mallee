@@ -86,6 +86,7 @@ export function Day({ frame = false, ask, rows, stopped = [], host, open, switch
     e.preventDefault();
     const row = rows?.find((r) => r.thread === open);
     if (home) home.focus();
+    else if (goes === "find" && frame) window.dispatchEvent(new Event("mallee-find"));
     else if (goes === "find" || goes === "keys") setOver(goes);
     else if (goes === "read") document.querySelector<HTMLElement>("[data-all-read]")?.click(); // (the inbox has it, while there is something)
     else if (goes === "inbox" || goes === "usage") go({ at: goes });
@@ -113,7 +114,7 @@ export function Day({ frame = false, ask, rows, stopped = [], host, open, switch
   };
   const keeping: Keeping = {
     mac: mac === "mac", host, renames,
-    find: () => setOver("find"),
+    find: () => frame ? window.dispatchEvent(new Event("mallee-find")) : setOver("find"),
     keys: () => setOver("keys"),
     tell: () => setOver("tell"),
     menu: (row, at, changes) => setOver({ row, at, changes }),

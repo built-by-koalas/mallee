@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game"].includes(process.env.BUILD_MODE)){
+  if(["around","game","states"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -79,6 +79,55 @@ if (process.env.FRAME_URL) {
       const marker=process.env.PROJECT+"/popup-result";
       const pop=p.locator(".popup-card");
       const probe=pop.getByRole("button",{name:/probe/});
+      if(process.env.BUILD_MODE==="states"){
+        await box.waitFor();
+        await box.fill("Keep these words");
+        await p.waitForTimeout(650);
+        await p.keyboard.press("Control+k");
+        const search=p.getByRole("dialog",{name:"Search",exact:true});
+        const field=search.getByRole("textbox");
+        await field.fill("Tasks");
+        await search.getByRole("button",{name:/Tasks.*Page/}).first().waitFor();
+        await shot("find");
+        await field.fill("xyznotaword");
+        await search.getByText("Nothing matches.").waitFor();
+        await p.keyboard.press("Escape");
+        assert(await box.evaluate(el=>el===document.activeElement));
+        await chord(",");
+        const settings=p.getByRole("dialog",{name:"Settings"});
+        const filter=settings.getByRole("textbox");
+        await settings.getByText("Sidebar side",{exact:true}).waitFor();
+        await shot("settings");
+        await filter.fill("Notices");
+        const ask=settings.getByRole("switch",{name:"Questions"});
+        await ask.waitFor();
+        const enabled=()=>call({op:"settings",words:"Notices"}).pages[0].rows.find(r=>r.id==="notices.asks").value;
+        const before=enabled();
+        await filter.press("ArrowRight");
+        await p.waitForFunction(value=>document.querySelector('[aria-label="Questions"][role=switch]')?.getAttribute("aria-checked")===value,before==="true"?"false":"true");
+        assert.notEqual(enabled(),before);
+        await shot("notices");
+        await filter.fill("");
+        await settings.getByText("Undo last change").click();
+        await p.waitForTimeout(350);
+        assert.equal(enabled(),before);
+        call({op:"set",id:"notices.asks",value:"false"});
+        await settings.getByRole("button",{name:"Notices",exact:true}).click();
+        await p.waitForFunction(()=>document.querySelector('[aria-label="Questions"][role=switch]')?.getAttribute("aria-checked")==="false",undefined,{timeout:1000});
+        await ask.click();
+        await p.waitForTimeout(300);
+        assert.equal(enabled(),"true");
+        await p.keyboard.press("Escape");
+        assert.equal(await box.inputValue(),"Keep these words");
+        await p.keyboard.press("Control+k");
+        await field.fill("Tasks");
+        await search.getByRole("button",{name:/Tasks.*Page/}).first().click();
+        await p.locator(".task-sheet").waitFor();
+        assert.deepEqual(errors,[]);
+        console.log("Search, Settings, live edit and undo",width);
+        await browser.close();
+        process.exit(0);
+      }
       if(process.env.BUILD_MODE==="game"){
         const game=pop.getByRole("button",{name:/Typing game/i});
         const screen=pop.locator(".shell-screen[data-ready=true]");

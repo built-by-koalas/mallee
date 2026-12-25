@@ -85,7 +85,7 @@ export function useLeader(bindings:Bindings) {
       if(isQ || (name===z && (mac||!field||z!=="⌃Z"))){
         take();if(!e.repeat)show(isQ?"q":"space");return;
       }
-      if(mac&&name==="⌘K"){take();byId("workspace.find");return}
+      if((mac&&name==="⌘K")||(!shell&&name==="⌃K")){take();byId("workspace.find");return}
       if(name==="⌃R"&&!shell){take();byId("workspace.review");return}
       if(name==="F1"){take();show("all");return}
       if(el?.closest(".checkout-diff,.around-sheet,.frame-news"))return;

@@ -1,3 +1,4 @@
+import {SearchPanel,SettingsPanel} from "./find/Panels.tsx";
 import {Popup} from "./tells/Popup.tsx";
 import {Plan} from "./usage/Plan.tsx";
 import {Tasks} from "./inbox/Tasks.tsx";
@@ -41,7 +42,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const [notice,announce]=useState("");
   useEffect(()=>{
     if(!notice)return;
-    const timer=window.setTimeout(()=>announce(""),3200);
+    const timer=window.setTimeout(()=>announce(""),4000);
     return ()=>clearTimeout(timer);
   },[notice]);
   useEffect(()=>{
@@ -50,6 +51,12 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     return ()=>window.removeEventListener("mallee-mode-change",changeMode);
   });
   const [error,fail]=useState("");
+  const [panel,showPanel]=useState<"settings"|"find">();
+  useEffect(()=>{
+    const search=()=>showPanel("find");
+    window.addEventListener("mallee-find",search);
+    return ()=>window.removeEventListener("mallee-find",search);
+  },[]);
   const [state,display]=useState<{checkout:string;panes:Panes}>();
   const [right,focusRight]=useState(false);
   const [{wide,high},resize]=useState({wide:innerWidth,high:innerHeight});
@@ -386,7 +393,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         does.go(k?{at:"thread",thread:k.thread}:{at:"new"});break;
       }
       case "notes":case "designs":choose({kind:"page",page:name});break;
-      case "settings":root.current?.querySelector<HTMLDialogElement>(":scope > dialog")?.showModal();break;
+      case "settings":showPanel("settings");break;
     }
   }
   function select(r:SideRow){
@@ -531,8 +538,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         addTab(onRight);
         return;
       case "workspace.find":case "pane.commands":case "workspace.commands":
-        if(!visible)toggleSide(true);
-        requestAnimationFrame(()=>root.current?.querySelector<HTMLButtonElement>(".frame-search .row")?.click());return;
+        showPanel("find");return;
       case "workspace.agent":{
         const button=root.current?.querySelector<HTMLButtonElement>("main [data-current=true] .dock [data-switch]");
         if(button){button.click();return}
@@ -684,6 +690,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       waiting={news.waiting?.at(-1)?.from} visit={()=>{pop(false);news.visit()}}/>:news.notice}
     {notice&&!error&&<div role="status" class="frame-error">{notice}</div>}
     {error&&<div role="alert"><button class="frame-error" onClick={()=>fail("")}>{error}</button></div>}
-    <dialog><h2>Settings</h2><p>New layout is on.</p><form method="dialog"><button>Close</button></form></dialog>
+    {panel==="settings"&&<SettingsPanel ask={ask} close={()=>showPanel(undefined)}/>}
+    {panel==="find"&&<SearchPanel ask={ask} place={at} close={()=>showPanel(undefined)}
+      open={({opens})=>opens.kind==="action"?run(opens.id):choose(opens.tab)}/>}
   </div>
 }

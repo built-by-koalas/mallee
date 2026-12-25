@@ -47,7 +47,7 @@
 }
 .frame-new {margin:auto}
 .frame-pages {padding:12px;overflow:auto}
-.frame-error {position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--pop);box-shadow:var(--float);padding:12px;border-radius:var(--menu-radius)}
+.frame-error {position:fixed;bottom:24px;color:var(--t1);left:50%;transform:translateX(-50%);background:var(--pop);box-shadow:var(--float);padding:12px;border-radius:var(--menu-radius)}
 [data-new-layout] main :is(.column,.dock) {--pad:32px;max-width:calc(var(--talk) + 2 * var(--pad));padding-inline:var(--pad)}
 @container pane (width < 600px) {
   [data-new-layout] main :is(.column,.dock) {--pad:20px}
