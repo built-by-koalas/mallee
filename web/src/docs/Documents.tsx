@@ -83,7 +83,7 @@ export function DocumentCard({kind,name,version,latest}:{kind:"doc"|"design";nam
 
 export function Versions({version,history,choose,restore,disabled=false}:{
   version:number;history:[number,string,number][]|[number,string,number,string][];
-  choose:(n:number)=>void;restore:()=>void;disabled?:boolean;
+  choose:(n:number)=>void;restore:(()=>void)|undefined;disabled?:boolean;
 }){
   const latest=history[0]?.[0]??version;
   return <>
@@ -92,7 +92,7 @@ export function Versions({version,history,choose,restore,disabled=false}:{
     </select>
     {version<latest&&<>
       <button disabled={disabled} onClick={()=>choose(latest)}>Version {latest} is newer</button>
-      <button disabled={disabled} onClick={restore}>Use this one</button>
+      <button disabled={disabled||!restore} onClick={restore}>Use this one</button>
     </>}
   </>;
 }

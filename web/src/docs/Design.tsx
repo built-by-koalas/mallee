@@ -104,6 +104,7 @@ export function Canvas({place,name}:Picture){
   const anchor=useRef<{x:number;y:number;px:number;py:number}|undefined>(undefined);
   const version=shown?.version;
   const latest=history[0]?.[0];
+  const switching=(pinned??latest)!==version;
   const frames=shown?.frames??[];
   const stack=room.w<520;
   const padding=stack?24:48;
@@ -175,13 +176,13 @@ export function Canvas({place,name}:Picture){
     <div class="doc-toolbar">
       <strong title={name}>{name}</strong>
       {version&&latest&&<Versions version={version} history={history} choose={n=>pin(n===latest?undefined:n)}
-        restore={()=>void write({op:"revert",slug:name,base:latest,version})} disabled={saving||editing}/>}
+        restore={switching?undefined:()=>void write({op:"revert",slug:name,base:latest,version})} disabled={saving||editing}/>}
       <div class="doc-scale">
         <button aria-label="Zoom out" onClick={()=>size(limit(zoom/1.25))}>−</button>
         <button aria-label="Fit frames" onClick={()=>size(undefined)}>{Math.round(zoom*100)}%</button>
         <button aria-label="Zoom in" onClick={()=>size(limit(zoom*1.25))}>+</button>
       </div>
-      <button class="doc-build" disabled={!version||!place.thread||saving||editing}
+      <button class="doc-build" disabled={!version||!place.thread||saving||editing||switching}
         onClick={()=>version&&fail(build(name,version))}>Build it</button>
     </div>
     {error&&<p role="alert">{error}</p>}

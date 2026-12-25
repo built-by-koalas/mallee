@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { failureText } from "../words.ts";
 import type { NoteRevision } from "../wire.ts";
 import { type Place, Versions } from "./Documents.tsx";
 
@@ -12,6 +13,7 @@ export function Note({place,name}:{place:Place;name:string}){
   const [latest,setLatest]=useState<NoteRevision>();
   const [old,view]=useState<NoteRevision>();
   const [draft,change]=useState(()=>drafts.get(key));
+  const [readError,readFailed]=useState("");
   const [error,fail]=useState("");
   const [saving,pending]=useState(false);
   const [compare,both]=useState(false);
@@ -46,8 +48,11 @@ export function Note({place,name}:{place:Place;name:string}){
     async function read(){
       const reply=await ask("note",{checkout,action:{op:"read",slug:name}});
       if(done)return;
-      if("error" in reply)fail(reply.error);
-      else if(!busy.current)setLatest(n=>!n||reply.result.version>n.version?reply.result:n);
+      if("error" in reply)readFailed(failureText(reply));
+      else {
+        readFailed("");
+        if(!busy.current)setLatest(n=>!n||reply.result.version>n.version?reply.result:n);
+      }
       timer=window.setTimeout(read,2000);
     }
     void read();
@@ -90,7 +95,7 @@ export function Note({place,name}:{place:Place;name:string}){
     if("error" in reply){
       const current=await ask("note",{checkout,action:{op:"read",slug:name}});
       if("result" in current)setLatest(current.result);
-      if("error" in current||current.result.version===sent.base)fail(reply.error);
+      if("error" in current||current.result.version===sent.base)fail(failureText(reply));
     }else{
       const saved=reply.result;
       const next=drafts.get(key);
@@ -109,15 +114,16 @@ export function Note({place,name}:{place:Place;name:string}){
   async function choose(n:number){
     if(n===latest?.version){view(undefined);return}
     const reply=await ask("note",{checkout,action:{op:"version",slug:name,version:n}});
-    if("error" in reply)fail(reply.error);
-    else view(reply.result);
+    if("error" in reply)fail(failureText(reply));
+    else {fail("");view(reply.result)}
   }
   async function restore(){
     if(!old||!latest)return;
     pending(true);
     const reply=await ask("note",{checkout,action:{op:"revert",slug:name,version:old.version,base:latest.version}});
-    if("error" in reply)fail(reply.error);
+    if("error" in reply)fail(failureText(reply));
     else {
+      fail("");
       const {version,by,at,title}=reply.result;
       setLatest({...reply.result,history:[[version,by,at,title],...(latest.history??[])]});
       view(undefined);
@@ -129,9 +135,10 @@ export function Note({place,name}:{place:Place;name:string}){
       <strong>{note?.title||name}</strong>
       {note&&latest?.history&&<Versions version={note.version} history={latest.history} choose={n=>void choose(n)}
         disabled={!!draft||saving} restore={()=>void restore()}/>}
-      <span role="status">{saving?"Saving…":draft?"Not saved":!latest?"Opening note…":""}</span>
+      <span role="status">{saving?"Saving…":draft?"Not saved":!latest&&!readError?"Opening note…":""}</span>
     </div>
-    {error&&<p role="alert">{error} {draft&&<button onClick={()=>void save(draft)}>Retry</button>}</p>}
+    {readError&&!error&&<p role="alert">{readError}</p>}
+    {error&&<p role="alert">{error} {draft&&!conflict&&<button class="b" disabled={saving} onClick={()=>void save(draft)}>Try again</button>}</p>}
     {conflict&&draft&&latest&&<>
       <div class="doc-conflict" role="alert">
         {latest.by} changed this meanwhile.
