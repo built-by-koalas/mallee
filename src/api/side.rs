@@ -325,7 +325,7 @@ impl Backend {
             let links = if members.is_empty() {
                 vec![]
             } else {
-                artifacts::Store::open(Path::new(project))?.list()?
+                artifacts::Store::existing(Path::new(project))?
             };
             project_row.count = members.len() as u32;
             project_row.folded = closed(&project_row.id);

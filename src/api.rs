@@ -525,7 +525,7 @@ impl Backend {
             checkouts,
             threads,
             runs,
-            links: artifacts::Store::open(&self.root)?.list()?,
+            links: artifacts::Store::existing(&self.root)?,
             terminals: terminal::list(&self.root)?,
         };
         cursor.workspace = Some(stamp(&workspace)?);

@@ -43,6 +43,14 @@ impl Store {
             )),
         })
     }
+    /// Sidebar, snapshot and story reads can race on a fresh project. Only
+    /// the first writer should initialize the SQLite store and select WAL.
+    pub(crate) fn existing(cwd: &Path) -> Result<Vec<Link>> {
+        if !Self::directory(cwd)?.join("mallee-artifacts/links.db").try_exists().map_err(err)? {
+            return Ok(vec![]);
+        }
+        Self::open(cwd)?.list()
+    }
     pub fn open(cwd: &Path) -> Result<Self> {
         let dir = Self::directory(cwd)?;
         let db = notes::database(&dir.join("mallee-artifacts"), "links.db")?;

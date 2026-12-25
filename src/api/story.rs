@@ -344,9 +344,9 @@ impl Backend {
         }
         let cwd = Path::new(&key.cwd);
         let dir = artifacts::Store::directory(cwd)?;
-        if dir.join("mallee-artifacts/links.db").is_file() {
+        {
             let address = format!("{}:{}", key.agent, key.id);
-            for link in artifacts::Store::open(cwd)?.list()? {
+            for link in artifacts::Store::existing(cwd)? {
                 if link.thread != address {
                     continue;
                 }

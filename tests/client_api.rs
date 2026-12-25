@@ -962,6 +962,9 @@ fn story_messages_keep_comments_and_pictures_once_across_restart() {
             picture = added["result"]["id"].clone();
             assert!(picture.is_string(), "{added}");
         }
+        let history=a.call(json!({"op":"story","of":{"kind":"thread","agent":"claude","id":"c1","cwd":root},"limit":60}));
+        assert_eq!(history["items"][0]["body"]["text"],"Read the plan");
+        assert!(!root.join(".git/mallee-artifacts/links.db").exists());
         let listing = a.call(json!({"op":"repository","action":{"op":"list"}}));
         let workflow = listing["workflows"][0]["id"].as_str().unwrap();
         let card = a.call(json!({"op":"say","key":"check-preview","thread":{"agent":"claude","id":"c1","cwd":root},"text":format!("/{workflow} read this"),"how":"now"}));
