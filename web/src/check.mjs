@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","gone-link","large-search","peer-sidebar","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["around","game","gone-link","large-search","peer-sidebar","empty-docs","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -339,6 +339,30 @@ if (process.env.FRAME_URL) {
       const marker=process.env.PROJECT+"/popup-result";
       const pop=p.locator(".popup-card");
       const probe=pop.getByRole("button",{name:/probe/});
+      if(process.env.BUILD_MODE==="empty-docs"){
+        await box.waitFor();
+        const search=p.getByRole("dialog",{name:"Search",exact:true});
+        for(const [page,label] of [["Docs","No notes or designs yet"],["Notes","No notes yet"],["Designs","No designs yet"]]){
+          await p.keyboard.press("Control+k");
+          const input=search.getByRole("textbox");
+          await input.fill(page);
+          const target=search.getByRole("button",{name:new RegExp(page+".*Page")}).first();
+          await target.waitFor();
+          if(phone)await target.click();else await input.press("Enter");
+          const index=p.locator("aside .docs-index");
+          await index.getByText(label,{exact:true}).waitFor({timeout:7000});
+          assert.equal(await index.getByRole("button").count(),0);
+          await shot("empty-"+page.toLowerCase());
+          if(page==="Notes"){
+            call({op:"note",action:{op:"write",slug:"list",title:"Stock list",body:"A short list",base:0}});
+            await index.getByText("Stock list",{exact:true}).waitFor({timeout:7000});
+          }
+        }
+        assert.deepEqual(errors,[]);
+        console.log("Empty document lists and live note",width);
+        await browser.close();
+        process.exit(0);
+      }
       if(process.env.BUILD_MODE==="all-settings"){
         await box.waitFor();
         await chord(",");
