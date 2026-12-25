@@ -82,7 +82,8 @@ pub fn turn(app: &mut App) -> bool {
         projects.extend(app.world.iter().flat_map(|w| w.projects.iter().cloned()));
         app.factory.read = Some(Instant::now());
         app.factory.reading = Some(std::thread::spawn(move || {
-            projects.into_iter().filter_map(|p| factory::runs(Path::new(&p)).ok().map(|runs| (p, runs))).collect()
+            let pending = mallee::apps::Registry::open().and_then(|mut r|r.waiting()).ok().map(|runs|("apps".into(), runs));
+            pending.into_iter().chain(projects.into_iter().filter_map(|p| factory::runs(Path::new(&p)).ok().map(|runs| (p, runs)))).collect()
         }));
     }
     news

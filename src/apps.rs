@@ -1,5 +1,8 @@
 //! Local applications. Installed definitions are snapshots, never executable code.
+mod sdk;
+use crate::factory::app::Factory;
 use rusqlite::{Connection, OptionalExtension, params};
+pub use sdk::{Action, Record, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -33,7 +36,7 @@ pub struct Manifest {
     pub name: String,
     pub entry: String,
     pub pages: Vec<Page>,
-    pub factories: Vec<String>,
+    pub factories: Vec<Factory>,
     pub permissions: Vec<Permission>,
 }
 
@@ -66,8 +69,35 @@ impl Manifest {
         if !seen.contains(&m.entry) {
             return Err("Entry must name a page".into());
         }
-        if !m.factories.iter().all(|f| identifier(f)) {
-            return Err("Use local factory IDs, not paths".into());
+        if !m.factories.is_empty()
+            && (!m.permissions.contains(&Permission::Records)
+                || !m.permissions.contains(&Permission::Factories))
+        {
+            return Err("Factories require records and factories permissions".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for f in &m.factories {
+            if !identifier(&f.id)
+                || !ids.insert(&f.id)
+                || !label(&f.title)
+                || f.retries > 2
+                || !(1..=32).contains(&f.steps.len())
+            {
+                return Err(format!("Invalid factory {}", f.id));
+            }
+            let mut prior = std::collections::HashSet::new();
+            for t in &f.steps {
+                if !identifier(&t.id)
+                    || !label(&t.owner)
+                    || !label(&t.title)
+                    || t.text.trim().is_empty()
+                    || t.text.len() > 4096
+                    || t.back.as_ref().is_some_and(|b| !prior.contains(b))
+                    || !prior.insert(&t.id)
+                {
+                    return Err(format!("Invalid step or return target {}", t.id));
+                }
+            }
         }
         Ok(m)
     }
@@ -84,7 +114,7 @@ impl Registry {
             fs::create_dir_all(dir).map_err(err)?;
         }
         let db = Connection::open(path).map_err(err)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS apps(id TEXT PRIMARY KEY, folder TEXT UNIQUE NOT NULL, source TEXT NOT NULL, installed INTEGER NOT NULL)").map_err(err)?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS app_data(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS apps(id TEXT PRIMARY KEY, folder TEXT UNIQUE NOT NULL, source TEXT NOT NULL, installed INTEGER NOT NULL)").map_err(err)?;
         Ok(Self(db))
     }
 
@@ -163,6 +193,21 @@ fn inspect(folder: &Path) -> Result<(PathBuf, String, Manifest)> {
 #[command(name = "mallee apps")]
 enum Command {
     List,
+    Events {
+        id: String,
+    },
+    Read {
+        id: String,
+    },
+    Act {
+        id: String,
+        action: String,
+    },
+    Preview {
+        id: String,
+        record: String,
+        factory: String,
+    },
     Inspect {
         folder: PathBuf,
     },
@@ -185,6 +230,69 @@ pub fn run(args: &[String]) -> Result<()> {
     use clap::Parser;
     let command = Command::parse_from(args);
     let result = match command {
+        Command::Events { id } => {
+            use std::io::Write;
+            let mut reg = Registry::open()?;
+            let mut last = None;
+            loop {
+                let snap = reg.read(&id)?;
+                if last != Some(snap.revision) {
+                    if writeln!(
+                        std::io::stdout(),
+                        "{}",
+                        serde_json::to_string(&snap).map_err(err)?
+                    )
+                    .is_err()
+                    {
+                        return Ok(());
+                    }
+                    last = Some(snap.revision);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }
+        Command::Read { id } => {
+            println!(
+                "{}",
+                serde_json::to_string(&Registry::open()?.read(&id)?).map_err(err)?
+            );
+            return Ok(());
+        }
+        Command::Act { id, action } => {
+            println!(
+                "{}",
+                serde_json::to_string(
+                    &Registry::open()?.act(&id, serde_json::from_str(&action).map_err(err)?)?
+                )
+                .map_err(err)?
+            );
+            return Ok(());
+        }
+        Command::Preview {
+            id,
+            record,
+            factory,
+        } => {
+            let mut reg = Registry::open()?;
+            let m = reg
+                .list()?
+                .into_iter()
+                .find(|m| m.id == id)
+                .ok_or("App unavailable")?;
+            let f = m
+                .factories
+                .iter()
+                .find(|f| f.id == factory)
+                .ok_or("Unknown factory")?;
+            let snap = reg.read(&id)?;
+            let r = snap
+                .records
+                .iter()
+                .find(|r| r.id == record)
+                .ok_or("Unknown record")?;
+            println!("{}", serde_json::json!({"factory":f,"stamp":r.preview(f)?}));
+            return Ok(());
+        }
         Command::Inspect { folder } => vec![inspect(&folder)?.2],
         Command::List => Registry::open()?.list()?,
         Command::Install { folder, grant } => {

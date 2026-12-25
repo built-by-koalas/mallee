@@ -82,7 +82,7 @@ fn first_line(text: &str) -> String { proof::redact(text.lines().map(str::trim).
 
 /// What the run rests on that others can change.
 #[derive(Default)]
-struct Live {
+pub(super) struct Live {
     /// the branch's commit
     head: Option<String>,
     dirty: bool,
@@ -186,7 +186,7 @@ fn go(run: &mut Run, to: usize, why: &str) {
 }
 
 /// The attempt under way ends. One that has ended stays as it was judged.
-fn end(run: &mut Run, state: AttemptState, line: &str) {
+pub(super) fn end(run: &mut Run, state: AttemptState, line: &str) {
     if let Some(a) = run.attempt_mut().filter(|a| a.ended.is_none()) {
         (a.state, a.ended) = (state, Some(now()));
         if !line.is_empty() { a.line = line.into(); }
@@ -205,7 +205,7 @@ fn unproven(run: &Run, i: usize) -> Option<String> {
     })
 }
 
-fn pass(run: &mut Run, line: &str) {
+pub(super) fn pass(run: &mut Run, line: &str) {
     let Some(i) = run.index() else { return };
     let last = i + 1 == run.steps.len();
     if (last || matches!(run.setup.workflow.steps[i].gate, Some(Gate::Tests { .. }))) && let Some(why) = unproven(run, i) { return pause(run, &why); }
@@ -224,7 +224,7 @@ fn pass(run: &mut Run, line: &str) {
 fn evidence(run: &Run) -> impl Iterator<Item = &Evidence> { run.steps.iter().filter_map(|s| s.attempts.last()).flat_map(|a| &a.evidence) }
 
 /// A gate failed: back to its step's return, or to the person when there is none or the returns are used.
-fn fail(run: &mut Run, why: &str) {
+pub(super) fn fail(run: &mut Run, why: &str) {
     let Some(i) = run.index() else { return };
     end(run, AttemptState::Failed, why);
     let Some(to) = run.setup.workflow.steps[i].on_fail.clone() else { return pause(run, why) };
@@ -286,7 +286,7 @@ fn ask(run: &mut Run, kind: AskKind, title: String, question: String, recommend:
 }
 
 /// What else the question shows. Its key is of all that is shown.
-fn shows(run: &mut Run, more: impl FnOnce(&mut Ask)) {
+pub(super) fn shows(run: &mut Run, more: impl FnOnce(&mut Ask)) {
     let (head, answers) = (run.head.clone(), run.answered.len());
     let Some(a) = &mut run.ask else { return };
     more(a);
@@ -310,7 +310,7 @@ fn files(run: &Run) -> (Vec<String>, Vec<String>) {
 }
 
 /// The current step's person gate, drawn from what is there now.
-fn approve(run: &mut Run, live: &Live) {
+pub(super) fn approve(run: &mut Run, live: &Live) {
     let Some(i) = run.index() else { return };
     let step = run.setup.workflow.steps[i].clone();
     let mut what = step.title.clone();

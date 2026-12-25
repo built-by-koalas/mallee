@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 mod carry;
+pub mod app;
 mod file;
 mod guard;
 mod proof;

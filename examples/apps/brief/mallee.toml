@@ -1,0 +1,16 @@
+version = 1
+id = "brief"
+name = "Briefs"
+entry = "topics"
+permissions = ["records", "factories"]
+pages = [{ id = "topics", title = "Topics" }]
+
+[[factories]]
+id = "summarize"
+title = "Prepare a brief"
+retries = 1
+steps = [
+  { id = "write", title = "Write", owner = "Writer", action = "worker", text = "Summarize the supplied notes and include a Source: line." },
+  { id = "check", title = "Source check", owner = "Mallee", action = "require", text = "Source:", back = "write" },
+  { id = "accept", title = "Brief", owner = "You", action = "review", text = "Is the source sufficient?", back = "write" }
+]

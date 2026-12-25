@@ -1,8 +1,9 @@
 """Install through the CLI, use the same registry in the browser."""
+import json
 import subprocess
 from playwright.sync_api import Browser, expect
 from web_harness import Mallee, ROOT, main, window
-from web_pages import with_mallee
+from web_pages import with_mallee, inbox
 from tui_terminal import BIN
 
 def notebook(browser: Browser, m: Mallee) -> None:
@@ -17,5 +18,26 @@ def notebook(browser: Browser, m: Mallee) -> None:
         page.reload()
         expect(page.get_by_role("heading", name="Reports")).to_be_visible()
 
+def decision(browser: Browser, m: Mallee) -> None:
+    def cli(*args: str):
+        return json.loads(subprocess.check_output([BIN, "apps", *args], cwd=m.repo, env=m.env))
+    def act(**fields):
+        return cli("act", "brief", json.dumps(fields))["records"][0]
+    cli("install", str(ROOT / "examples/apps/brief"), "--grant")
+    act(op="create", id="a", title="Meeting", fields={"notes": "Monday"})
+    preview = cli("preview", "brief", "a", "summarize")
+    record = act(op="start", id="a", factory="summarize", stamp=preview["stamp"], request="one")
+    act(op="submit", id="a", revision=1, run=record["runs"][0]["run"]["id"], output="Source: minutes")
+    with window(browser, m) as w:
+        region = inbox(w)
+        region.locator(".in-factory summary").click()
+        expect(region).to_contain_text("Source: minutes")
+        region.get_by_role("radio", name="Approve Brief", exact=False).check()
+        region.get_by_role("button", name="Confirm Approve Brief").click()
+        expect(region.locator(".in-factory")).to_have_count(0, timeout=8000)
+    run = cli("read", "brief")["records"][0]["runs"][0]["run"]
+    assert run["state"]["kind"] == "finished" and run["answered"][0]["from"] == "browser"
+
+
 if __name__ == "__main__":
-    main({"notebook": with_mallee(notebook)})
+    main({"decision": with_mallee(decision), "notebook": with_mallee(notebook)})

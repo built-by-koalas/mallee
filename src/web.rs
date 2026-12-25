@@ -392,8 +392,9 @@ fn factory_call(method: &str, p: &Value) -> Value {
     use std::path::Path;
     let mut rows = vec![];
     let mut seen = std::collections::HashSet::new();
-    for root in alone::projects(&crate::config_file("projects")) {
-        let Ok(runs) = factory::runs(Path::new(&root)) else { continue };
+    let apps = crate::apps::Registry::open().and_then(|mut r|r.waiting()).unwrap_or_default();
+    let projects = alone::projects(&crate::config_file("projects")).into_iter().filter_map(|root|factory::runs(Path::new(&root)).ok().map(|runs|(root,runs)));
+    for (root,runs) in projects.chain(apps.into_iter().map(|r|(r.root.clone(),vec![r]))) {
         for run in runs {
             if run.state.over() || !seen.insert(run.id.clone()) { continue; }
             let ask = run.ask.filter(|_| run.state == RunState::NeedsYou);

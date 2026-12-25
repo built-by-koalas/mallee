@@ -1,0 +1,421 @@
+//! Host-side SDK. Clients receive a scoped snapshot and send typed actions, never SQL or executable code.
+use super::*;
+use crate::factory::{
+    self,
+    app::{Factory, Job},
+};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Record {
+    pub id: String,
+    pub version: u64,
+    pub title: String,
+    pub fields: BTreeMap<String, String>,
+    pub runs: Vec<Job>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    Create {
+        id: String,
+        title: String,
+        fields: BTreeMap<String, String>,
+    },
+    Update {
+        id: String,
+        version: u64,
+        title: String,
+        fields: BTreeMap<String, String>,
+    },
+    Start {
+        id: String,
+        factory: String,
+        stamp: String,
+        request: String,
+    },
+    Submit {
+        id: String,
+        run: String,
+        revision: u64,
+        output: String,
+    },
+    Stop {
+        id: String,
+        run: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+pub struct Snapshot {
+    pub records: Vec<Record>,
+    pub revision: u64,
+}
+
+impl Record {
+    pub fn preview(&self, f: &Factory) -> Result<String> {
+        Ok(crate::notes::hash(
+            &serde_json::to_vec(&(&self.id, self.version, &self.title, &self.fields, f))
+                .map_err(err)?,
+        ))
+    }
+}
+
+impl Snapshot {
+    pub fn apply(&mut self, m: &Manifest, action: Action) -> Result<()> {
+        if !m.permissions.contains(&Permission::Records) {
+            return Err("Records permission required".into());
+        }
+        match action {
+            Action::Create { id, title, fields }
+            | Action::Update {
+                id, title, fields, ..
+            } if !identifier(&id)
+                || !label(&title)
+                || fields.len() > 32
+                || fields.iter().any(|(k, v)| {
+                    !identifier(k)
+                        || v.len() > 8192
+                        || v.contains(|c: char| c.is_control() && c != '\n' && c != '\t')
+                }) =>
+            {
+                return Err("Invalid record fields".into());
+            }
+            Action::Create { id, title, fields } => {
+                if self.records.iter().any(|r| r.id == id) {
+                    return Err("Record already exists".into());
+                }
+                self.records.push(Record {
+                    id,
+                    title,
+                    fields,
+                    version: 1,
+                    runs: vec![],
+                });
+            }
+            Action::Update {
+                id,
+                version,
+                title,
+                fields,
+            } => {
+                let r = self.record(&id)?;
+                if r.version != version {
+                    return Err("Record changed. Refresh before saving.".into());
+                }
+                if r.runs.iter().any(|j| !j.run.state.over()) {
+                    return Err("Stop the pending run before changing its input".into());
+                }
+                r.title = title;
+                r.fields = fields;
+                r.version += 1;
+            }
+            Action::Start {
+                id,
+                factory,
+                stamp,
+                request,
+            } => {
+                if !m.permissions.contains(&Permission::Factories) || !identifier(&request) {
+                    return Err("Factory permission and a request ID required".into());
+                }
+                for record in &self.records {
+                    if let Some(job) = record.runs.iter().find(|j| j.request == request) {
+                        return if record.id == id && job.factory.id == factory && job.stamp == stamp
+                        {
+                            Ok(())
+                        } else {
+                            Err("Request ID already used".into())
+                        };
+                    }
+                }
+                let f = m
+                    .factories
+                    .iter()
+                    .find(|f| f.id == factory)
+                    .ok_or("Unknown factory")?;
+                let r = self.record(&id)?;
+                if r.preview(f)? != stamp {
+                    return Err("Preview changed. Review again.".into());
+                }
+                let source = r
+                    .fields
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                r.runs.push(Job::new(
+                    &m.id,
+                    f.clone(),
+                    r.title.clone(),
+                    source,
+                    stamp,
+                    request,
+                )?);
+            }
+            Action::Submit {
+                id,
+                run,
+                revision,
+                output,
+            } => {
+                if !m.permissions.contains(&Permission::Factories) {
+                    return Err("Factory permission required".into());
+                }
+                self.record(&id)?
+                    .runs
+                    .iter_mut()
+                    .find(|j| j.run.id == run)
+                    .ok_or("Unknown run")?
+                    .submit(revision, output)?;
+            }
+            Action::Stop { id, run } => {
+                if !m.permissions.contains(&Permission::Factories) {
+                    return Err("Factory permission required".into());
+                }
+                self.record(&id)?
+                    .runs
+                    .iter_mut()
+                    .find(|j| j.run.id == run)
+                    .ok_or("Unknown run")?
+                    .stop()?;
+            }
+        }
+        self.revision += 1;
+        Ok(())
+    }
+    fn record(&mut self, id: &str) -> Result<&mut Record> {
+        self.records
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| "No such record in this app".into())
+    }
+    fn jobs(&self) -> impl Iterator<Item = &Job> {
+        self.records.iter().flat_map(|r| &r.runs)
+    }
+}
+
+impl Registry {
+    fn access(&mut self, id: &str, change: Option<Change>) -> Result<Snapshot> {
+        let tx = self
+            .0
+            .transaction_with_behavior(if change.is_some() {
+                rusqlite::TransactionBehavior::Immediate
+            } else {
+                rusqlite::TransactionBehavior::Deferred
+            })
+            .map_err(err)?;
+        let (source,data):(String,Option<String>)=tx.query_row("SELECT source,data FROM apps LEFT JOIN app_data USING (id) WHERE id=?1 AND installed",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?.ok_or("App unavailable")?;
+        let m = Manifest::parse(&source)?;
+        if !m.permissions.contains(&Permission::Records) {
+            return Err("Records permission required".into());
+        }
+        let mut snap: Snapshot = data
+            .map(|s| serde_json::from_str(&s))
+            .transpose()
+            .map_err(err)?
+            .unwrap_or_default();
+        if let Some(change) = change {
+            match change {
+                Change::Act(action) => snap.apply(&m, action)?,
+                Change::Answer(key, pick, reason, screen) => {
+                    if !m.permissions.contains(&Permission::Factories)
+                        || crate::mux::factory_run().is_some()
+                    {
+                        return Err("Only the person can decide".into());
+                    }
+                    let job = snap
+                        .records
+                        .iter_mut()
+                        .flat_map(|r| &mut r.runs)
+                        .find(|j| j.run.id == key.run)
+                        .ok_or("Unknown run")?;
+                    job.answer(&key, pick, &reason, screen)?;
+                    snap.revision += 1;
+                }
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO app_data(id,data) VALUES(?1,?2)",
+                params![id, serde_json::to_string(&snap).map_err(err)?],
+            )
+            .map_err(err)?;
+            tx.commit().map_err(err)?;
+        }
+        Ok(snap)
+    }
+    pub fn read(&mut self, id: &str) -> Result<Snapshot> {
+        self.access(id, None)
+    }
+    pub fn act(&mut self, id: &str, action: Action) -> Result<Snapshot> {
+        self.access(id, Some(Change::Act(action)))
+    }
+    pub fn waiting(&mut self) -> Result<Vec<factory::Run>> {
+        let mut runs = vec![];
+        for m in self.list()? {
+            if m.permissions.contains(&Permission::Factories) {
+                let snap = self.read(&m.id)?;
+                runs.extend(
+                    snap.jobs()
+                        .filter(|j| j.run.ask.is_some())
+                        .map(|j| j.run.clone()),
+                );
+            }
+        }
+        Ok(runs)
+    }
+    pub(crate) fn show(&mut self, app: &str, id: &str) -> Result<factory::Run> {
+        self.read(app)?
+            .jobs()
+            .find(|j| j.run.id == id)
+            .map(|j| j.run.clone())
+            .ok_or_else(|| "Run unavailable".into())
+    }
+    pub(crate) fn answer(
+        &mut self,
+        app: &str,
+        key: &factory::AskKey,
+        pick: factory::Pick,
+        reason: &str,
+        screen: factory::Screen,
+    ) -> Result<factory::Run> {
+        self.access(
+            app,
+            Some(Change::Answer(key.clone(), pick, reason.into(), screen)),
+        )?
+        .jobs()
+        .find(|j| j.run.id == key.run)
+        .map(|j| j.run.clone())
+        .ok_or_else(|| "Run unavailable".into())
+    }
+}
+enum Change {
+    Act(Action),
+    Answer(factory::AskKey, factory::Pick, String, factory::Screen),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::factory::{Pick, RunState, Screen};
+
+    const WORK: &str = r#"
+version=1
+id="desk"
+name="Desk"
+entry="topics"
+permissions=["records","factories"]
+pages=[{id="topics",title="Topics"}]
+[[factories]]
+id="report"
+title="Prepare report"
+retries=1
+steps=[
+ {id="draft",title="Draft",owner="Writer",action="compose",text="{source} {feedback}"},
+ {id="check",title="Check",owner="Host",action="require",text="Source A",back="draft"},
+ {id="review",title="Report",owner="You",action="review",text="Ready?",back="draft"}
+]
+"#;
+    fn setup(source: &str) -> (tempfile::TempDir, Registry, Action) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("mallee.toml"), WORK).unwrap();
+        let mut reg = Registry::at(&dir.path().join("db")).unwrap();
+        let m = reg.install(dir.path(), false, true).unwrap();
+        let state = reg
+            .act(
+                "desk",
+                Action::Create {
+                    id: "a".into(),
+                    title: "Topic".into(),
+                    fields: BTreeMap::from([("notes".into(), source.into())]),
+                },
+            )
+            .unwrap();
+        let stamp = state.records[0].preview(&m.factories[0]).unwrap();
+        (
+            dir,
+            reg,
+            Action::Start {
+                id: "a".into(),
+                factory: "report".into(),
+                stamp,
+                request: "one".into(),
+            },
+        )
+    }
+    #[test]
+    fn duplicate_and_stale_actions_are_safe_across_restarts() {
+        let (dir, mut reg, start) = setup("Source A");
+        let retry = serde_json::to_string(&start).unwrap();
+        assert!(
+            reg.act("other", serde_json::from_str(&retry).unwrap())
+                .is_err()
+        );
+        reg.act("desk", start).unwrap();
+        drop(reg);
+        let mut reg = Registry::at(&dir.path().join("db")).unwrap();
+        let state = reg
+            .act("desk", serde_json::from_str(&retry).unwrap())
+            .unwrap();
+        assert_eq!(state.records[0].runs.len(), 1);
+        let old = reg.waiting().unwrap().remove(0).ask.unwrap().key;
+        assert!(
+            reg.answer("desk", &old, Pick::SendBack, " ", Screen::Terminal)
+                .is_err()
+        );
+        let next = reg
+            .answer(
+                "desk",
+                &old,
+                Pick::SendBack,
+                "Explain evidence",
+                Screen::Terminal,
+            )
+            .unwrap();
+        let ask = next.ask.unwrap();
+        assert!(ask.pieces[0].text.contains("Explain evidence"));
+        assert!(
+            reg.answer("desk", &old, Pick::Approve, "", Screen::Browser)
+                .is_err()
+        );
+        let done = reg
+            .answer("desk", &ask.key, Pick::Approve, "", Screen::Browser)
+            .unwrap();
+        assert!(matches!(done.state, RunState::Finished { .. }));
+        assert_eq!(done.answered.len(), 2);
+        assert!(reg.waiting().unwrap().is_empty());
+        reg.remove("desk").unwrap();
+        assert!(reg.read("desk").is_err());
+        reg.install(dir.path(), false, true).unwrap();
+        assert_eq!(
+            reg.read("desk").unwrap().records[0].runs[0].artifacts.len(),
+            2
+        );
+    }
+    #[test]
+    fn bounded_failure_then_stop() {
+        let (_dir, mut reg, start) = setup("Source B");
+        reg.act("desk", start).unwrap();
+        let run = reg.waiting().unwrap().remove(0);
+        assert_eq!(run.steps[0].attempts.len(), 2);
+        assert!(
+            reg.answer(
+                "desk",
+                &run.ask.unwrap().key,
+                Pick::Approve,
+                "",
+                Screen::Browser
+            )
+            .is_err()
+        );
+        reg.act(
+            "desk",
+            Action::Stop {
+                id: "a".into(),
+                run: run.id,
+            },
+        )
+        .unwrap();
+        assert!(reg.waiting().unwrap().is_empty());
+    }
+}

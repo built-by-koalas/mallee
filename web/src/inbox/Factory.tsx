@@ -55,7 +55,7 @@ export function Factory({ run, ask, up }: { run: FactoryRun; ask: Link["ask"]; u
         <p><Exact of={q.question} /></p>
         <p><Exact of={q.why} /></p>
         {q.bound.map((b,i) => <p key={i}><Exact of={b} /></p>)}
-        {q.pieces.map((p,i) => <blockquote key={i}><b>Agent · {p.what}</b><pre><Exact of={p.text} /></pre></blockquote>)}
+        {q.pieces.map((p,i) => <blockquote key={i}><b>{p.what === "artifact" ? "App artifact" : `Agent · ${p.what}`}</b><pre><Exact of={p.text} /></pre></blockquote>)}
         {q.diff && <pre><Exact of={q.diff} /></pre>}
         {q.cut && <p role="alert">Only part of the change is available.</p>}
         <fieldset disabled={!up || !!sent}>

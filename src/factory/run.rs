@@ -242,12 +242,13 @@ pub struct Piece { pub what: PieceKind, pub text: String }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PieceKind { Plan, Fixed, Warnings }
+pub enum PieceKind { Plan, Fixed, Warnings, Artifact }
 
 impl PieceKind {
     /// Mallee's own line over it: whose words these are.
     pub fn title(self) -> &'static str {
         match self {
+            Self::Artifact => "Artifact supplied by the app",
             Self::Plan => "The plan, in the agent's words",
             Self::Fixed => "What a review found and a yes calls fixed, the first line of each, in the reviewer's words",
             Self::Warnings => "What the review left open, in the reviewer's words",
@@ -585,6 +586,9 @@ pub fn has_agent(dir: &Path, pane: &str) -> Result<bool, String> {
 
 /// A run as it is now. Reads files only.
 pub fn show(dir: &Path, id: &str) -> Result<Run, String> {
+    if id.starts_with("app-") && let Some(app) = dir.to_str().and_then(|s|s.strip_prefix("app:")) {
+        return crate::apps::Registry::open()?.show(app,id);
+    }
     let store = Store::at(dir, id)?;
     Ok(store.seen(store.read()?))
 }
@@ -601,6 +605,9 @@ pub fn open(dir: &Path, id: &str) -> Result<Run, String> {
 /// Answer the question `key` names, if it is still the one asked. For a screen of the person's own: no command calls it.
 pub fn answer(dir: &Path, key: &AskKey, pick: Pick, reason: &str, from: Screen) -> Result<Run, AnswerError> {
     if crate::mux::factory_run().is_some() { return Err(AnswerError::Other("An agent of a run cannot answer for the person. Nothing was sent".into())); }
+    if key.run.starts_with("app-") && let Some(app) = dir.to_str().and_then(|s|s.strip_prefix("app:")) {
+        return crate::apps::Registry::open().and_then(|mut r|r.answer(app,key,pick,reason,from)).map_err(AnswerError::Other);
+    }
     let store = Store::at(dir, &key.run).map_err(AnswerError::Other)?;
     let run = store.read().map_err(AnswerError::Other)?;
     if run.ask.as_ref().is_none_or(|a| a.key != *key) { return Err(AnswerError::Stale { now: run.ask.map(Box::new) }); }
