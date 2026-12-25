@@ -22,6 +22,8 @@ pub struct Task {
     pub action: Action,
     pub text: String,
     pub back: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
@@ -50,6 +52,77 @@ pub struct Job {
     pub events: Vec<String>,
 }
 
+/// In v2 the list is topologically ordered. Every dependency is required.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    pub after: Vec<String>,
+    /// Text output of an ancestor. Omit to use the original record.
+    pub input: Option<String>,
+    /// Run this transformation only when the input contains this literal.
+    pub contains: Option<String>,
+}
+
+impl Factory {
+    pub(crate) fn validate_routes(&self, version: u32) -> Result<(), String> {
+        let mut ancestors = BTreeMap::<&str, std::collections::BTreeSet<&str>>::new();
+        for (i, t) in self.steps.iter().enumerate() {
+            let bad = |field: &str| format!("{}.{}.route.{field}", self.id, t.id);
+            if version == 1 {
+                if t.route.is_some() {
+                    return Err(bad("requires version 2"));
+                }
+                continue;
+            }
+            let route = t.route.as_ref().ok_or_else(|| bad("missing"))?;
+            if route.after.is_empty() != (i == 0) {
+                return Err(bad("after: only the entry can have no dependencies"));
+            }
+            let mut parents = std::collections::BTreeSet::new();
+            for dep in &route.after {
+                let prior = ancestors
+                    .get(dep.as_str())
+                    .ok_or_else(|| bad(&format!("after: {dep} must be an earlier step")))?;
+                if !parents.insert(dep.as_str()) {
+                    return Err(bad("after: duplicate dependency"));
+                }
+                parents.extend(prior);
+            }
+            if let Some(id) = &route.input {
+                if !parents.contains(id.as_str())
+                    || !self.steps.iter().any(|s| {
+                        s.id == *id && (s.action.assignable() || s.action == Action::Compose)
+                    })
+                {
+                    return Err(bad("input: expected an ancestor with text output"));
+                }
+            }
+            if route.contains.as_ref().is_some_and(|v| {
+                v.trim().is_empty()
+                    || v.len() > 4096
+                    || matches!(t.action, Action::Review | Action::Require)
+            }) {
+                return Err(bad(
+                    "contains: expected a nonempty filter on a transformation",
+                ));
+            }
+            if let Some(id) = &t.back
+                && (!parents.contains(id.as_str())
+                    || !matches!(t.action, Action::Require | Action::Review)
+                    || !self.steps.iter().any(|s| {
+                        s.id == *id
+                            && (s.action.assignable() || s.action == Action::Compose)
+                            && s.route.as_ref().is_some_and(|r| r.contains.is_none())
+                    }))
+            {
+                return Err(bad("back: expected an unconditional producing ancestor"));
+            }
+            ancestors.insert(&t.id, parents);
+        }
+        Ok(())
+    }
+}
+
 impl Action {
     pub fn provider(self) -> Option<&'static str> {
         match self {
@@ -73,6 +146,9 @@ impl Job {
         stamp: String,
         request: String,
     ) -> Result<Self, String> {
+        if factory.steps.iter().any(|s| s.route.is_some()) {
+            return Err("Graph execution unavailable".into());
+        }
         let steps: Vec<_> = factory
             .steps
             .iter()

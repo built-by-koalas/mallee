@@ -353,3 +353,48 @@ fn assignment_keeps_roles_and_human_gates() {
     );
     assert!(reg.list().unwrap().is_empty());
 }
+
+#[cfg(test)]
+pub(crate) const GRAPH: &str = r#"
+version=2
+id="repair"
+name="Repair"
+entry="tasks"
+permissions=["records","factories"]
+pages=[{id="tasks",title="Tasks",fields=["goal"],actions=["work"]}]
+[[factories]]
+id="work"
+title="Repair"
+retries=1
+steps=[
+{id="fix",title="Fix",owner="Writer",action="worker",text="Make a change",route={after=[]}},
+{id="tests",title="Tests",owner="Tester",action="worker",text="Test",route={after=["fix"],input="fix"}},
+{id="review",title="Review",owner="Reviewer",action="worker",text="Inspect",route={after=["fix"],input="fix"}},
+{id="approve",title="Approve",owner="You",action="review",text="Keep?",back="fix",route={after=["tests","review"],input="fix"}}
+]
+"#;
+
+#[test]
+fn versioned_graph_validation() {
+    for src in [
+        STARTER.to_owned(),
+        GRAPH.to_owned(),
+        GRAPH
+            .replace("repair", "gatherly")
+            .replace("Repair", "Gatherly"),
+    ] {
+        let m = Manifest::parse(&src).unwrap();
+        Manifest::parse(&toml::to_string(&m).unwrap()).unwrap();
+    }
+    for (a, b) in [
+        ("version=2", "version=1"),
+        ("id=\"tests\"", "id=\"fix\""),
+        ("after=[\"fix\"]", "after=[\"review\"]"),
+        ("input=\"fix\"", "input=\"unknown\""),
+        ("back=\"fix\"", "back=\"deleted\""),
+        ("action=\"worker\"", "action=\"claude\""),
+        ("after=[\"tests\",\"review\"]", "after=[]"),
+    ] {
+        assert!(Manifest::parse(&GRAPH.replace(a, b)).is_err(), "{b}");
+    }
+}

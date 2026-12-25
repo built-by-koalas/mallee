@@ -69,8 +69,8 @@ impl Permission {
 impl Manifest {
     pub fn parse(text: &str) -> Result<Self> {
         let m: Self = toml::from_str(text).map_err(err)?;
-        if m.version != 1 {
-            return Err("Unsupported app version. Expected version 1.".into());
+        if !matches!(m.version, 1 | 2) {
+            return Err("Unsupported app version. Expected version 1 or 2.".into());
         }
         if !identifier(&m.id) || !label(&m.name) {
             return Err("Invalid app id or name".into());
@@ -120,6 +120,7 @@ impl Manifest {
                     return Err(format!("Invalid step or return target {}", t.id));
                 }
             }
+            f.validate_routes(m.version)?;
         }
         for page in &m.pages {
             let mut seen = std::collections::HashSet::new();
@@ -450,7 +451,7 @@ mod tests {
         reg.install(root, false, true).unwrap();
         assert!(reg.install(root, false, true).is_err());
         for invalid in [
-            SAMPLE.replace("version = 1", "version = 2"),
+            SAMPLE.replace("version = 1", "version = 3"),
             SAMPLE.replace("reports", "../reports"),
         ] {
             fs::write(&file, invalid).unwrap();
