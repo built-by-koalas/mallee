@@ -42,6 +42,9 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const [sidebar,show]=useState(()=>!narrow && local.get("frame-side")!=="hidden");
   const [catalog,setRows]=useState<SideRow[]>();
   const rows=catalog??[];
+  const [projectError,projectFailed]=useState("");
+  const [routeError,routeFailed]=useState("");
+  const [routeRetry,retryRoute]=useState(0);
   const [notice,announce]=useState("");
   useEffect(()=>{
     if(!notice)return;
@@ -136,15 +139,18 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       loading=true;
       const reply=await ask("side",{});
       if(done)return;
-      if("error" in reply)fail(failureText(reply));
-      else setRows(previous=>{
-        // A moved checkout drops out of the sidebar before the thread reports its missing folder.
-        const current=previous?.find(r=>r.address===openThread.current);
-        return current?.thread&&!reply.result.some(r=>r.address===current.address)
-          ? [...reply.result,{...current,hidden:true}] : reply.result;
-      });
+      if("error" in reply)projectFailed(failureText(reply));
+      else {
+        projectFailed("");
+        setRows(previous=>{
+          // A moved checkout drops out of the sidebar before the thread reports its missing folder.
+          const current=previous?.find(r=>r.address===openThread.current);
+          return current?.thread&&!reply.result.some(r=>r.address===current.address)
+            ? [...reply.result,{...current,hidden:true}] : reply.result;
+        });
+      }
       loading=false;
-      timer=window.setTimeout(load,queued?0:3000);
+      timer=window.setTimeout(load,queued&&!("error" in reply)?0:3000);
       queued=false;
     }
     refreshProjects.current=load;
@@ -154,16 +160,16 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   useEffect(()=>{if(up)refreshProjects.current()},[up,ask,reload,world.threads,world.open?.thread]);
 
   const order=useRef(Promise.resolve());
-  const change=(checkout:string,action?:Action,after?:(p:Panes)=>void)=>{
+  const change=(checkout:string,action?:Action,after?:(p:Panes)=>void,onError=fail)=>{
     order.current=order.current.then(async()=>{
       const reply=action?await ask("pane_action",{checkout,action}):await ask("panes",{checkout});
-      if("error" in reply){fail(failureText(reply));return}
+      if("error" in reply){onError(failureText(reply));return}
       fail("");
       const p=reply.result.panes;
       display({checkout,panes:p});
       local.set("frame-checkout",checkout);
       after?.(p);
-    }).catch(()=>fail("Couldn’t load tabs. Try again."));
+    }).catch(()=>onError("Couldn’t load tabs."));
   };
   const loaded=catalog!==undefined;
   const draftId=useMemo(()=>route.at==="new"?crypto.randomUUID():"",[route]);
@@ -286,15 +292,23 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   };
   useLayoutEffect(()=>{if(narrow)show(false)},[narrow,route]);
   const shownRoute=useRef<Route|undefined>(undefined);
+  const standalonePage=route.at==="usage"||route.at==="apps"||route.at==="inbox"||route.at==="machines";
+  const routeReady=loaded||standalonePage||route.at==="new"&&(!route.project||route.project.startsWith("/"));
+  const [drawnRoute,routeDrawn]=useState<Route>();
+  const routeOpening=(standalonePage||route.at==="new")&&drawnRoute!==route;
+  const routeProblem=routeError||(!routeReady?projectError:"");
   useEffect(()=>{
-    if(!up || !loaded)return;
+    routeFailed("");
+    if(!up || !routeReady)return;
     // Reconnecting for a layout change must leave the editor's conflict controls in reach.
     if(shownRoute.current===route&&hasEdits())return;
     shownRoute.current=route;
     if(route.at==="new"){
       const draft=offered.current;
-      offered.current=undefined;
-      change(checkout,{action:"open",tab:{...draft,kind:"begin",id:draft?.id??draftId,project:route.project??null}});
+      change(checkout,{action:"open",tab:{...draft,kind:"begin",id:draft?.id??draftId,project:route.project??null}},()=>{
+        if(offered.current===draft)offered.current=undefined;
+        routeDrawn(route);
+      },routeFailed);
       focusRight(false);
       return;
     }
@@ -315,12 +329,13 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     } else if(route.at==="list")change(checkout,undefined,restore);
     if(unlisted){focusRight(false);return}
     if(route.at==="changes"||route.at==="usage"||route.at==="apps"||route.at==="inbox"||route.at==="machines"){
-      change(checkout,{action:"open",tab:{kind:"page",page:route.at}},restore);
+      if(standalonePage)change(checkout,{action:"open",tab:{kind:"page",page:route.at}},p=>{restore(p);routeDrawn(route)},routeFailed);
+      else change(checkout,{action:"open",tab:{kind:"page",page:route.at}},restore);
       choosePage(false); focusRight(true);
     } else if(route.at==="build"||route.at==="start"){
       change(checkout,{action:"right",open:true},restore);focusRight(true);
     }
-  },[route,up,loaded,route.at==="thread"||route.at==="changes"?key?.id:undefined]);
+  },[route,up,routeReady,routeRetry,route.at==="thread"||route.at==="changes"?key?.id:undefined]);
   function toggleSide(value:boolean){
     zoomIn(false);focusMode(false);
     show(value);
@@ -684,9 +699,9 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     });
   }
   return <div ref={root} data-new-layout="" data-doc-mobile={phoneDoc||undefined} data-only={focus||undefined} data-single={single} data-focus={right?"right":"left"}>
-    {visible && <Projects rows={catalog} waiting={news.waiting?.length??0} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
+    {visible && <Projects rows={catalog} problem={projectError} retry={()=>{projectFailed("");refreshProjects.current()}} waiting={news.waiting?.length??0} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
       select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
-    <main hidden={!showLeft&&!phoneDoc||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
+    <main hidden={!showLeft&&!phoneDoc&&!routeOpening||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
       onKeyDownCapture={e=>{
         if(focus!=="review"||!(e.target instanceof HTMLTextAreaElement)||!e.target.closest(".dock")||e.target.value||!files.length)return;
         if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;
@@ -695,7 +710,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       }}
       style={drawing.across!==undefined&&!zoom&&!focus?{flex:"0 0 "+drawing.across+"px"}:{}} data-split={panes?.left.split}>
       {unlisted && (world.open?.refused || (loaded && world.open?.state)) ? content("unlisted")
-        : unlisted && !panes ? <Opening text="Opening the thread…"/> : sections(false)}
+        : unlisted && !panes ? <Opening text="Opening the thread…"/> : (panes||!routeOpening)&&sections(false)}
     </main>
     {picking&&<FocusMenu choices={choices} choose={mode=>void chooseFocus(mode)} cancel={()=>pick(false)}/>}
     {focus==="review"&&(wide>720||showFiles)&&<div class="focus-files" role="group" aria-label="Changed files">
@@ -716,7 +731,9 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     </div>}
     {popup?<Popup does={does} checkout={checkout} agent={source?.agent??""} hide={()=>pop(false)}
       waiting={news.waiting?.at(-1)?.from} visit={()=>{pop(false);news.visit()}}/>:news.notice}
-    {notice&&!error&&<div role="status" class="frame-error">{notice}</div>}
+    {routeOpening&&(routeProblem?<div class="frame-error" role="alert">{routeProblem} <button onClick={()=>{refreshProjects.current();retryRoute(n=>n+1)}}>Try again</button></div>
+      : <Opening className="frame-error" text={route.at==="new"?"Opening the composer…":`Opening ${route.at}…`}/>)}
+    {notice&&!error&&!routeOpening&&<div role="status" class="frame-error">{notice}</div>}
     {error&&<div role="alert"><button class="frame-error" onClick={()=>fail("")}>{error}</button></div>}
     {panel==="settings"&&<SettingsPanel ask={ask} close={()=>showPanel(undefined)}/>}
     {panel==="find"&&<SearchPanel ask={ask} place={at} close={()=>showPanel(undefined)}

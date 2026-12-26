@@ -1,4 +1,5 @@
 """Run with PW=/path/to/playwright-core python3 tests/runs_web.py target/debug/mallee."""
+import fcntl
 import json
 import os
 import re
@@ -281,4 +282,12 @@ def play():
 
 if __name__ == "__main__":
     with ui.TEMP:
-        play()
+        if os.getenv("BUILD_MODE") == "loading":
+            (ui.HOME / "data/opencode").mkdir(parents=True, exist_ok=True)
+            cache = ui.HOME / ".cache/mallee-threads"
+            cache.mkdir(parents=True, exist_ok=True)
+            with (cache / "opencode-1.lock").open("w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                play()
+        else:
+            play()

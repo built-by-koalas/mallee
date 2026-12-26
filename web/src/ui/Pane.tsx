@@ -19,8 +19,8 @@ export function SafePane({body}:{body:()=>ComponentChildren}){
   </div>;
 }
 
-export function Opening({text}:{text:string}){
+export function Opening({text,className="pane-state"}:{text:string;className?:string}){
   const [late,show]=useState(false);
   useEffect(()=>{const id=window.setTimeout(()=>show(true),300);return ()=>clearTimeout(id)},[]);
-  return late?<p class="pane-state" role="status">{text}</p>:null;
+  return late?<p class={className} role="status">{text}</p>:null;
 }

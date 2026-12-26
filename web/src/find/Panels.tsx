@@ -64,7 +64,7 @@ export function SearchPanel({ask,place,close,open}:PanelProps&{place:ActionWhere
       onInput={e=>type(e.currentTarget.value)} autoComplete="off" spellcheck={false}/><kbd>Esc</kbd></label>
     <div class="panel-list">
       {error?<p role="alert">{error} <button onClick={()=>again(retry+1)}>Try again</button></p>:
-       !pending&&!rows.length?<p role="status">Nothing matches.</p>:rows.map((row,i)=>
+       !rows.length?(pending?<Opening text="Searching…"/>:<p role="status">Nothing matches.</p>):rows.map((row,i)=>
        <button key={JSON.stringify(row.opens)} class="panel-result" data-selected={index===i} ref={index===i?selected:null}
           aria-disabled={!!row.blocked} onFocus={()=>select(i)} onClick={()=>choose(row)} title={row.blocked||row.note||row.name}>
          <span aria-hidden="true">{row.icon}</span><span class="cut">{row.name}</span>

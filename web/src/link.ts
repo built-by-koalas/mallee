@@ -211,7 +211,8 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           const keepalive = alive + size < ALIVE;
           if (keepalive) alive += size;
           try {
-            return read<Told<M>>(await (await fetch("/api/do", { method: "POST", headers, body: text, keepalive })).text());
+            return read<Told<M>>(await (await fetch("/api/do", { method: "POST", headers, body: text, keepalive,
+              ...((method === "side" || method === "find") && { signal: AbortSignal.timeout(10_000) }) })).text());
           } finally {
             if (keepalive) alive -= size;
           }
@@ -220,7 +221,10 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
           const told = await post();
           if (method === "open") opened = on;
           return told;
-        } catch {
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "TimeoutError") {
+            return { error: method === "side" ? "Projects took too long to load." : "Search took too long.", code: "stream" };
+          }
           // (it can have been saved)
           if (method === "draft" || method === "kept") return { error: "The connection was lost on the way.", code: "maybe" };
           if (once === undefined) return { error: "The connection was lost.", code: "stream" };

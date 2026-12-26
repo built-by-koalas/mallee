@@ -71,11 +71,14 @@ if (process.env.FRAME_URL) {
     }
     try{
       let pending=0,peak=0;
+      let projectsReady=()=>{};
+      const projectGate=new Promise(resolve=>{projectsReady=resolve});
       if(process.env.BUILD_MODE==="loading"){
         await p.route("**/api/do",async route=>{
           const {method}=route.request().postDataJSON();
           if(method==="side")peak=Math.max(peak,++pending);
-          if(method==="side"||method==="settings")await new Promise(resolve=>setTimeout(resolve,1100));
+          if(method==="side")await projectGate;
+          if(method==="settings")await new Promise(resolve=>setTimeout(resolve,1100));
           if(method==="side")pending--;
           await route.continue();
         });
@@ -106,8 +109,18 @@ if (process.env.FRAME_URL) {
         await p.screenshot({path:process.env.OUT+"/loading.png"});
         await p.locator(".frame-settings .setting").first().waitFor();
         await button("Close Settings").click();
-        await side.getByRole("button",{name:/Empty search returns everything/}).first().waitFor();
+        await side.getByRole("button",{name:"Apps",exact:true}).click();
+        await p.getByRole("tab",{name:"Apps",exact:true}).waitFor({timeout:4000});
+        await side.getByRole("button",{name:/^Inbox/}).click();
+        await p.getByRole("tab",{name:"Inbox",exact:true}).waitFor({timeout:4000});
         assert.equal(peak,1,"activity updates must not overlap a pending project scan");
+        const fresh=new URL(p.url());
+        fresh.pathname="/new";
+        await p.goto(fresh.href);
+        await p.getByRole("textbox",{name:"What should be done"}).waitFor({timeout:4000});
+        await side.getByText("Loading projects…",{exact:true}).waitFor({timeout:4000});
+        projectsReady();
+        await side.getByRole("button",{name:/Empty search returns everything/}).first().waitFor();
         assert.deepEqual(errors,[]);
         console.log("Settings and projects loaded with slow requests");
         await browser.close();
