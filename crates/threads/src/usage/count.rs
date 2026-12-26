@@ -382,15 +382,22 @@ fn whole(ended: Option<&Ended>, done: u32, days: u32, now: i64, offset: &impl Fn
     ((counted < days).then_some(counted), if done > before { now } else { at })
 }
 
-/// This thread runs, and reads, only when nobody else wants to.
+/// Give interactive work priority over the counter.
 fn gives_way() {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         unsafe extern "C" { fn setpriority(which: std::ffi::c_int, who: std::ffi::c_uint, to: std::ffi::c_int) -> std::ffi::c_int; }
-        // Linux: 0, 0 is the thread that asks. macOS: PRIO_DARWIN_THREAD, itself, PRIO_DARWIN_BG
-        let (which, to) = if cfg!(target_os = "macos") { (3, 0x1000) } else { (0, 19) };
-        // SAFETY: takes three numbers and touches no memory; refused, the count runs as it did
-        unsafe { setpriority(which, 0, to); }
+        // SAFETY: only the calling thread. A refusal leaves its priority unchanged.
+        unsafe { setpriority(0, 0, 19); }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // PRIO_DARWIN_BG can stall even a tiny cache write while a window is polling.
+        // Utility keeps the counter below interactive work. read_on also paces each chunk.
+        const QOS_CLASS_UTILITY: std::ffi::c_uint = 0x11;
+        unsafe extern "C" { fn pthread_set_qos_class_self_np(class: std::ffi::c_uint, relative: std::ffi::c_int) -> std::ffi::c_int; }
+        // SAFETY: the SDK's utility class and a valid relative priority for this worker only.
+        unsafe { pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0); }
     }
 }
 
