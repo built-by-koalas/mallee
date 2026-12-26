@@ -25,8 +25,8 @@ const HELP: &str = "mallee sub start <agent>[,<agent>…] [--name <name>] [--mod
     --low-risk GROUP records comparable fresh ask tasks for context evaluation.
     --route CLASS selects among project-approved subscriptions for a local --mode ask task.
     --coordinate keeps a matching active owner. --no-overlap dismisses suggestions.
-    --fast and --no-fast start a fresh Codex terminal with its own speed setting.
-    --mode ask uses a local protocol where supported. --terminal forces a fresh screen.
+    --fast and --no-fast start a fresh Codex server with its own speed setting.
+    --mode ask uses a local protocol where supported. --terminal requests a fresh screen. For Codex it prints how to attach.
     With --mode, reuse only a helper whose screen confirms that mode.
     --new and --name start fresh. Compare starts each agent on the same task,
     e.g. claude,codex --name save gives save-claude and save-codex.
@@ -138,6 +138,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "terminal" | "back" => {
             let p = sub(rest.first().ok_or(HELP)?)?;
             let who = crate::halt::asked(&p.id)?;
+            if cmd == "terminal" && p.agent == "codex" && crate::wired::is(&p.id) {
+                let dir = std::path::Path::new(&p.stream);
+                let wire = mallee_driver::wire::at(dir);
+                let id = wire.session(dir).ok_or("Codex has no thread to attach to yet")?;
+                let mut argv = wire.terminal(dir, &p.agent, &id)?;
+                codex_updates(&mut argv);
+                let status = std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(p.folder()).status().map_err(|e| e.to_string())?;
+                return if status.success() { Ok(()) } else { Err(format!("Codex terminal exited with {status}")) };
+            }
             if cmd == "terminal" { to_terminal(&root, &p, who)?; } else { to_protocol(&root, &p, who)?; }
             println!("{} {}", called(&p), if cmd == "terminal" { "is in its own terminal now" } else { "is driven over its protocol again" });
             Ok(())
@@ -825,6 +834,7 @@ fn moved(from: &str) -> Vec<(&'static str, String)> {
 /// "Open in its own terminal": one driven over its protocol ends there and is taken up by the agent's own program in a
 /// terminal, with its name and its place. Never two that write to one session. Its pane.
 pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String> {
+    if p.agent == "codex" { return Err(format!("Attach from your shell with mallee sub terminal {}", called(p))); }
     if !crate::wired::is(&p.id) { return Err(format!("{} has a terminal of its own already", called(p))); }
     p.current(&mux::all_panes())?;
     let (state, question) = observe(p);
@@ -836,8 +846,6 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     let wire = mallee_driver::wire::at(dir);
     let id = wire.session(dir).ok_or_else(|| format!("{} has no session yet to open", called(p)))?;
     let mut argv = wire.terminal(dir, &p.agent, &id)?;
-    let attached = argv.get(2).is_some_and(|a| a == "--remote") && p.agent == "codex";
-    codex_updates(&mut argv);
     argv.splice(0..0, ["env".to_string(), "MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={}", p.agent)]);
     let (labels, cwd) = (moved(&p.id), p.folder().to_string());
     // the new one stands before the old one is stopped (at rest, it writes nothing): failing, the old one stays
@@ -852,19 +860,8 @@ pub fn to_terminal(root: &str, p: &mux::Pane, who: Who) -> Result<String, String
     for (k, v) in &labels { mux::tag(&pane, k, v); }
     takes_over(&p.id, &pane, &id);
     mux::tag(&pane, "took", &took);
-    if attached {
-        // Codex holds an exclusive session lock. Its terminal shares the existing app server.
-        mux::tag(&pane, "server", &p.id);
-        mux::tag(&p.id, "client", &pane);
-        if mux::server_of(&pane).as_deref() != Some(&p.id) {
-            mux::untag(&p.id, "client");
-            mux::close(&pane);
-            return Err("Could not attach the Codex terminal. The protocol session is still open.".into());
-        }
-    } else {
-        mux::close(&p.id);
-        crate::wired::forget(&p.id);
-    }
+    mux::close(&p.id);
+    crate::wired::forget(&p.id);
     Ok(pane)
 }
 
@@ -944,7 +941,12 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
         let argv = crate::agents::argv(&agent, &model, &effort, &[]);
         let mut env = if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { Vec::new() };
         env.extend(Some(of("koala_project")).filter(|p| !p.is_empty()).map(|p| ("MALLEE_KOALA_PROJECT".to_string(), p)));
-        let start = mallee_driver::wire::Start { cwd: cwd.as_str().into(), agent: agent.clone(), model, effort, argv, mode: mode.clone(), resume: Some(id.clone()),
+        let remote = if agent == "codex" && !of("machine").is_empty() {
+            let host = crate::remote::machine::target(&of("machine"))?;
+            if host.ssh != of("ssh") || of("worktree").is_empty() { return Err("The remote workspace changed.".into()); }
+            Some((host.ssh, of("worktree")))
+        } else { None };
+        let start = mallee_driver::wire::Start { cwd: cwd.as_str().into(), agent: agent.clone(), model, effort, argv, mode: mode.clone(), remote, resume: Some(id.clone()),
             rules: wired_rules(&agent, &crate::memory::facts_here()), env, ..Default::default() };
         let name = Some(of("name")).filter(|n| !n.is_empty() && mux::try_all_panes().is_ok_and(|p| names::available(&p, n).is_ok())).unwrap_or_default();
         let pane = mux::open_wired(&cwd, &of("parent"), &name, start, who)?;
@@ -956,6 +958,7 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
         Ok(pane)
     })();
     taken.map_err(|why: String| {
+        if agent == "codex" { return format!("Codex could not resume over app-server: {why}. Nothing was sent."); }
         crate::wired::refused(old);
         let why = why.trim_end_matches('.');
         format!("{agent} can't go on over its protocol: {why}. Nothing was sent. Send or run it again and it leaves the protocol, to go on in a terminal of its own.")
@@ -1423,17 +1426,6 @@ pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, 
     })
 }
 
-/// Whether a codex on another machine is taken up again. Not until that was tried with the real codex: until then it is
-/// refused, and started with nothing of this. What does it stays, and is tested with this set in a debug build.
-/// It comes back asking, with nothing it may write unasked, in whatever mode it was started (`mode_again`): switched
-/// on, that needs a line on the screen.
-const CODEX_AGAIN: bool = false;
-
-fn codex_again() -> bool { CODEX_AGAIN || cfg!(debug_assertions) && std::env::var_os("MALLEE_TEST_CODEX_AGAIN").is_some() }
-
-/// Why a codex on another machine that ended stays so.
-pub const CODEX_ENDED: &str = "Mallee can't take up a codex on another machine again yet: that has not been tried with a real one.";
-
 fn codex_updates(argv: &mut Vec<String>) {
     if argv.first().is_some_and(|a| a == "codex") && crate::files::read(&crate::config_file("codex-updates")).as_deref() == Ok("off") {
         argv.splice(1..1, ["-c".into(), "check_for_update_on_startup=false".into()]);
@@ -1445,10 +1437,6 @@ fn codex_updates(argv: &mut Vec<String>) {
 pub fn interactive_argv(mut argv: Vec<String>, task: Option<&str>, on: &str, cwd: &str, own: &str) -> Vec<String> {
     let agent = argv[0].clone();
     if on.is_empty() { codex_updates(&mut argv); }
-    if !own.is_empty() && agent == "codex" && codex_again() {
-        // its default title, with its session: a hook given to it here would ask to be trusted there
-        argv.extend(["-c".into(), r#"tui.terminal_title=["activity","thread-id","thread-title","project-name"]"#.into()]);
-    }
     if !own.is_empty() && agent == "claude" {
         // at its start, after /clear or /resume, and with each message
         let note = format!(r#"s=$(tr -d '\n' | sed -n 's/.*"session_id" *: *"\([^"]*\)".*/\1/p'); echo "$s" > "$HOME/.cache/mallee/own-{own}""#);
@@ -1640,7 +1628,7 @@ fn mode_again(started: &str, screen: &str) -> &'static str {
 /// its session noted there. The last one in its folder may be another agent's.
 // ponytail: claude, codex and pi, which say their session from there without mallee's hooks; the others don't.
 pub fn can_go_on(p: &mux::Pane) -> bool {
-    !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && is_session(&p.own) && (p.agent != "codex" || codex_again())
+    !p.parent.is_empty() && !p.ssh.is_empty() && !p.worktree.is_empty() && p.stream.is_empty() && is_session(&p.own) && p.agent != "codex"
 }
 
 /// Starts a sub whose connection to its machine was lost again: there, in its worktree and its terminal here, on the
@@ -1648,7 +1636,7 @@ pub fn can_go_on(p: &mux::Pane) -> bool {
 /// `maybe_sent` leaves it open whether it has them; after any other it has not. `goes` is asked once it is up, before
 /// anything is typed: with an Err they stay unsaid.
 pub fn again(p: &mux::Pane, words: &str, goes: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    if p.agent == "codex" && !codex_again() { return Err(format!("{CODEX_ENDED} Nothing was sent. Start a new thread with these words.")); }
+    if p.agent == "codex" { return Err("Legacy Codex terminals cannot reconnect. Nothing was sent. Start a new Codex thread.".into()); }
     let _starting = mux::pane_lock(&p.id, "again")?.ok_or("It is being started already. Nothing was sent.")?;
     let now_there = |alive| Ok::<_, String>(mux::try_all_panes()?.into_iter().find(|now| now.id == p.id && now.since == p.since && (now.alive != Some(false)) == alive));
     let p = &now_there(false)?.filter(can_go_on).ok_or("The agent changed. Nothing was sent.")?;
@@ -2024,7 +2012,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if agent == "pi" && mode == "ask" {
         return Err(format!("mallee sub start: {}. Nothing was started.", crate::agents::asks(agent, &mode)));
     }
-    if mode == "plan" && (headless || !machine.is_empty()) {
+    if mode == "plan" && agent != "codex" && (headless || !machine.is_empty()) {
         return Err("mallee sub start: --mode plan is for a sub with its own screen, here: a plan is approved there, and its file read here".into());
     }
     if headless && agent != "claude" {
@@ -2034,10 +2022,13 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     if terminal && headless { return Err("Choose either --terminal or --headless".into()); }
-    // Codex carries its model, speed and native fork directly over the protocol.
-    let wired = !terminal && !headless && machine.is_empty() && (agent == "codex" || fast.is_none() && from.is_empty())
-        && (agent == "claude" || matches!(mode.as_str(), "" | "ask") || agent == "codex" && mode == "auto")
-        && mallee_driver::wire::of(agent).is_some() && (agent == "codex" || crate::wired::on(agent, &mode));
+    let wired = agent == "codex" || (!terminal && !headless && machine.is_empty() && fast.is_none() && from.is_empty()
+        && (agent == "claude" || matches!(mode.as_str(), "" | "ask"))
+        && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent, &mode));
+    if agent == "codex" && terminal && !machine.is_empty() {
+        return Err("Remote Codex uses app-server over SSH. Omit --terminal to start it.".into());
+    }
+    if agent == "codex" && mode == "edits" { mode = "ask".into(); }
     if wired && agent != "claude" && mode.is_empty() { mode = "ask".into(); }
     let headless = headless || wired;
     crate::trace("sub args");
@@ -2211,7 +2202,6 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !own.is_empty() && agent == "claude" { argv.extend(["--session-id".into(), own.clone()]); }
     if mode == "plan" {
         if agent == "opencode" { argv = crate::agents::opencode_as(argv, &model, "plan"); }
-        if agent == "codex" { task = format!("/plan {task}"); }
         if matches!(agent.as_str(), "opencode" | "pi") {
             task = crate::plan::ask(agent, &task).ok_or_else(|| format!("mallee sub: {agent} is asked for a plan in words: its task cannot start with /, and mallee must be able to make its plans folder"))?;
         }
@@ -2284,13 +2274,14 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
                 cwd: local.into(), agent: agent.into(), model: model.clone(), effort: effort.clone(), mode: mode.clone(), task: if queued { String::new() } else { task.clone() }, argv: argv.clone(),
                 rules: wired_rules(agent, &memory),
                 fast,
+                remote: (!on.is_empty()).then(|| (on.clone(), cwd.clone())),
                 resume: (agent == "codex" && !then.is_empty()).then(|| forked.clone()),
                 fork: agent == "codex" && !then.is_empty(),
                 env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { Vec::new() },
                 ..Default::default()
             };
             mux::open_wired(root, &parent, &name, start, who).map_err(|e| {
-                format!("{agent} protocol: {e}. Check the session before retrying. Use mallee sub start {agent} --terminal for its own screen.")
+                format!("{agent} protocol: {e}. Check the session before retrying.")
             })?
         } else {
             mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), "", who)?
@@ -2373,6 +2364,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         if let Some(dir) = &stream && let Ok(code) = std::fs::read_to_string(dir.join("exit")) {
             mux::close(&pane);
             return Err(format!("{agent} ended as it started: status {}, see {}", code.trim(), dir.join("err.log").display()));
+        }
+        if terminal && agent == "codex" {
+            let _ = writeln!(out, "Attach to this server with mallee sub terminal {name}");
         }
         if !tag(&pane, "queued").is_empty() {
             mux::untag(&pane, "starting");
@@ -3865,7 +3859,7 @@ mod tests {
         let p = |agent: &str| mux::Pane { id: "%0".into(), agent: agent.into(), parent: "%1".into(), ssh: "box".into(), machine: "box".into(), worktree: "/w".into(), own: session_id().unwrap(), ..Default::default() };
         assert!(can_go_on(&p("claude")) && can_go_on(&p("pi")) && !can_go_on(&p("codex")));
         let why = again(&p("codex"), "go on", || panic!("typed")).unwrap_err();
-        assert!(why.contains("not been tried") && why.contains("Nothing was sent") && !maybe_sent(&why), "{why}");
+        assert!(why.contains("cannot reconnect") && why.contains("Nothing was sent") && !maybe_sent(&why), "{why}");
         let argv = interactive_argv(vec!["codex".into()], None, "box", "/w", &session_id().unwrap());
         assert!(!argv.concat().contains("terminal_title"));
     }

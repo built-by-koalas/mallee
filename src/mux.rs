@@ -444,6 +444,7 @@ pub fn folder(dir: &str) -> Result<(), String> {
 }
 
 pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>, made_for: &str, who: Who) -> Result<String, String> {
+    if agent == "codex" { return Err("Start Codex through app-server.".into()); }
     folder(cwd)?;
     crate::halt::may_start(cwd, who)?;
     let mux = under();
@@ -451,12 +452,7 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
     let space = tmux::session(root);
     let (place, name) = (space.clone(), agent.to_string());
     let mut env = vec!["env".to_string(), format!("MALLEE_MUX={}", mux.name())];
-    let mut argv = crate::status_line::given(argv.to_vec(), cwd);
-    if let (Some(at), Some(socket)) = (codex_at(&argv), mux.socket())
-        && !argv[at..].windows(2).any(|args| args == ["resume", "--remote"])
-    {
-        argv.splice(at + 1..at + 1, codex_reaches(&socket));
-    }
+    let argv = crate::status_line::given(argv.to_vec(), cwd);
     if AGENTS.contains(&agent) {
         env.extend(["MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);
         if let Some(path) = std::env::var_os("PATH")
@@ -562,28 +558,6 @@ pub(crate) fn left(pane: &str) {
     let_go(pane);
     // (a mark of Stop goes by the pane's process, which the next agent there has too)
     untag(pane, "held");
-}
-
-/// Where codex is in an agent's command, after any `env NAME=value` before it.
-pub fn codex_at(argv: &[String]) -> Option<usize> {
-    let at = argv.iter().position(|w| w != "env" && !w.contains('='))?;
-    (argv[at] == "codex").then_some(at)
-}
-
-/// What lets codex's sandbox reach mallee's multiplexer (mallee sub, from its shell), and nothing
-/// more: a permission profile like its own workspace one, with that one socket allowed, and its
-/// network proxy on, so the rest of the network stays shut as it is by default.
-fn codex_reaches(socket: &str) -> Vec<String> {
-    [
-        "default_permissions=\"mallee\"".to_string(),
-        "permissions.mallee.extends=\":workspace\"".into(),
-        "permissions.mallee.network.enabled=true".into(),
-        format!("permissions.mallee.network.unix_sockets={{\"{socket}\"=\"allow\"}}"),
-        "features.network_proxy=true".into(),
-    ]
-    .into_iter()
-    .flat_map(|c| ["-c".to_string(), c])
-    .collect()
 }
 
 /// The agents' terminals of this worktree.
@@ -4993,20 +4967,8 @@ while True:
     }
 
     #[test]
-    fn codex_is_found_past_its_env() {
-        let v = |w: &[&str]| w.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(codex_at(&v(&["env", "MALLEE_REVIEW_AGENT=1", "codex", "-m", "x"])), Some(2));
-        assert_eq!(codex_at(&v(&["codex"])), Some(0));
-        assert_eq!(codex_at(&v(&["env", "A=b", "claude"])), None);
-    }
-
-    #[test]
-    fn codex_reaches_only_mallees_socket() {
-        let c = codex_reaches("/private/tmp/tmux-501/default");
-        assert_eq!(c.len(), 10);
-        assert!(c.iter().step_by(2).all(|f| f == "-c"));
-        assert!(c.contains(&r#"permissions.mallee.network.unix_sockets={"/private/tmp/tmux-501/default"="allow"}"#.to_string()));
-        assert!(c.contains(&"features.network_proxy=true".to_string()));
+    fn codex_cannot_start_in_a_mux_pane() {
+        assert!(open(".", ".", "codex", &["codex".into()], Who::now()).unwrap_err().contains("app-server"));
     }
 
     #[test]

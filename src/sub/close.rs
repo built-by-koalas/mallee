@@ -180,7 +180,7 @@ pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
         let mut argv = super::interactive_argv(argv, None, "", &c.cwd, "");
         if !c.koala.is_empty() { argv.splice(0..0, ["env".into(), format!("MALLEE_KOALA_PROJECT={}", c.koala)]); }
         let parent = (!c.name.is_empty()).then(|| (lead.map_or("-", |l| &l.id), c.name.as_str()));
-        let pane = if conv.agent == "codex" && !c.plan {
+        let pane = if conv.agent == "codex" {
             let (lead, name) = parent.unwrap_or(("", ""));
             let env = (!c.koala.is_empty()).then(|| ("MALLEE_KOALA_PROJECT".into(), c.koala.clone())).into_iter().collect();
             mux::open_wired(&c.root, lead, name, mallee_driver::wire::Start {

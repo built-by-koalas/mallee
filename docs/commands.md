@@ -220,7 +220,7 @@ A busy helper finishes its turn before Mallee builds the handoff unless you add 
 
 For long replies, the manager and `sub wait` get the opening line, up to two likely failure or blocker lines, and the last four nonblank lines. Use `mallee sub read <name>` before sending another task to see the full reply. Commit IDs come from Git output recorded in that helper's latest turn. Quiet commits may be missing.
 
-For a fresh Codex terminal use `mallee sub start codex --fast "Check the diff"` or `--no-fast` for standard speed. These flags override the service tier for that launch only. Without either flag the usual settings and idle helper reuse apply. The agent and account must support the requested tier.
+For a fresh Codex session use `mallee sub start codex --fast "Check the diff"` or `--no-fast` for standard speed. These flags override the service tier for that launch only. Without either flag the usual settings and idle helper reuse apply. The agent and account must support the requested tier.
 
 Run `mallee sub codex-updates off` once to skip startup update checks in future local Codex helper terminals across projects. Use `mallee sub codex-updates` to inspect the setting or add `inherit` to restore Codex defaults. Mallee saves the choice in its own user settings. Ordinary Codex sessions and remote helpers keep their own settings.
 
@@ -244,7 +244,9 @@ Add `--worktree <branch>` to `sub start` to give the sub its own worktree, and `
 
 Grok Ask is read-only. OpenCode needs version 2.4.4 or later for its approval policy. Use `mallee sub start <agent> --terminal --mode ask "<task>"` for a fresh terminal under that agent’s own permission settings. Grok’s ordinary Agent mode can write without asking. Check the existing session before retrying after a failure. Mallee never automatically retries the task in a terminal.
 
-Ordinary starts keep their existing behavior. To opt in for selected agents, put a top-level entry such as `protocol = ["codex", "opencode"]` in Mallee’s `tui.toml`. This list replaces the automatic selection. Listed agents use the reviewed ask settings on ordinary local starts, except Claude which uses its existing stream. Set `protocol = []` for terminal starts. Remote helpers, native forks, speed overrides and explicit modes other than ask use terminals for these four agents.
+Codex uses app-server for all managed starts, forks and resumes, including speed overrides and plan mode. Remote helpers use SSH stdio. A failed start never retries as a terminal. For a local helper, run `mallee sub terminal audit` in your shell to attach to the running server. Closing the viewer leaves the helper running. The old `--terminal` flag starts a fresh local Codex helper and prints the attachment command.
+
+For other agents, put a top-level entry such as `protocol = ["opencode"]` in Mallee’s `tui.toml` to select protocols. This list replaces automatic selection for those agents. Setting `protocol = []` does not disable the Codex app-server.
 
 ## Review
 
