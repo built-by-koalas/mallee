@@ -970,7 +970,9 @@ impl App {
                     if self.frame.right {
                         matches!(current(&d.panes.right), Some(Tab::Terminal { .. })) && self.tabs.typing.is_none()
                     } else {
-                        matches!(current(&d.panes.left), Some(Tab::Thread(t)) if self.frame.observed_thread.as_ref() != Some(t))
+                        // A fresh composer has no thread to match against the previously saved tab.
+                        !(self.session.home() && self.session.conv.is_none() && self.frame.observed_thread.is_none())
+                            && matches!(current(&d.panes.left), Some(Tab::Thread(t)) if self.frame.observed_thread.as_ref() != Some(t))
                     }
                 }))
     }
@@ -1774,6 +1776,8 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
     } else {h};
     let area = Rect::new(x,y,w,h);
     let page = app.page.take();
+    // The frame owns navigation. Legacy sidebar focus would cover the entire chat.
+    app.left_at = None;
     let old_left = std::mem::take(&mut app.left);
     let start = app.hits.borrow().len();
     let first_target=app.frame.targets.len();
@@ -2124,6 +2128,20 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
     if app.frame.program.show {program::draw(app,f)}
 
 }
+#[test]
+fn frame_chat_dismisses_legacy_sidebar() {
+    let mut app = crate::sizes::app("thread");
+    app.layout.new_layout = true;
+    for width in [54, 90] {
+        app.focus_left();
+        assert!(app.left_at.is_some());
+        let (buffer, _) = view::off_screen(width, 32, |f| chat(&mut app, f, f.area()));
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(!text.contains("PROJECTS") && text.contains("Message codex"), "{text}");
+        assert!(app.left_at.is_none());
+    }
+}
+
 #[test]
 fn frame_sizes() {
     assert_eq!(dimensions(200, 0, false, true), (48, 60));
