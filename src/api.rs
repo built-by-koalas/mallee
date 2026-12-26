@@ -957,6 +957,8 @@ impl Backend {
                     return Err("Unsupported standalone provider".into());
                 }
                 let mut home = None;
+                let mut _turn = None;
+                let thread = resume.clone();
                 let resume = if let Some(id) = resume {
                     let cwd = self.root.to_str().ok_or("Invalid directory")?;
                     let mut matches = readers::list(&provider, &[cwd.into()])
@@ -982,7 +984,11 @@ impl Backend {
                             dir.to_str().ok_or("Invalid account directory")?
                         ));
                     }
-                    crate::mux::can_resume(&c, &crate::mux::panes(cwd))?;
+                    if provider == "codex" {
+                        _turn = Some(crate::mux::resuming(&c, |_| false)?);
+                    } else {
+                        crate::mux::can_resume(&c, &crate::mux::panes(cwd))?;
+                    }
                     readers::resume(&c)
                 } else {
                     Vec::new()
@@ -1003,6 +1009,25 @@ impl Backend {
                     "",
                     &resume,
                 );
+                if provider == "codex" {
+                    // A blank thread has no rollout to resume. Let the viewer open it on its own server.
+                    const VIEW: &str = r#"set -eu
+thread=$1; shift
+dir=$(mktemp -d /tmp/mallee-view.XXXXXXXX)
+sock="unix://$dir/s"
+codex app-server --listen "$sock" "$@" </dev/null >"$dir/server.log" 2>&1 &
+server=$!
+trap 'kill "$server" 2>/dev/null || :; wait "$server" 2>/dev/null || :; rm -f "$dir/s" "$dir/server.log"; rmdir "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+n=0
+while [ ! -S "$dir/s" ]; do
+    if ! kill -0 "$server" 2>/dev/null || [ "$n" -ge 200 ]; then cat "$dir/server.log" >&2; exit 1; fi
+    n=$((n+1)); sleep .05
+done
+if [ -n "$thread" ]; then codex resume --remote "$sock" "$thread"; else codex --remote "$sock"; fi"#;
+                    argv = vec!["sh".into(), "-c".into(), VIEW.into(), "sh".into(), thread.unwrap_or_default()];
+                    if let Some(model) = model { argv.extend(["-c".into(), format!("model={}", serde_json::json!(model))]); }
+                }
                 if provider == "opencode" {
                     crate::agents::opencode_ask_allowed(&self.root, &[])?;
                 }

@@ -297,17 +297,19 @@ fn sessions(cwd:&Path,popups:bool) -> Result<Vec<Shared>, String> {
     if !socket.exists() {
         return Ok(vec![]);
     }
+    // tmux can replace literal tabs in a format argument with underscores.
+    let separator = crate::local_http::key()?;
     let rows = tmux(
         &socket,
         &[
             "list-sessions",
             "-F",
-            concat!(
+            &concat!(
                 "#{session_id} #{session_name} #{@mallee_popup}\t#{@mallee_machine}\t#{@mallee_provider} #{@mallee_ours} ",
                 "#{pane_dead} #{pane_dead_status} #{pane_dead_signal} #{b:default-shell} ",
                 foreground!(),
                 "\t#{?pane_current_path,#{pane_current_path},#{session_path}}"
-            ),
+            ).replace('\t', &separator),
         ],
     )?;
     let mut tabs = Vec::new();
@@ -324,10 +326,10 @@ fn sessions(cwd:&Path,popups:bool) -> Result<Vec<Shared>, String> {
         let Some(n) = index.strip_prefix('$').and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
-        let Some((popup,title)) = title.split_once('\t') else {continue};
+        let Some((popup,title)) = title.split_once(separator.as_str()) else {continue};
         if popup.is_empty()==popups {continue}
-        let Some((machine, title)) = title.split_once('\t') else {continue};
-        let Some((fields, path)) = title.split_once('\t') else {
+        let Some((machine, title)) = title.split_once(separator.as_str()) else {continue};
+        let Some((fields, path)) = title.split_once(separator.as_str()) else {
             continue;
         };
         let fields: Vec<_> = fields.splitn(7, ' ').collect();

@@ -3,11 +3,11 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
-import time
+import os, signal, time
 
 import tui_terminal as tui
 
-with tempfile.TemporaryDirectory(dir="/tmp") as root:
+with tempfile.TemporaryDirectory(dir="/tmp",ignore_cleanup_errors=True) as root:
     home = Path(root).resolve()
     repo = home / "repo"
     repo.mkdir()
@@ -15,9 +15,6 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
 
     def run(*args):
         return subprocess.check_output(args, env=env, cwd=repo, text=True, timeout=40)
-
-    def tmux(*args):
-        return run("tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], *args)
 
     def updates(*args):
         return run(tui.BIN, "sub", "codex-updates", *args)
@@ -49,24 +46,57 @@ trust_level = "trusted"
         assert "inherit" in updates()
         updates("off")
         assert "checks: off" in updates()
-        first = start("first")
-        assert "Hooks need review" in first and "Skipping once" in first
-        # Explicitly trust the sole inert fixture in this temporary home.
-        assert "1 hook is new or changed" in tmux("capture-pane", "-pt", "%0")
-        tmux("send-keys", "-t", "%0", "Down", "Enter")
-        for _ in range(50):
-            if "trusted_hash" in config.read_text():
-                break
-            time.sleep(.1)
-        assert "started on its task" in start("second")
-        flags = "check_for_update_on_startup=false"
-        assert tmux("list-panes", "-a", "-F", "#{pane_start_command}").count(flags) == 2
-        assert "check_for_update_on_startup" not in config.read_text()
+        assert "started on its task" in start("first", "--mode", "plan")
         hook("/usr/bin/true changed")
         updates("inherit")
-        (home / "config/mallee/tui.toml").write_text('protocol = ["codex"]\n')
-        assert "Hooks need review" in start("third", "--terminal")
-        assert tmux("list-panes", "-a", "-F", "#{pane_start_command}").count(flags) == 2
-        print("PASS  two helpers share the explicit decisions, changed hook needs review")
+        (home / "config/mallee/tui.toml").write_text('new-layout = true\nprotocol = []\n')
+        assert "mallee sub terminal second" in start("second", "--terminal")
+        assert "started on its task" in start("third", "--mode", "edits")
+        assert "trusted_hash" not in config.read_text()
+        assert not Path(env["MALLEE_MUX_TMUX_SOCKET"]).exists()
+        wires = list((home / ".cache/mallee/streams").glob("w-*/wire"))
+        assert len(wires) == 3 and all(w.read_text() == "codex" for w in wires)
+        turns = [json.loads(line)["params"] for w in wires
+                 for line in w.with_name("in.jsonl").read_text().splitlines()
+                 if json.loads(line).get("method") == "turn/start"]
+        assert len(turns) == 3
+        assert all(t["sandboxPolicy"]["type"] == "readOnly" for t in turns)
+        assert sum(t.get("collaborationMode", {}).get("mode") == "plan" for t in turns) == 1
+        print("PASS  plan, terminal and edits use app-server without trusting hooks")
+        def api(command):
+            reply = subprocess.run([tui.BIN, "api"], env=env, cwd=repo, text=True,
+                                   input=json.dumps({"version":1,"id":1,"command":command})+"\n",
+                                   capture_output=True, check=True, timeout=40)
+            result = json.loads(reply.stdout)
+            assert "result" in result, result
+            return result["result"]["data"]
+        tab = api({"op":"agent","provider":"codex"})["id"]
+        try:
+            def wait_for(text):
+                for _ in range(60):
+                    screen = api({"op":"terminal","action":{"op":"screen","tab":tab}})
+                    if text in screen: return
+                    time.sleep(.1)
+                raise AssertionError(screen)
+            wait_for("Hooks need review")
+            sock = next((home / "config/mallee/web").glob("pty-*"))
+            run("tmux", "-S", str(sock), "send-keys", "-t", "tab-"+tab, "Escape")
+            wait_for("Ask Codex to do anything")
+            assert "trusted_hash" not in config.read_text()
+            print("PASS  standalone Codex opens its new thread without resuming a missing rollout")
+        finally:
+            api({"op":"terminal","action":{"op":"terminate","tab":tab}})
     finally:
-        subprocess.run(["tmux", "-S", env["MALLEE_MUX_TMUX_SOCKET"], "kill-server"], env=env)
+        for sock in (home / "config/mallee/web").glob("pty-*"):
+            if sock.is_socket():
+                subprocess.run(["tmux", "-S", str(sock), "kill-server"], env=env, capture_output=True)
+        for pid in (home / ".cache/mallee/streams").glob("w-*/pid"):
+            try:
+                os.killpg(int(pid.read_text()), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+        for _ in range(50):
+            if not any(Path(f.read_text(), "s").exists() for f in (home / ".cache/mallee/streams").glob("w-*/sock")):
+                break
+            time.sleep(.1)
