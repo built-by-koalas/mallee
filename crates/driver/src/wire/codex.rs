@@ -1,7 +1,7 @@
 //! codex's app server behind the verbs: JSON-RPC, one message a line, without the `jsonrpc` field.
 //! One server and one thread per stream folder. Where mallee says how to run its bridge
 //! (`bridge_with`) and programs run here, the server listens on a socket the person's own
-//! `codex --remote` can share; else it is driven on stdio and closed before codex's terminal opens.
+//! `codex --remote` can share; else it is driven on stdio and cannot attach a terminal.
 //!
 //! The hook review uses `config/read` and writes only reviewed hashes via `config/batchWrite`.
 //! Never called: `fs/*`, `plugin/*`, login, `command/exec`, `thread/shellCommand`,
@@ -56,18 +56,20 @@ impl Wire for Codex {
     }
 
     fn start(&self, s: &Start) -> Result<u32, String> {
-        if !matches!(s.mode.as_str(), "" | "auto") { super::check_mode(s)?; }
+        if !matches!(s.mode.as_str(), "" | "auto" | "edits") { super::check_mode(s)?; }
         std::fs::create_dir_all(&s.dir).map_err(|e| format!("{}: {e}", s.dir.display()))?;
         std::fs::write(s.dir.join("wire"), "codex").map_err(|e| e.to_string())?;
         keep(&s.dir, [("model", &s.model), ("effort", &s.effort), ("mode", &s.mode)])?;
         keep_mode(&s.dir, &s.mode)?;
-        let argv: Vec<String> = match BRIDGE.get().filter(|_| crate::at::At::now().is_here()) {
-            Some(program) => {
-                let run = format!("/tmp/mallee-cx-{}-{}", std::process::id(), nanos());
-                std::fs::write(s.dir.join("sock"), &run).map_err(|e| e.to_string())?;
-                vec![program.to_string_lossy().into_owned(), "wire-codex".into(), run]
-            }
-            None => vec!["codex".into(), "app-server".into()],
+        let argv: Vec<String> = if let Some((host, cwd)) = &s.remote {
+            let command = format!("cd {} && exec env MALLEE_REVIEW_AGENT=1 MALLEE_REVIEW_AUTHOR=codex codex app-server", crate::quote(cwd));
+            vec!["ssh".into(), "-T".into(), "--".into(), host.clone(), format!("exec $SHELL -lc {}", crate::quote(&command))]
+        } else if let Some(program) = BRIDGE.get().filter(|_| crate::at::At::now().is_here()) {
+            let run = format!("/tmp/mallee-cx-{}-{}", std::process::id(), nanos());
+            std::fs::write(s.dir.join("sock"), &run).map_err(|e| e.to_string())?;
+            vec![program.to_string_lossy().into_owned(), "wire-codex".into(), run]
+        } else {
+            vec!["codex".into(), "app-server".into()]
         };
         let pid = hold(&s.dir, &argv, &s.cwd, &s.env)?;
         self.open(s).inspect_err(|_| {
@@ -98,7 +100,7 @@ impl Wire for Codex {
             }
             let (method, mut params) = match seen.turn {
                 Some(turn) => ("turn/steer", json!({"expectedTurnId": turn})),
-                None => ("turn/start", turn_settings(dir)),
+                None => ("turn/start", turn_settings(dir, &seen.opened)),
             };
             params["threadId"] = json!(thread);
             params["input"] = Value::Array(input.clone());
@@ -326,9 +328,7 @@ impl Wire for Codex {
             // The running server owns this session's permissions. Remote resume rejects overrides.
             return Ok(vec!["codex".into(), "resume".into(), "--remote".into(), format!("unix://{sock}"), id.into()]);
         }
-        let argv = vec!["codex".into(), "resume".into(), id.into()];
-        // the same leave to act as here, not its config's
-        super::mode_argv("codex", &self.mode(dir)?, argv)
+        Err("This Codex server has no shared socket. Its protocol session stays open.".into())
     }
 }
 
@@ -342,7 +342,7 @@ impl Codex {
         answer_to(dir, &hello)?;
         send(json!({"method": "initialized"}))?;
         let mut params = mode_of(&s.mode, false);
-        params["cwd"] = json!(s.cwd.to_string_lossy());
+        params["cwd"] = json!(s.remote.as_ref().map_or_else(|| s.cwd.to_string_lossy(), |(_, cwd)| cwd.as_str().into()));
         if !s.model.is_empty() { params["model"] = json!(s.model); }
         if let Some(fast) = s.fast { params["serviceTier"] = json!(if fast { "priority" } else { "default" }); }
         if !s.rules.is_empty() { params["developerInstructions"] = json!(s.rules); }
@@ -439,7 +439,7 @@ fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
 
 /// `mode` as `mode_of` holds it, where `Wire::mode` reads it.
 fn keep_mode(dir: &Path, mode: &str) -> Result<(), String> {
-    let held = match mode { "" => "", "auto" => "auto", _ => "ask" };
+    let held = match mode { "" => "", "auto" => "auto", "plan" => "plan", _ => "ask" };
     std::fs::write(dir.join("mode"), held).map_err(|e| e.to_string())
 }
 
@@ -474,10 +474,20 @@ fn held(mode: &str, opened: &Value) -> Result<(), String> {
     if same { Ok(()) } else { Err(format!("codex did not take the mode \"{mode}\": not started")) }
 }
 
-fn turn_settings(dir: &Path) -> Value {
+fn turn_settings(dir: &Path, opened: &Value) -> Value {
     let kept = kept_settings(dir);
     // the last mode the person set, here or in its own terminal; one with no word here is left alone
-    let mut p = mode_of(&Codex.mode(dir).unwrap_or_default(), true);
+    let mode = Codex.mode(dir).unwrap_or_default();
+    let mut p = mode_of(&mode, true);
+    if mode == "plan" || dir.join("mode_after").exists() {
+        p["collaborationMode"] = json!({
+            "mode": if mode == "plan" { "plan" } else { "default" },
+            "settings": {
+                "model": kept.get("model").unwrap_or(&opened["model"]),
+                "reasoning_effort": kept.get("effort").unwrap_or(&opened["reasoningEffort"])
+            }
+        });
+    }
     for key in ["model", "effort"] {
         if let Some(v) = kept.get(key) {
             p[key] = v.clone();
@@ -497,7 +507,7 @@ fn choices(models: &Value, opened: &Value, kept: &Map<String, Value>) -> Vec<Set
     vec![
         setting("model", Kind::Model, "Model", model.clone(), list.iter().map(|m| choice(&m["model"], &m["displayName"], &m["description"])).collect()),
         setting("effort", Kind::Effort, "Effort", now("effort", &opened["reasoningEffort"]), efforts.into_iter().flatten().map(|e| choice(&e["reasoningEffort"], &e["reasoningEffort"], &e["description"])).collect()),
-        setting("mode", Kind::Mode, "Permissions", now("mode", &Value::Null), vec![mode("ask", "ask", "asks before it changes anything"), mode("auto", "auto", "codex's reviewer answers for the workspace")]),
+        setting("mode", Kind::Mode, "Permissions", now("mode", &Value::Null), vec![mode("ask", "ask", "asks before it changes anything"), mode("plan", "plan", "plans before making changes"), mode("auto", "auto", "codex's reviewer answers for the workspace")]),
     ]
 }
 

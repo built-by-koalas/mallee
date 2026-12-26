@@ -33,6 +33,8 @@ pub struct Start {
     pub effort: String,
     /// Codex's session-specific speed. None keeps the profile default.
     pub fast: Option<bool>,
+    /// SSH destination and worktree for a Codex server held over stdio.
+    pub remote: Option<(String, String)>,
     /// mallee's mode word (ask, edits, auto, plan); "" the agent's own
     pub mode: String,
     /// its first turn; "" none

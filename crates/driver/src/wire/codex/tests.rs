@@ -444,7 +444,7 @@ fn not_signed_in_is_said_and_a_fork_is_a_new_session() {
     assert_eq!(Codex.session(&s.dir).as_deref(), Some("th-2"));
     let asked = read(&s.dir.join("out.jsonl"), 0).0.into_iter().find_map(|l| l["result"].get("asked").cloned()).unwrap();
     assert_eq!(asked["params"], json!({"threadId": "th-0", "excludeTurns": true, "cwd": s.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only"}));
-    assert_eq!(Codex.terminal(&s.dir, "codex", "th-2").unwrap(), ["codex", "resume", "th-2", "-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user"]);
+    assert!(Codex.terminal(&s.dir, "codex", "th-2").is_err());
 }
 
 #[test]
@@ -482,6 +482,46 @@ fn lines_become_frames_and_frames_lines() {
     let _ = server.wait();
     let _ = pump.join();
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn ssh_uses_the_remote_checkout_and_protocol_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_run, mut s) = run("ssh", "hi", &[]);
+    let ssh = s.cwd.join("bin/ssh");
+    std::fs::write(&ssh, r#"#!/bin/sh
+[ "$1" = -T ] && [ "$2" = -- ] && [ "$3" = box ] || exit 1
+exec /bin/sh -c "$4"
+"#).unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let shell = s.cwd.join("bin/login");
+    std::fs::write(&shell, "#!/bin/sh\nexec /bin/sh -c \"$2\"\n").unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    s.env.push(("SHELL".into(), shell.display().to_string()));
+    let remote = s.cwd.join("shop's copy");
+    std::fs::create_dir(&remote).unwrap();
+    s.remote = Some(("box".into(), remote.display().to_string()));
+    s.mode = "ask".into();
+    Codex.start(&s).unwrap();
+    rests(&s.dir);
+    assert_eq!(Seen::of(&s.dir).opened["asked"]["params"]["cwd"], remote.display().to_string());
+    assert!(!Codex.can(&s.dir).both);
+}
+
+#[test]
+fn plan_uses_the_servers_model_and_leaves_plan_explicitly() {
+    let (_run, mut s) = run("plan", "design", &[]);
+    s.mode = "plan".into();
+    Codex.start(&s).unwrap();
+    rests(&s.dir);
+    let last = || read(&s.dir.join("in.jsonl"), 0).0.into_iter().rev().find(|r| r["method"] == "turn/start").unwrap()["params"].clone();
+    let p = last();
+    assert_eq!(p["collaborationMode"]["mode"], "plan");
+    assert_eq!(p["collaborationMode"]["settings"]["model"], "shop-1");
+    assert_eq!(p["sandboxPolicy"]["type"], "readOnly");
+    Codex.set(&s.dir, "mode", "ask").unwrap();
+    Codex.tell(&s.dir, "go", &[]).unwrap();
+    assert_eq!(last()["collaborationMode"]["mode"], "default");
 }
 
 #[test]
@@ -573,7 +613,7 @@ fn a_socket_is_used_only_in_a_folder_nobody_else_can_enter() {
     assert_eq!(Codex.terminal(&s.dir, "codex", "th-1").unwrap(), ["codex", "resume", "--remote", &format!("unix://{}/s", there.display()), "th-1"]);
     mode(0o750);
     assert!(!Codex.can(&s.dir).both);
-    assert_eq!(Codex.terminal(&s.dir, "codex", "th-1").unwrap(), ["codex", "resume", "th-1"]);
+    assert!(Codex.terminal(&s.dir, "codex", "th-1").is_err());
 }
 
 #[test]
@@ -628,13 +668,11 @@ fn the_mode_now_is_what_its_own_terminal_made_it_or_nothing() {
     // set here since: that stands, also before a turn has told codex
     Codex.set(&s.dir, "mode", "ask").unwrap();
     assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("ask"));
-    assert!(!Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
     // the next turn goes in the last mode set, wherever it was set
     let sent = || read(&s.dir.join("in.jsonl"), 0).0.into_iter().rev().find(|l| l["method"] == "turn/start").unwrap();
     // and moved there again after that, it is its terminal's again
     Codex.tell(&s.dir, "tui-auto", &[]).unwrap();
     until(|| (Codex.mode(&s.dir).as_deref() == Ok("auto")).then_some(()));
-    assert!(Codex.terminal(&s.dir, "codex", "th-1").unwrap().contains(&"--approve-for-me".to_string()));
     assert_eq!(Codex.settings(&s.dir)[2].current, "auto");
     rests(&s.dir);
     Codex.tell(&s.dir, "hello", &[]).unwrap();
