@@ -1529,13 +1529,13 @@ pub fn launch(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>) {
 }
 
 pub fn launch_as(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg) {
-    launch_pane(root, agent, argv, tx, done, None, None, false, String::new());
+    launch_pane(root, agent, argv, tx, done, None, None, false, String::new(), None);
 }
 
 /// `ahead`: of any message, so it is nobody's but this mallee's till one takes it in hand.
 /// `resumes`: the turn to take a conversation up, and its id, "" where the pane it is taken from still says it.
 /// `replaces`: the agent that is closed for it once it is up, and whether that is a helper.
-fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replaces: Option<(String, bool)>, resumes: Option<(std::fs::File, String)>, ahead: bool, made_for: String) {
+fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, done: fn(Result<String, String>) -> Msg, replaces: Option<(String, bool)>, resumes: Option<(std::fs::File, String)>, ahead: bool, made_for: String, protocol: Option<mallee_driver::wire::Start>) {
     // (nothing is said to it here: its first words ask for themselves)
     let pressed = Who::now();
     thread::spawn(move || {
@@ -1546,7 +1546,14 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
         }
         let sub = replaces.as_ref().filter(|(_, helper)| *helper).map(|_| (mux::SWITCHING, ""));
         let (turn, conv) = match resumes { Some((turn, conv)) => (Ok(Some(turn)), conv), None => (mux::starts(&agent), String::new()) };
-        let result = turn.and_then(|turn| Ok((mux::open_with_parent(&root, &root, &agent, &argv, sub, &made_for, pressed)?, turn))).and_then(|(pane, turn)| {
+        let result = turn.and_then(|turn| {
+            let pane = if let Some(start) = protocol {
+                mux::open_wired(&root, sub.map_or("", |(parent, _)| parent), "", start, pressed)
+            } else {
+                mux::open_with_parent(&root, &root, &agent, &argv, sub, &made_for, pressed)
+            }?;
+            Ok((pane, turn))
+        }).and_then(|(pane, turn)| {
             // (first of all: whoever finds its switch left in the middle knows it by this)
             if !made_for.is_empty() { mux::tag(&pane, crate::switching::MADE_FOR, &made_for); }
             // before anyone can find it by its conversation: what they say waits for `ready`
@@ -1560,7 +1567,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
-            let up = comes_up(&pane, &agent, UP_WITHIN).map_err(|e| match &replaces {
+            let up = if crate::wired::is(&pane) { Ok(()) } else { comes_up(&pane, &agent, UP_WITHIN) }.map_err(|e| match &replaces {
                 Some((old, _)) if (e == NOT_UP || e == UNKNOWN) && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
                 Some((old, _)) if e == NOT_UP || e == UNKNOWN => format!("{agent} didn't come up. {old} stays."),
                 _ => e,
@@ -2276,7 +2283,9 @@ impl Session {
         let model = if model.is_empty() { h.model.clone() } else { model };
         // taken up with nothing said: nothing to wait for an answer to (starting covers its start)
         self.starting = Some(Starting { agent: h.agent.clone(), model, effort, words: None, replaces: None, conv: Some(h.conv.clone()) });
-        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, None, Some((turn, h.conv.id)), false, String::new());
+        let start = self.starting.as_ref().unwrap();
+        let protocol = self.codex_launch(&h.conv.cwd, &start.agent, &start.model, &start.effort, "", Some(h.conv.id.clone()));
+        launch_pane(h.conv.cwd, h.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, None, Some((turn, h.conv.id)), false, String::new(), protocol);
     }
     /// A thread that was driven over its protocol goes on over it (`sub::go_on_wired`), off the screen's thread.
     /// `turn`: held till it says its conversation, so that of two that ask at once one starts it.
@@ -3534,9 +3543,10 @@ impl Session {
         let replaces = start.replaces.as_ref().map(|_| (self.target().agent, sub.is_some()));
         // (two panes that say one conversation are nobody's to open: the one it replaces says it till it is closed)
         let conv = start.conv.as_ref().filter(|_| start.replaces.is_none()).map_or(String::new(), |c| c.id.clone());
+        let protocol = self.codex_launch(&cwd, &start.agent, &start.model, &start.effort, &self.mode_next, start.conv.as_ref().map(|c| c.id.clone()));
         self.starting = Some(start);
         self.hand_started = Some(Instant::now());
-        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replaces, turn.map(|turn| (turn, conv)), false, self.made_for.clone());
+        launch_pane(cwd, self.agent.clone(), self.in_project(argv), self.tx.clone(), Msg::Started, replaces, turn.map(|turn| (turn, conv)), false, self.made_for.clone(), protocol);
     }
 
     /// The agent started again on its conversation with argv, in place of its pane.
@@ -4233,7 +4243,21 @@ impl Session {
             // one still starting on another model is closed as it is ready (`warmed`)
             Some(Warm::Starting(..)) | None => {}
         }
-        launch(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone());
+        self.launch_new(Msg::Started, false);
+    }
+
+    fn codex_launch(&self, cwd: &str, agent: &str, model: &str, effort: &str, mode: &str, resume: Option<String>) -> Option<mallee_driver::wire::Start> {
+        (agent == "codex").then(|| mallee_driver::wire::Start {
+            cwd: cwd.into(), agent: agent.into(), model: model.into(), effort: effort.into(), mode: mode.into(), resume,
+            env: self.koala_project.iter().map(|p| ("MALLEE_KOALA_PROJECT".into(), p.to_string_lossy().into_owned())).collect(),
+            ..Default::default()
+        })
+    }
+
+    fn launch_new(&self, done: fn(Result<String, String>) -> Msg, ahead: bool) {
+        let root = self.root.to_string_lossy();
+        let protocol = self.codex_launch(&root, &self.agent, &self.model, &self.effort, "", None);
+        launch_pane(root.into_owned(), self.agent.clone(), self.start_argv(), self.tx.clone(), done, None, None, ahead, String::new(), protocol);
     }
 
     fn in_project(&self, mut argv: Vec<String>) -> Vec<String> {
@@ -4554,7 +4578,7 @@ impl Session {
             self.model = started.model;
         }
         self.warm = Some(Warm::Starting(self.agent.clone(), self.model.clone(), self.effort.clone()));
-        launch_pane(self.root.to_string_lossy().into(), self.agent.clone(), self.start_argv(), self.tx.clone(), Msg::Warmed, None, None, true, String::new());
+        self.launch_new(Msg::Warmed, true);
     }
 
     /// Reads the agent's own screen for why its turn ended with no reply,

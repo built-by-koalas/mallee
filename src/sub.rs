@@ -2036,8 +2036,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if terminal && headless { return Err("Choose either --terminal or --headless".into()); }
     // Native forks and speed overrides need the agent's terminal. Never silently lose their argv.
     let wired = !terminal && !headless && machine.is_empty() && fast.is_none() && from.is_empty()
-        && (agent == "claude" || matches!(mode.as_str(), "" | "ask"))
-        && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent, &mode);
+        && (agent == "claude" || matches!(mode.as_str(), "" | "ask") || agent == "codex" && mode == "auto")
+        && mallee_driver::wire::of(agent).is_some() && (agent == "codex" || crate::wired::on(agent, &mode));
     if wired && agent != "claude" && mode.is_empty() { mode = "ask".into(); }
     let headless = headless || wired;
     crate::trace("sub args");
