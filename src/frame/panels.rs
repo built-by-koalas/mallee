@@ -531,7 +531,9 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
         }
     }
     p.hits = hits;
-    if p.count() == 0
+    if p.settings && p.pages.is_empty() && p.reply.is_some() && p.error.is_none() {
+        line(f, x + 3, y0, w - 6, "Loading settings…", view::HOME_META)
+    } else if p.count() == 0
         && p.reply.is_none()
         && (p.settings || p.refresh.is_none())
         && p.error.is_none() && p.save_error.is_none()

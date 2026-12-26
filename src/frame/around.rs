@@ -21,7 +21,7 @@ pub(super) struct Watch {
     looking: Option<Option<String>>,
 }
 impl Watch {
-    pub fn read(&mut self, backend: &mut Backend, tab: Option<&Tab>) -> Result<Around, String> {
+    pub fn read(&mut self, backend: &mut Backend, tab: Option<&Tab>) -> Result<mallee::api::side::WindowState, String> {
         let looking = mallee::attention::on().then(|| match tab {
             Some(Tab::Thread(t)) => t.id.clone(),
             Some(Tab::Run { run } | Tab::Step { run, .. }) => run.clone(),
@@ -31,12 +31,11 @@ impl Watch {
             backend.execute(Command::Looks { thread: looking.clone() })?;
             self.looking = Some(looking);
         }
-        let Reply::Inbox(waiting) = backend.execute(Command::Inbox)? else { unreachable!() };
-        let Reply::News(news) = backend.execute(Command::News)? else { unreachable!() };
-        if !news.is_empty() && !mallee::attention::on() && mallee::api::news::Notices::read()?.out {
-            outside(news.last().unwrap());
+        let state = backend.window_state()?;
+        if let Some(last) = state.news.last() && !mallee::attention::on() && mallee::api::news::Notices::read()?.out {
+            outside(last);
         }
-        Ok(Around { waiting, news })
+        Ok(state)
     }
 }
 

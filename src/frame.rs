@@ -203,7 +203,6 @@ impl Worker {
                         }
                     };
                     local = Some(panes.clone());
-                    let (rows,machines) = backend.side_and_machines()?;
                     let thread = match current(&panes.left) {
                         Some(Tab::Thread(t)) => Some(t.clone()),
                         _ => None,
@@ -219,6 +218,9 @@ impl Worker {
                     if let Some(target) = mode {
                         backend.execute(Command::Do { id: "workspace.mode".into(), at: at.clone(), target: Some(target) })?;
                     }
+                    let mallee::api::side::WindowState { rows, machines, waiting, news } =
+                        watch.read(&mut backend, if covered { None } else { at.tab.as_ref() })?;
+                    let around = around::Around { waiting, news };
                     let actions = backend.actions(&at)?;
                     let mode = crate::tui::load()?.mode;
                     let shells = if panes.right_open
@@ -262,7 +264,6 @@ impl Worker {
                     } else { None };
                     let runs = runs::read(&mut backend, &panes, &conversations);
                     let builder = builder::read(&mut backend, &panes);
-                    let around=watch.read(&mut backend, if covered {None} else {at.tab.as_ref()})?;
                     let tasks=tasks::read(&mut backend,&root,&panes);
                     Ok(Snapshot { machines, tasks, around, builder, runs, documents, changes, question, mode, rows, panes, actions, shells, conversations, editors, busy, launched })
                 })();
