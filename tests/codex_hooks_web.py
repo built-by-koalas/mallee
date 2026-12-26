@@ -81,6 +81,10 @@ await page.locator("main").getByText("MALLEE-NATIVE-CODEX-OK",{exact:true}).wait
 assert.equal(await page.getByText("Unknown thread",{exact:true}).count(),0);
 assert.match(new URL(page.url()).pathname,/^\/t\/codex(?:%3A|:)/i);
 await page.screenshot({path:process.env.MALLEE_SMOKE_OUT+"/codex-live-reply.png"});
+const stop=require("node:child_process").spawnSync(process.env.MALLEE_SMOKE_BIN,["web","stop"],{timeout:10000,encoding:"utf8"});
+assert.equal(stop.status,0,stop.stderr);
+assert.match(stop.stdout,/is stopped/);
+console.log("Stopped the web server with Chrome still open");
 console.log("Chrome approved the exact changed hook after review, started real Codex, and displayed the reply automatically");
 }catch(e){console.error((await page.locator("body").innerText()).slice(-2500)); throw e}finally{await chrome.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
@@ -91,10 +95,33 @@ console.log("Chrome approved the exact changed hook after review, started real C
         records=[p for p in streams.glob('w-*/wire') if p.read_text()=='codex']
         assert len(records)==1, "Codex was not managed by exactly one app-server stream"
         print("Verified one Mallee Codex app-server stream")
+        # Only the outer test display runs in tmux. The agent must use the wire.
+        import time
+        def display(*args):
+            return subprocess.check_output(['tmux','-S',str(root/'display.sock'),'-f','/dev/null',*args],env=env,cwd=project,text=True)
+        def expect(text, timeout):
+            until=time.monotonic()+timeout
+            while time.monotonic()<until:
+                screen=display('capture-pane','-pt','ui')
+                if text in screen:
+                    return screen
+                time.sleep(.2)
+            raise AssertionError(f"Missing {text!r}\n{screen}")
+        display('new-session','-d','-s','ui','-x','150','-y','40','env','MALLEE_START=here',str(binary),'codex','--new')
+        expect('codex',20)
+        time.sleep(1)
+        display('send-keys','-t','ui','-l','Join MALLEE, TUI and PASS with hyphens. Reply with only the result. No tools or edits.')
+        expect('Join MALLEE',8)
+        display('send-keys','-t','ui','Enter')
+        screen=expect('MALLEE-TUI-PASS',80)
+        (out/'codex-tui.txt').write_text(screen)
+        assert len(list(streams.glob('w-*/wire')))==2
+        assert not (root/'private.sock').exists(), 'An agent started a tmux server'
+        print('TUI displayed the real Codex response automatically')
     finally:
         (codex/'auth.json').unlink(missing_ok=True)
         run('web','stop',capture_output=True)
-        for sock in [root/'private.sock', *root.glob('tmux/tmux-*/*')]:
+        for sock in [root/'display.sock',root/'private.sock', *root.glob('tmux/tmux-*/*')]:
             if sock.is_socket():
                 subprocess.run(['tmux','-S',str(sock),'kill-server'],env=env,capture_output=True)
         for pidfile in (root/'cache/mallee/streams').glob('w-*/pid'):
