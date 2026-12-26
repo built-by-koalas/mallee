@@ -222,9 +222,14 @@ fn sessions() -> Vec<Session> {
     if !data.is_dir() {
         return vec![]; // opencode has kept nothing here: it is not started to say so
     }
-    let mut asked = ASKED.lock().unwrap();
-    let now = written();
     let of = (machine().to_string(), home(), data);
+    let shared_answer = || std::fs::read(shared()).ok()
+        .and_then(|b| serde_json::from_slice::<Asked>(&b).ok())
+        .filter(|a| a.of == of);
+    let Ok(mut asked) = ASKED.try_lock() else {
+        return shared_answer().map_or_else(Vec::new, |a| a.all);
+    };
+    let now = written();
     if let Some(a) = asked.as_ref().filter(|a| a.will_do(&of, &now)) {
         return a.all.clone();
     }
@@ -233,20 +238,26 @@ fn sessions() -> Vec<Session> {
     if just(FAILED.load(Relaxed), now_ms()) {
         return last(&asked).unwrap_or_default();
     }
-    // one program asks at a time, and those that waited take its answer
+    // Only one program asks at a time.
     let lock = shared().with_extension("lock");
     let _ = lock.parent().map(std::fs::create_dir_all);
     let lock = std::fs::File::options().write(true).create(true).truncate(false).open(lock);
-    let _held = lock.as_ref().map(|l| l.lock());
-    let theirs = std::fs::read(shared()).ok().and_then(|b| serde_json::from_slice::<Asked>(&b).ok());
-    if let Some(a) = theirs.filter(|a| a.will_do(&of, &now)) {
+    let theirs = shared_answer();
+    if let Some(a) = theirs.as_ref().filter(|a| a.will_do(&of, &now)) {
+        return asked.insert(a.clone()).all.clone();
+    }
+    // Do not make another window wait for a slow provider. Use its last complete answer.
+    if !lock.as_ref().is_ok_and(|file| file.try_lock().is_ok()) {
+        return last(&asked).or_else(|| theirs.map(|a| a.all)).unwrap_or_default();
+    }
+    if let Some(a) = shared_answer().filter(|a| a.will_do(&of, &now)) {
         return asked.insert(a).all.clone();
     }
     let at = now_ms();
     let (all, whole) = ask_all();
     if !whole {
         FAILED.store(now_ms(), Relaxed);
-        return last(&asked).unwrap_or(all);
+        return last(&asked).or_else(|| theirs.map(|a| a.all)).unwrap_or(all);
     }
     let said = Asked { at, of, written: settled(now, at), all };
     let _ = save_cache(&shared(), &said);
