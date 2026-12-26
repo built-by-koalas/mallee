@@ -323,13 +323,26 @@ impl Repo {
     /// The repository's worktrees, the main checkout first, as git lists them (those whose folder
     /// is gone left out), each with mallee's name for it.
     pub fn worktrees(&self) -> Result<Vec<Worktree>, String> {
-        let records = self.records()?;
+        let mut trees = self.listed()?;
         let base = self.base();
         let stack = self.mallee_dir().join("stack.json");
+        for tree in &mut trees {
+            tree.base = tree.branch.as_deref().and_then(|b| stack::parent_of(&stack, b)).unwrap_or_else(|| base.clone());
+        }
+        Ok(trees)
+    }
+
+    /// A sidebar needs paths and labels, never a merge base or stack.
+    pub fn checkout_names(&self) -> Result<Vec<(PathBuf, String)>, String> {
+        Ok(self.listed()?.into_iter().map(|w| (w.path, w.branch.unwrap_or(w.name))).collect())
+    }
+
+    fn listed(&self) -> Result<Vec<Worktree>, String> {
+        let records = self.records()?;
         let mut list: Vec<Worktree> = vec![];
         let porcelain = self.said(&["worktree", "list", "--porcelain"])?;
         for block in porcelain.split("\n\n") {
-            let mut w = Worktree { name: String::new(), path: PathBuf::new(), branch: None, head: String::new(), main: list.is_empty(), adopted: false, base: base.clone(), git_dir: PathBuf::new() };
+            let mut w = Worktree { name: String::new(), path: PathBuf::new(), branch: None, head: String::new(), main: list.is_empty(), adopted: false, base: String::new(), git_dir: PathBuf::new() };
             for line in block.lines() {
                 if let Some(p) = line.strip_prefix("worktree ") {
                     w.path = resolved(Path::new(p));
@@ -349,9 +362,6 @@ impl Repo {
             match records.iter().find(|r| r.path == w.path) {
                 Some(r) => (w.name, w.adopted) = (r.name.clone(), true),
                 None => w.name = w.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            }
-            if let Some(parent) = w.branch.as_deref().and_then(|b| stack::parent_of(&stack, b)) {
-                w.base = parent;
             }
             list.push(w);
         }

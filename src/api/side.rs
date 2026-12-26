@@ -154,6 +154,12 @@ pub(super) struct Background {
     last: Option<std::time::Instant>,
     history: Vec<readers::Conversation>,
 }
+pub struct WindowState {
+    pub rows: Vec<Row>,
+    pub machines: Vec<super::machines::Machine>,
+    pub waiting: Vec<Waiting>,
+    pub news: Vec<super::news::News>,
+}
 pub(super) struct Catalog {
     pub machines: Vec<super::machines::Machine>,
     pub signals: super::news::Snapshot,
@@ -176,6 +182,18 @@ impl Backend {
     }
     /// Read both views in the same pass, including threads hidden by collapsed groups.
     pub fn side_and_machines(&mut self) -> Result<(Vec<Row>, Vec<super::machines::Machine>)> {
+        let c = self.window_catalog()?;
+        Ok((c.rows, c.machines))
+    }
+    /// Poll once per frame so the inbox, notices and sidebar describe the same activity.
+    pub fn window_state(&mut self) -> Result<WindowState> {
+        let c = self.window_catalog()?;
+        Ok(WindowState {
+            rows: c.rows, machines: c.machines, waiting: c.waiting,
+            news: self.notices.poll(c.signals)?,
+        })
+    }
+    fn window_catalog(&mut self) -> Result<Catalog> {
         if !enabled() {
             return Err("Turn on New layout first.".into());
         }
@@ -187,12 +205,12 @@ impl Backend {
             projects: c.revisions.keys().cloned().collect(),
             threads: c.threads.iter().map(key).collect(),
         });
-        Ok((c.rows, c.machines))
+        Ok(c)
     }
     pub(super) fn catalog(&mut self, group: Group) -> Result<Catalog> {
         // Keep Git's order and the same checkout snapshot used to assign threads to projects.
         let mut checkouts = Vec::new();
-        let (paths, sources) = Sources::read_with_checkouts(&self.root, |trees| checkouts.push(trees.to_vec()));
+        let (paths, sources) = Sources::read_with_checkouts(&self.root, |trees, git| checkouts.push((trees.to_vec(), git)));
         let conversations = if let Some(bg) = &mut self.background {
             if bg
                 .last
@@ -226,10 +244,10 @@ impl Backend {
             .map(|j| &j.run)
             .collect();
         let mut saved = vec![];
-        let mut repositories = HashSet::new();
-        for root in &sources.roots {
-            if crate::notes::repo_dir_in(Path::new(root)).is_some() {
-                repositories.insert(root);
+        for (root, (_, git)) in sources.roots.iter().zip(&mut checkouts) {
+            // A broken Mallee config can prevent Repo::open even inside Git.
+            *git = *git || crate::notes::repo_dir_in(Path::new(root)).is_some();
+            if *git {
                 saved.extend(factory::runs(Path::new(root))?);
             }
         }
@@ -249,7 +267,7 @@ impl Backend {
             };
             signals.local(entry,key,state);
         }
-        for (i, (project, mut trees)) in sources.roots.iter().zip(checkouts).enumerate() {
+        for (i, (project, (mut trees, git))) in sources.roots.iter().zip(checkouts).enumerate() {
             let mut items = vec![];
             let mut project_row = Row::new(
                 Kind::Project,
@@ -258,7 +276,6 @@ impl Backend {
                 format!("project:{project}"),
                 name(project),
             );
-            let git = repositories.contains(project);
             let mut members = vec![];
             for entry in &local {
                 let h = &entry.head;

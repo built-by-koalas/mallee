@@ -965,8 +965,12 @@ pub(crate) fn every_head(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) 
 
 /// Timeline folders and their branches (checkout name when detached), from the same Git listing.
 pub fn project_checkouts(root: &str) -> Vec<(String, String)> {
-    let trees = mallee_branches::Repo::open(Path::new(root)).and_then(|r| r.worktrees()).unwrap_or_default();
-    let mut roots: Vec<_> = trees.into_iter().map(|w| (w.path.to_string_lossy().into_owned(), w.branch.unwrap_or(w.name)))
+    checkout_names(root, mallee_branches::Repo::open(Path::new(root)).ok().as_ref())
+}
+
+pub(crate) fn checkout_names(root: &str, repo: Option<&mallee_branches::Repo>) -> Vec<(String, String)> {
+    let trees = repo.and_then(|r| r.checkout_names().ok()).unwrap_or_default();
+    let mut roots: Vec<_> = trees.into_iter().map(|(path, name)| (path.to_string_lossy().into_owned(), name))
         .filter(|(p, _)| !p.contains("/.claude/worktrees/")).collect();
     match roots.as_mut_slice() {
         [] => roots.push((root.to_owned(), String::new())),

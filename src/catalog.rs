@@ -51,10 +51,10 @@ pub struct Sources {
 
 impl Sources {
     pub fn read(cwd: &Path) -> (Vec<String>, Self) {
-        Self::read_with_checkouts(cwd, |_| {})
+        Self::read_with_checkouts(cwd, |_, _| {})
     }
 
-    pub(crate) fn read_with_checkouts(cwd: &Path, mut visit: impl FnMut(&[(String, String)])) -> (Vec<String>, Self) {
+    pub(crate) fn read_with_checkouts(cwd: &Path, mut visit: impl FnMut(&[(String, String)], bool)) -> (Vec<String>, Self) {
         let home = config_file("agent").to_string_lossy().into_owned();
         // Read again each round: the agents' folders only once, and only while nothing else names a project.
         static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -65,9 +65,25 @@ impl Sources {
             .collect();
         let mut folders = HashMap::new();
         let mut branches = HashMap::new();
-        for (i, root) in roots.iter().enumerate() {
-            let trees = session::project_checkouts(root);
-            visit(&trees);
+        // Home, sidebar and inbox can start together. Bound cold Git probes across readers
+        // and merge each batch in saved order so folder indices stay stable.
+        static LANES: [std::sync::Mutex<()>; 6] = [const { std::sync::Mutex::new(()) }; 6];
+        let mut projects = vec![None; roots.len()];
+        std::thread::scope(|scope| {
+            let size = roots.len().div_ceil(LANES.len()).max(1);
+            for ((chunk, out), lane) in roots.chunks(size).zip(projects.chunks_mut(size)).zip(&LANES) {
+                scope.spawn(move || {
+                    let _turn = lane.lock().unwrap_or_else(|e| e.into_inner());
+                    for (root, slot) in chunk.iter().zip(out) {
+                        let repo = mallee_branches::Repo::open(Path::new(root)).ok();
+                        *slot = Some((session::checkout_names(root, repo.as_ref()), repo.is_some()));
+                    }
+                });
+            }
+        });
+        for (i, project) in projects.into_iter().enumerate() {
+            let (trees, git) = project.unwrap();
+            visit(&trees, git);
             for (path, branch) in trees {
                 if !branch.is_empty() {
                     branches.insert(path.clone(), branch);

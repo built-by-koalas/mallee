@@ -274,6 +274,18 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_labels_do_not_probe_the_base_branch() {
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-labels-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        run(&root, &["init", "-q", "-b", "main"]);
+        run(&root, &["commit", "--allow-empty", "-qm", "start"]);
+        let repo = Repo::at(&root, root.join("home")).unwrap();
+        let commands = runs(|| assert_eq!(repo.checkout_names().unwrap(), [(root.clone(), "main".into())]));
+        assert_eq!(commands, ["worktree list --porcelain"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn git_is_started_again_only_for_a_change() {
         let tmp = std::env::temp_dir().canonicalize().unwrap().join(format!("mallee-kept-runs-{}", std::process::id()));
         let (root, lib) = (tmp.join("shop"), tmp.join("lib"));
