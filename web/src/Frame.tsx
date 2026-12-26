@@ -124,24 +124,34 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     addEventListener("resize",change);
     return ()=>removeEventListener("resize",change);
   },[]);
+  const refreshProjects=useRef<()=>void>(()=>{});
+  const openThread=useRef(world.open?.thread);
+  openThread.current=world.open?.thread;
   useEffect(()=>{
     if(!up)return;
-    let done=false, timer:number;
+    let done=false, loading=false, queued=false, timer:number;
     async function load(){
+      clearTimeout(timer);
+      if(loading){queued=true;return}
+      loading=true;
       const reply=await ask("side",{});
       if(done)return;
       if("error" in reply)fail(failureText(reply));
       else setRows(previous=>{
         // A moved checkout drops out of the sidebar before the thread reports its missing folder.
-        const current=previous?.find(r=>r.address===world.open?.thread);
+        const current=previous?.find(r=>r.address===openThread.current);
         return current?.thread&&!reply.result.some(r=>r.address===current.address)
           ? [...reply.result,{...current,hidden:true}] : reply.result;
       });
-      timer=window.setTimeout(load,3000);
+      loading=false;
+      timer=window.setTimeout(load,queued?0:3000);
+      queued=false;
     }
-    void load();
+    refreshProjects.current=load;
     return ()=>{done=true;clearTimeout(timer)};
-  },[up,reload,world.threads,world.open?.thread]);
+  },[up,ask]);
+  // Apply a pending snapshot even when agents update faster than the project scan.
+  useEffect(()=>{if(up)refreshProjects.current()},[up,ask,reload,world.threads,world.open?.thread]);
 
   const order=useRef(Promise.resolve());
   const change=(checkout:string,action?:Action,after?:(p:Panes)=>void)=>{
@@ -674,7 +684,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     });
   }
   return <div ref={root} data-new-layout="" data-doc-mobile={phoneDoc||undefined} data-only={focus||undefined} data-single={single} data-focus={right?"right":"left"}>
-    {visible && <Projects rows={rows} waiting={news.waiting?.length??0} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
+    {visible && <Projects rows={catalog} waiting={news.waiting?.length??0} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
       select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
     <main hidden={!showLeft&&!phoneDoc||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
       onKeyDownCapture={e=>{

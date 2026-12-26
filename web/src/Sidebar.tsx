@@ -200,9 +200,10 @@ function ThreadRow({ node, open, host, depth, koala = false }: { node: Node; ope
 
 import type { SideRow, SideGroup } from "./wire.ts";
 import { Mark } from "./TabRow.tsx";
+import { Opening } from "./ui/Pane.tsx";
 
 export function Projects({rows,waiting,active,group,groupBy,select,fold,visit,hide}:{
-  rows:SideRow[];waiting:number;active:string|undefined;group:SideGroup;groupBy:(group:SideGroup)=>void;
+  rows:SideRow[]|undefined;waiting:number;active:string|undefined;group:SideGroup;groupBy:(group:SideGroup)=>void;
   select:(row:SideRow)=>void;fold:(row:SideRow)=>void;visit:(name:string)=>void;hide:(()=>void)|undefined;
 }) {
 
@@ -220,7 +221,7 @@ export function Projects({rows,waiting,active,group,groupBy,select,fold,visit,hi
       <div class="frame-heading">{group==="project"?"Projects":"Threads"}
         <button class="frame-icon" aria-label={group==="project"?"Group by state":"Group by project"} onClick={()=>groupBy(group==="project"?"state":"project")}><Icon of="updown"/></button>
       </div>
-      {rows.filter(r=>!r.hidden).map(r=>{
+      {!rows?<Opening text="Loading projects…"/>:rows.filter(r=>!r.hidden).map(r=>{
         const branch=["project","worktree","heading","more"].includes(r.kind);
         return <button key={r.id} class={"frame-"+r.kind} style={{paddingInlineStart:8+12*r.depth}}
           aria-current={!!active && active===r.address} title={r.name} aria-expanded={branch?!r.folded:undefined}

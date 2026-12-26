@@ -44,7 +44,7 @@ if (process.env.FRAME_URL) {
   const chord = async key => {await p.keyboard.press("Control+z"); await p.keyboard.press(key);};
   const side = p.locator("nav.frame-side");
   const tools = p.locator("aside[aria-label]");
-  if(["around","game","gone-link","large-search","peer-sidebar","peer-tabs","empty-docs","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
+  if(["loading","around","game","gone-link","large-search","peer-sidebar","peer-tabs","empty-docs","states","first","ended","missing-folder","signed-out","no-agents","all-settings","paired-settings"].includes(process.env.BUILD_MODE)){
     const width=Number(process.env.FRAME_RUNS),phone=width===390;
     const shot=async stage=>{
       for(const colorScheme of ["light","dark"]){
@@ -70,6 +70,16 @@ if (process.env.FRAME_URL) {
       act({op:"worker",id,run:run.id,step:"fix",attempt:1,command:{complete:{output:"Search fixed"}}});
     }
     try{
+      let pending=0,peak=0;
+      if(process.env.BUILD_MODE==="loading"){
+        await p.route("**/api/do",async route=>{
+          const {method}=route.request().postDataJSON();
+          if(method==="side")peak=Math.max(peak,++pending);
+          if(method==="side"||method==="settings")await new Promise(resolve=>setTimeout(resolve,1100));
+          if(method==="side")pending--;
+          await route.continue();
+        });
+      }
       if(process.env.BUILD_MODE==="states")await p.addInitScript(()=>{
         const get=window.fetch;
         let offline=false,changed=false,controller;
@@ -89,6 +99,20 @@ if (process.env.FRAME_URL) {
       });
       await p.setViewportSize({width,height:phone?844:width===1180?760:900});
       await p.goto(url.href);
+      if(process.env.BUILD_MODE==="loading"){
+        await side.getByText("Loading projects…",{exact:true}).waitFor();
+        await button("Settings").first().click();
+        await p.getByText("Loading settings…",{exact:true}).waitFor();
+        await p.screenshot({path:process.env.OUT+"/loading.png"});
+        await p.locator(".frame-settings .setting").first().waitFor();
+        await button("Close Settings").click();
+        await side.getByRole("button",{name:/Empty search returns everything/}).first().waitFor();
+        assert.equal(peak,1,"activity updates must not overlap a pending project scan");
+        assert.deepEqual(errors,[]);
+        console.log("Settings and projects loaded with slow requests");
+        await browser.close();
+        process.exit(0);
+      }
       if(process.env.BUILD_MODE==="no-agents"){
         await p.getByText("No agents here yet",{exact:true}).waitFor();
         await shot("no-agent");

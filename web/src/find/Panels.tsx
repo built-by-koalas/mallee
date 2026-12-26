@@ -4,6 +4,7 @@ import type {ActionWhere,FindResult,Setting,Settings} from "../wire.ts";
 import {Over} from "./Over.tsx";
 import {failureText} from "../words.ts";
 import {Icon} from "../Marks.tsx";
+import {Opening} from "../ui/Pane.tsx";
 import "./panels.css";
 
 type PanelProps={ask:Link["ask"];close:()=>void};
@@ -139,6 +140,7 @@ export function SettingsPanel({ask,close}:PanelProps){
     <div class="settings-body">
       <header><h2>{filter?"Settings":page}</h2><button aria-label="Close Settings" onClick={close}><Icon of="close"/></button></header>
       <div class="panel-list" key={page}>
+        {!data&&!readError&&!failed&&<Opening text="Loading settings…"/>}
         {data?.problem&&<p role="alert">{data.problem}</p>}
         {failed?<p role="alert">{failed.message} {failed.edit?
           <button disabled={busy} onClick={()=>{if(failed.edit)void save(failed.edit.row,failed.edit.value)}}>Try again</button>:
