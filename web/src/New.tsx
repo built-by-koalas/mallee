@@ -14,6 +14,7 @@ import { Models } from "./switch/Models.tsx";
 import { Top } from "./Top.tsx";
 import { Tip } from "./ui/Tip.tsx";
 import type { Agent, Places, Row } from "./wire.ts";
+import { HookReview } from "./cards/HookReview.tsx";
 
 const IDEAS = ["Explain to me what is in this folder", "Find something that doesn’t work, and tell me before you change it", "Start it, so I can look at it"];
 
@@ -29,6 +30,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
   desk.startsBeside = undefined;
   const [chosen, choose] = useState<Partial<Where>>(props.provider ? {agent:props.provider} : beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
+  const [review, setReview] = useState<Start>();
   // The model the person picked from the list here: one that is let go is said, not swapped in silence.
   const [mine, setMine] = useState<string>();
   const [listing, setListing] = useState(false);
@@ -100,6 +102,10 @@ export function New(props: { provider?: string; project: string | undefined; /**
     const { undecided: was } = desk;
     if (was && same(text) && (was.branch ?? "") === (params.branch ?? "")) return props.onStart(was);
     choose(whereOf(params)); // the list may bring another agent meanwhile: pressed again it has to be the same start
+    if(frame && params.agent === "codex" && params.machine === host && params.project){
+      setReview(params);
+      return;
+    }
     props.onStart(params);
   };
   const pick = (more: Partial<Where>): void => choose({ ...chosen, ...more });
@@ -166,6 +172,8 @@ export function New(props: { provider?: string; project: string | undefined; /**
             </div>
           </div>
           {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); setMine(model); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
+          {review?.project&&<HookReview ask={ask} scope={{machine:review.machine,project:review.project,...(review.worktree!==undefined&&{worktree:review.worktree})}}
+            close={()=>setReview(undefined)} start={()=>{setReview(undefined);props.onStart(review)}}/>}
           {frame && starting && at?.agent && <Opening text={`Starting ${at.agent.name}…`}/>}
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
           {dropped !== undefined && <p class="note bad" role="alert">{dropped}</p>}

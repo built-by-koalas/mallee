@@ -138,3 +138,13 @@
 .machine-detail {padding-left:24px}
 .machine-row strong {color:var(--t1)}
 .pane-state h2 {font:600 15px/23px var(--sans,inherit)} .pane-state p {color:var(--t2)}
+
+.over.hook-review {top:min(10vh,80px);left:50%;translate:-50%;width:min(720px,calc(100vw - 32px));max-height:80dvh;overflow:auto}
+.hook-review > div {padding:20px;min-width:0;display:grid;gap:12px}
+.hook-review header {display:flex;justify-content:space-between;align-items:center;gap:12px}
+.hook-review section {padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.hook-review h2 {font-size:18px;font-weight:600}
+.over.hook-review h3 {padding:0;font-weight:600;color:var(--t1)}
+.hook-review section {display:grid;gap:6px;justify-items:start}
+.hook-review small {font-weight:400;color:var(--t2)}
+.hook-review pre {margin:0;padding:8px 10px;background:var(--code);border-radius:var(--r1);white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}

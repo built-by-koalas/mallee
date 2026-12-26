@@ -224,6 +224,8 @@ For a fresh Codex terminal use `mallee sub start codex --fast "Check the diff"` 
 
 Run `mallee sub codex-updates off` once to skip startup update checks in future local Codex helper terminals across projects. Use `mallee sub codex-updates` to inspect the setting or add `inherit` to restore Codex defaults. Mallee saves the choice in its own user settings. Ordinary Codex sessions and remote helpers keep their own settings.
 
+Mallee opens ordinary local Codex conversations through the Codex app-server. In the browser’s New layout, start a Codex thread in a listed project to review and approve individual command hooks. Review shows the command, source, matcher and timeout. Approval is kept in the Codex profile and applies to the exact hook definition. You can also start while leaving untrusted hooks skipped.
+
 Before launching a batch, review each hook you intend to run in Codex with `/hooks`. Codex remembers trust for the reviewed definition in that Codex home. A new or changed hook needs fresh review. Skipping a prompt once leaves the hook untrusted. Helpers already waiting at a prompt may still need an answer. Mallee never replays a trust choice.
 
 **Usage.** Each live helper shows its full thread’s input (including cache reads and writes) plus output tokens. Speed comes from the latest Codex thread setting or Claude reply. Missing measurements show as `unknown` in the terminal and `null` in JSON.

@@ -23,6 +23,7 @@ export function useRemarks(ask:Link["ask"], thread:ThreadKey|undefined, up:boole
       const reply=await ask("remarks",{thread});
       if(n!==version.current)return;
       if("result" in reply) {
+        fail("");
         set(old=>old?.id===id && JSON.stringify(old.items)===JSON.stringify(reply.result)?old:{id,items:reply.result});
       } else fail(reply.error);
       timer=window.setTimeout(read,4000);

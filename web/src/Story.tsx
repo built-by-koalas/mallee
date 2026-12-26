@@ -21,12 +21,15 @@ export function useStory(open:Open,ask:Link["ask"],enabled:boolean,up:boolean) {
   const [page,setPage]=useState<{id:string;data:Page}>();
   const [error,fail]=useState<string>();
   const refresh=useRef<(older?:boolean)=>void>(()=>{});
+  const hasStream=useRef(false);
+  hasStream.current=!!open.state?.target||!!open.entries?.length;
   useEffect(()=>{
     fail(undefined);
     if(!source||!id||!up||open.state?.folder_gone)return;
     let done=false, busy=false, dirty=false, older=false;
     let timer:number|undefined;
     let data:Page|undefined;
+    const openingUntil=performance.now()+8000;
     const schedule=(back=false)=>{
       if(back)older=true;else dirty=true;
       if(busy||timer!==undefined)return;
@@ -41,7 +44,15 @@ export function useStory(open:Open,ask:Link["ask"],enabled:boolean,up:boolean) {
         const told=await ask("story",{of:{kind:"thread",...source},limit,...(before?{before}:{})});
         if(done)return;
         busy=false;
-        if("error" in told)fail(told.error);
+        if("error" in told){
+          if(!data&&told.kind==="gone"&&(hasStream.current||performance.now()<openingUntil)){
+            // Keep the visible stream usable while its saved transcript is unavailable.
+            fail(undefined);
+            if(performance.now()<openingUntil)timer=window.setTimeout(()=>{timer=undefined;schedule()},450);
+            return;
+          }
+          fail(told.error);
+        }
         else {
           fail(undefined);
           data=before&&data ? {...told.result,items:[...told.result.items,...data.items]} : told.result;

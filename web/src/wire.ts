@@ -580,7 +580,16 @@ export type Setting = {id:string;name:string;value:string;choices:[string,string
 export type Settings = {pages:{name:string;rows:Setting[]}[];problem:string|null;can_undo:boolean};
 export type FindResult = {group:string;icon:string;name:string;note:string;key:string;blocked:string|null;opens:{kind:"tab";tab:PaneTab}|{kind:"action";id:string}};
 export type FailureKind = "offline"|"signed_out"|"gone"|"limit"|"conflict"|"not_allowed"|"full"|"broken";
+export type CodexHookScope = {machine:string;project:string;worktree?:string};
+export type CodexHook = {
+  key:string;eventName:string;sourcePath:string;handlerType:string;command?:string;matcher?:string;
+  timeoutSec:number;statusMessage?:string;additionalContextLimit?:number;async?:boolean;
+  enabled:boolean;isManaged:boolean;currentHash:string;trustStatus:string;
+};
+
 export interface Calls extends FindCalls, StopCalls, BackCalls {
+  codex_hooks: {params:CodexHookScope;result:CodexHook[]};
+  codex_hook_approve: {params:CodexHookScope & {hook:Pick<CodexHook,"key"|"currentHash">};result:CodexHook[]};
   settings: {params:{words?:string};result:Settings};
   set: {params:{id:string;value:string};result:Settings};
   undo_setting: {params:Record<string,never>;result:Settings};
