@@ -1567,7 +1567,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
             if !claimed? { return Err("This agent already has a chat open.".into()); }
             crate::trace("agent opened");
             // Only the pane we just launched is ours to clean up on a failed resume.
-            let up = if crate::wired::is(&pane) { Ok(()) } else { comes_up(&pane, &agent, UP_WITHIN) }.map_err(|e| match &replaces {
+            let up = ready(&pane, &agent).map_err(|e| match &replaces {
                 Some((old, _)) if (e == NOT_UP || e == UNKNOWN) && *old == agent => format!("The new {agent} didn't come up. The old one stays."),
                 Some((old, _)) if e == NOT_UP || e == UNKNOWN => format!("{agent} didn't come up. {old} stays."),
                 _ => e,
@@ -1618,7 +1618,9 @@ pub(crate) fn check_started(pane: &str, agent: &str) -> Result<(), String> {
 /// one that shows its box in another form, its screen still for 900 ms (and 1.5 s gone), at most 30 s. A screen that
 /// only stands still is no sign: one that is loading takes nothing typed, or takes it late, its Enter with it. An
 /// agent that ended as it started is closed, and why said.
-pub fn ready(pane: &str, agent: &str) -> Result<(), String> { comes_up(pane, agent, UP_WITHIN) }
+pub fn ready(pane: &str, agent: &str) -> Result<(), String> {
+    if crate::wired::is(pane) { check_started(pane, agent) } else { comes_up(pane, agent, UP_WITHIN) }
+}
 
 const UP_WITHIN: Duration = Duration::from_secs(30);
 pub(crate) const NOT_UP: &str = "It didn't come up.";

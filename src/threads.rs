@@ -217,9 +217,16 @@ pub(crate) fn resume(args: &[String]) -> Result<(), String> {
         Some((_, Ok(to))) => to,
         _ => (crate::models::may_start_effort(c.agent, &model, &effort, false)?.model, effort),
     };
-    let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
     let turn = crate::mux::resuming(&c, |_| false)?;
-    let pane = crate::mux::open(&to, &to, c.agent, &argv, crate::halt::Who::of_command())?;
+    let who = crate::halt::Who::of_command();
+    let pane = if c.agent == "codex" {
+        crate::mux::open_wired(&to, "", "", mallee_driver::wire::Start {
+            cwd: (&to).into(), agent: c.agent.into(), model, effort, resume: Some(c.id.clone()), ..Default::default()
+        }, who)
+    } else {
+        let argv = crate::agents::argv(c.agent, &model, &effort, &readers::resume(&c));
+        crate::mux::open(&to, &to, c.agent, &argv, who)
+    }?;
     crate::mux::starts_up(&pane);
     crate::mux::tag(&pane, "conv", &c.id);
     drop(turn);

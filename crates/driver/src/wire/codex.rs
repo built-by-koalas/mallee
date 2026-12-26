@@ -341,6 +341,7 @@ impl Codex {
         let mut params = mode_of(&s.mode, false);
         params["cwd"] = json!(s.cwd.to_string_lossy());
         if !s.model.is_empty() { params["model"] = json!(s.model); }
+        if let Some(fast) = s.fast { params["serviceTier"] = json!(if fast { "priority" } else { "default" }); }
         if !s.rules.is_empty() { params["developerInstructions"] = json!(s.rules); }
         let method = match &s.resume {
             Some(session) => {

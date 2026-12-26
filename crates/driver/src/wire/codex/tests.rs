@@ -832,3 +832,17 @@ fn a_permission_carries_its_folder_and_reason_to_be_drawn_one_line_each() {
         assert_eq!(drawn(bare), (None, None), "{bare}");
     }
 }
+
+#[test]
+fn native_fork_keeps_the_requested_service_tier() {
+    let (_run, mut s) = run("fork-tier", "", &[]);
+    s.resume = Some("th-1".into());
+    s.fork = true;
+    s.fast = Some(true);
+    Codex.start(&s).unwrap();
+    assert_eq!(Codex.session(&s.dir).as_deref(), Some("th-2"));
+    let request = read(&s.dir.join("in.jsonl"), 0).0.into_iter()
+        .find(|l| l["method"] == "thread/fork").unwrap();
+    assert_eq!(request["params"]["threadId"], "th-1");
+    assert_eq!(request["params"]["serviceTier"], "priority");
+}

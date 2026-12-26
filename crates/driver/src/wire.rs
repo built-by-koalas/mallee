@@ -31,6 +31,8 @@ pub struct Start {
     /// "" where not named
     pub model: String,
     pub effort: String,
+    /// Codex's session-specific speed. None keeps the profile default.
+    pub fast: Option<bool>,
     /// mallee's mode word (ask, edits, auto, plan); "" the agent's own
     pub mode: String,
     /// its first turn; "" none

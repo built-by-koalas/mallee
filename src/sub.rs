@@ -2034,8 +2034,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     if terminal && headless { return Err("Choose either --terminal or --headless".into()); }
-    // Native forks and speed overrides need the agent's terminal. Never silently lose their argv.
-    let wired = !terminal && !headless && machine.is_empty() && fast.is_none() && from.is_empty()
+    // Codex carries its model, speed and native fork directly over the protocol.
+    let wired = !terminal && !headless && machine.is_empty() && (agent == "codex" || fast.is_none() && from.is_empty())
         && (agent == "claude" || matches!(mode.as_str(), "" | "ask") || agent == "codex" && mode == "auto")
         && mallee_driver::wire::of(agent).is_some() && (agent == "codex" || crate::wired::on(agent, &mode));
     if wired && agent != "claude" && mode.is_empty() { mode = "ask".into(); }
@@ -2283,6 +2283,9 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
             let start = mallee_driver::wire::Start {
                 cwd: local.into(), agent: agent.into(), model: model.clone(), effort: effort.clone(), mode: mode.clone(), task: if queued { String::new() } else { task.clone() }, argv: argv.clone(),
                 rules: wired_rules(agent, &memory),
+                fast,
+                resume: (agent == "codex" && !then.is_empty()).then(|| forked.clone()),
+                fork: agent == "codex" && !then.is_empty(),
                 env: if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { Vec::new() },
                 ..Default::default()
             };
