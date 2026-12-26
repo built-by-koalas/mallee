@@ -12,6 +12,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, TryLockError, atomic::{AtomicBool, AtomicU64, Ordering::{Relaxed, SeqCst}}, mpsc};
 use std::time::{Duration, Instant};
@@ -449,7 +450,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 #[serde(rename_all = "snake_case")]
 pub enum Call { Settings, Set, UndoSetting, Find, Suggest, Apply, Installing, Graph, GraphAnswer, GraphStart, GraphControl, Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Looks, News, Popups, Popup, Inbox, Tasks, Task, Side, SideSet, Terminals, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, Used, Limits, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
-    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File }
+    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File, CodexHooks, CodexHookApprove }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
@@ -468,14 +469,14 @@ impl Call {
     fn does(self) -> Does {
         match self {
             Call::Settings | Call::Find | Call::Installing | Call::Graph | Call::Documents | Call::CheckoutDiff | Call::Findings | Call::Remarks | Call::Offers | Call::Editor | Call::Story | Call::Actions | Call::Panes | Call::News | Call::Popups | Call::Inbox | Call::Tasks | Call::Side | Call::Terminals | Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::Used | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
-            | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook => Does::Reads,
+            | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook | Call::CodexHooks => Does::Reads,
             Call::Set | Call::UndoSetting | Call::Apply | Call::Note | Call::Design | Call::ResolveFinding | Call::Remark | Call::Do | Call::SavePanes | Call::PaneAction | Call::Looks | Call::SideSet | Call::TerminalIo | Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
             Call::Popup | Call::Task | Call::Suggest | Call::GraphAnswer | Call::GraphStart | Call::GraphControl | Call::OpenOffer | Call::TerminalTab | Call::Terminal | Call::Say | Call::Begin | Call::Queue | Call::Interrupt | Call::Start | Call::Limits | Call::UsageAsk | Call::AppEdit | Call::AppAct | Call::FactoryAnswer | Call::Answer
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
             | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
             | Call::Mode | Call::PlanStart | Call::PlanComment
-            | Call::SwitchMarked | Call::StopWork | Call::StopClose | Call::Lift | Call::BackAnswer => Does::Acts,
+            | Call::SwitchMarked | Call::StopWork | Call::StopClose | Call::Lift | Call::BackAnswer | Call::CodexHookApprove => Does::Acts,
         }
     }
 }
@@ -1065,6 +1066,12 @@ impl Server {
             ("start", &prepared)
         } else { (method,p) };
         let thread = p["thread"].as_str().unwrap_or("");
+        if matches!(method, "codex_hooks" | "codex_hook_approve") {
+            return match self.codex_hooks(&ask.stream, method == "codex_hook_approve", p) {
+                Ok(hooks) => json!({"result": hooks}),
+                Err(e) => refused(&e, "changed"),
+            };
+        }
         if method=="say" && p["thread"].is_object() {
             let message = match serde_json::from_value::<crate::api::composer::Say>(p.clone()) {
                 Ok(message) if message.key==key => message,
@@ -1400,6 +1407,31 @@ impl Server {
             "plan_comment" => stream.ask("plan-comment", params, None, true),
             _ => stream.ask(method, params, None, matches!(method, "interrupt" | "take_back" | "keep" | "mode" | "rename" | "mark" | "thread_end" | "thread_delete")),
         }
+    }
+
+    fn codex_hooks(&self, stream: &str, approve: bool, params: &Value) -> Result<Vec<mallee_driver::wire::codex::Hook>, String> {
+        use mallee_driver::wire::codex::{HookApproval, review_hooks};
+        let stream = self.streams.lock().unwrap().get(stream).cloned().ok_or("Open a browser window first.")?;
+        let machine = params["machine"].as_str().filter(|name| !name.is_empty()).ok_or("Choose a local machine.")?;
+        if !crate::api::side::enabled() || stream.host.get().map(String::as_str) != Some(machine) {
+            return Err("Hook review is available for Codex on this computer with New layout on.".into());
+        }
+        let project = params["project"].as_str().ok_or("Choose a listed project.")?;
+        if !crate::alone::projects(&crate::config_file("projects")).iter().any(|p| p == project) {
+            return Err("Choose a listed project.".into());
+        }
+        let checkout = match params["worktree"].as_str() {
+            None | Some("") => project.to_owned(),
+            Some(name) => {
+                let mut found = crate::session::project_checkouts(project).into_iter().map(|(cwd, _)| cwd)
+                    .filter(|cwd| crate::home::checkout_name(project, cwd) == name);
+                let cwd = found.next().ok_or("Choose an existing worktree.")?;
+                if found.next().is_some() { return Err("Two worktrees have that name.".into()); }
+                cwd
+            }
+        };
+        let approval = approve.then(|| serde_json::from_value::<HookApproval>(params["hook"].clone()).map_err(|_| "Choose a reviewed hook.")).transpose()?;
+        review_hooks(Path::new(&checkout), approval)
     }
 
     /// A message that another agent is to go on with. Done here whatever becomes of the window, and answered once it is typed.
@@ -2562,8 +2594,8 @@ mod tests {
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["graph_answer", "graph_control", "graph_start", "open_offer", "popup", "task", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "suggest", "app_edit", "app_act", "factory_answer", "limits", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
-        assert_eq!(those(Does::Reads), ["settings", "find", "graph", "documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "news", "popups", "inbox", "tasks", "side", "terminals", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "installing", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "used", "older", "search", "thread_ends", "stop_look", "back_look"]);
+        assert_eq!(acts, ["codex_hook_approve", "graph_answer", "graph_control", "graph_start", "open_offer", "popup", "task", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "suggest", "app_edit", "app_act", "factory_answer", "limits", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
+        assert_eq!(those(Does::Reads), ["codex_hooks", "settings", "find", "graph", "documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "news", "popups", "inbox", "tasks", "side", "terminals", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "installing", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "used", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["set", "undo_setting", "note", "design", "resolve_finding", "remark", "do", "pane_action", "save_panes", "looks", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd", "apply"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));

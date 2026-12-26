@@ -3,10 +3,13 @@
 //! (`bridge_with`) and programs run here, the server listens on a socket the person's own
 //! `codex --remote` can share; else it is driven on stdio and closed before codex's terminal opens.
 //!
-//! Never called: `fs/*`, `config/*`, `plugin/*`, login, `command/exec`, `thread/shellCommand`,
+//! The hook review uses `config/read` and writes only reviewed hashes via `config/batchWrite`.
+//! Never called: `fs/*`, `plugin/*`, login, `command/exec`, `thread/shellCommand`,
 //! `process/*`. A request the server makes that mallee does not know is refused.
 
 mod bridge;
+mod hooks;
+pub use hooks::{Hook, HookApproval, review_hooks};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
