@@ -211,6 +211,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let thread = match names[..] {
         ["--serve"] if flags == 0 => return serve(),
         ["stop"] if flags == 0 => {
+            eprintln!("Stopping Mallee web. Waiting for pending changes to finish…");
             println!("{}", if stop()? { "Mallee in the browser is stopped. Your agents go on." } else { "Mallee in the browser is not running." });
             return Ok(());
         }
@@ -722,6 +723,12 @@ impl Server {
     }
 
     /// Takes nothing more, lets what is on its way be done, then has each window's child end, and the window told.
+    // A slow history read must not delay shutdown. Keep drafts and deliveries protected.
+    fn protect_write(&self, method: &str) -> Option<std::sync::RwLockReadGuard<'_, ()>> {
+        if self.stopping.load(SeqCst) || Call::of(method)?.does() == Does::Reads { return None; }
+        self.acts.read().ok()
+    }
+
     fn stop(&self) { self.stop_within(START + Duration::from_secs(5)); }
 
     /// `acts`: how long what is on its way has at most, for a child that hangs never takes what it is told.
@@ -811,7 +818,7 @@ impl Server {
                     }
                     Ok(ask) => {
                         // (until its answer is out: a stop waits for this, and must not leave the page in doubt)
-                        let _act = if self.stopping.load(SeqCst) { None } else { self.acts.read().ok() };
+                        let _act = self.protect_write(&ask.method);
                         say(200, self.ask(&ask))
                     }
                     Err(e) => say(400, json!({"error": format!("Not a request: {e}")})),
@@ -2206,7 +2213,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let ask = || server.ask(&Ask { stream: "x".into(), method: "home".into(), params: json!({}), key: None });
-        let on_its_way = server.acts.read().unwrap();
+        for method in ["side", "story", "search"] { assert!(server.protect_write(method).is_none()); }
+        assert!(server.protect_write("draft").is_some());
+        let on_its_way = server.protect_write("say").unwrap();
         std::thread::scope(|s| {
             let stop = s.spawn(|| server.stop());
             while !server.stopping.load(SeqCst) { std::thread::yield_now(); }
