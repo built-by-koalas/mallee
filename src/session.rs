@@ -2833,7 +2833,10 @@ impl Session {
     /// its agent has shown to have taken that (asks::ANSWERED): one that is late would take it for its next question's.
     pub(crate) fn phone_answer(&mut self, a: &types::Asks, reply: asks::Reply, request: &str, card: &serde_json::Value, change: Option<&str>, refuses: bool) -> Result<bool, String> {
         let target = self.target();
-        target.check_input()?;
+        let trust = self.opened.as_ref().filter(|_| self.agent == "claude" && card["whole"] == true
+            && matches!(&reply, asks::Reply::Choices(ns) if matches!(ns.as_slice(), [1] | [2])))
+            .map(|o| o.works_in()).filter(|folder| asks::claude_folder(a, folder));
+        if trust.is_none() { target.check_input()?; }
         let stream = target.opened.as_ref().is_some_and(|p| !p.stream.is_empty());
         if !stream {
             if asks::pane_prompt(&target.pane, self.runs(), a).as_deref() != Some(request) { return Ok(false); }
@@ -2844,6 +2847,13 @@ impl Session {
             }
         }
         let Some(pane) = mux::all_panes().into_iter().find(|p| p.id == target.pane) else { return Ok(false) };
+        if trust.is_some() {
+            let Some(original) = &target.opened else { return Ok(false) };
+            if !original.same_recipient(&pane) || !pane.managed || pane.agent != "claude"
+                || !pane.machine.is_empty() || !pane.stream.is_empty() || pane.terminal.is_some()
+                || pane.conversation() != target.address() || target.address().is_empty() { return Ok(false); }
+            tmux::check_unattached(&target.pane)?;
+        }
         let asks = types::Asks { prompt: (!stream).then(|| request.to_owned()), ..a.clone() };
         let shown = sub::Question { asks, request: stream.then(|| request.to_owned()), custom: false };
         let choice = match &reply {
@@ -2868,6 +2878,9 @@ impl Session {
         let file = !stream && !refuses && card["kind"] == "permission" && card["whole"] == true && command.is_none();
         let asked = (first.is_some() || change.is_some() || file || refuses && !stream).then_some(|| {
             if change.is_some() { return edits(); }
+            if let Some(folder) = &trust {
+                return mux::cwd(&target.pane) == *folder && card["cwd"] == crate::open::tilde(folder);
+            }
             if file {
                 return self.opened.as_ref().and_then(|o| asks::leave::file_question(&a.text, &o.works_in(), read().iter()))
                     .is_some_and(|text| card["text"] == text);

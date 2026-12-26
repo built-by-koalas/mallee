@@ -695,6 +695,9 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
         return Ok(json!({"through": 0}));
     }
     match method {
+        // Before Claude loads history the folder request itself pins the destination in phone_answer.
+        "answer" if s.opened.is_some() && s.agent == "claude" && s.state.asks.as_ref()
+            .is_some_and(|a| a.text == "Trust this folder?") => s.target().check_unattached()?,
         "say" | "answer" if s.phone_lease.is_some() => s.target().check_phone()?,
         "say" | "shared_say" | "answer" | "mode" | "model" => s.target().check_input()?,
         "interrupt" => {

@@ -183,9 +183,34 @@ impl Appearance {
 /// Whether it may be answered from here is another matter (`unread`).
 fn appearance(pane: &str, agent: &str, a: &Asks) -> Option<Appearance> {
     let now = steady(redraws(pane)?, a);
-    let about = if before_its_task(pane, agent, a) { Some("before its task".into()) }
+    // Claude redraws its startup menu several times while moving the selection.
+    let about = if agent == "claude" && a.text == "Trust this folder?" && claude_folder(a, &crate::mux::cwd(pane))
+        && crate::mux::tagged(pane, "machine").is_empty() { Some("folder at startup".into()) }
+        else if before_its_task(pane, agent, a) { Some("before its task".into()) }
         else if agent == "agy" { leave::called(pane, a) } else { None };
     Some(now.about(agent, about))
+}
+
+/// Only Claude's complete startup card for this exact directory, never a tool request.
+pub(crate) fn claude_folder(a: &Asks, folder: &str) -> bool {
+    let mut body = a.drawn.lines().filter(|line| !line.is_empty());
+    a.text == "Trust this folder?" && !a.numbered && a.ticked.is_empty() && a.tabs.is_empty()
+        && !manual_only(a) && a.options == ["No, exit", "Yes, I trust this folder"]
+        && std::path::Path::new(folder).is_absolute() && visible(folder) == folder
+        && body.next() == Some("Trust this folder?")
+        && body.next().is_some_and(|path| path == folder || path == crate::open::tilde(folder))
+        && body.next() == Some("Files here can run code without asking. Learn more")
+        && body.next().is_none()
+}
+
+#[test]
+fn trust_is_bound_to_the_folder_and_full_warning() {
+    let screen = "──────────────────\n Trust this folder?\n\n /tmp/my project\n\n Files here can run code without asking. Learn more\n\n ❯ No, exit\n   Yes, I trust this folder\n\n enter to confirm · esc to cancel\n";
+    let a = on_screen("claude", screen).unwrap();
+    assert!(claude_folder(&a, "/tmp/my project"), "{a:?}");
+    assert!(!claude_folder(&a, "/tmp/my"));
+    let changed = on_screen("claude", &screen.replace("Learn more", "and other actions")).unwrap();
+    assert!(!claude_folder(&changed, "/tmp/my project"));
 }
 
 /// Whether a sub asks this before it was ever told anything: mallee still holds its first task. Only whether to trust

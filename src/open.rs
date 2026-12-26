@@ -195,6 +195,13 @@ impl Opened {
         asks["kind"] = json!(if question { "question" } else { "permission" });
         asks["no_plan"] = json!(!approval && no_plan_open(&s.agent, s.live.values().map(|t| &**t), question));
         if question { return; }
+        if s.agent == "claude" && self.elsewhere().is_none() && asks["request"].is_string()
+            && asks::claude_folder(a, folder) && mux::cwd(&s.pane()) == folder {
+            asks["whole"] = json!(true);
+            asks["deny"] = json!(1);
+            asks["why"] = json!("Files here can run code without asking.");
+            return;
+        }
         // `reply` would refuse a yes, so none is offered (claude's cut box is told by its transcript)
         let unseen = asks::unread(&s.agent, a);
         let there = unseen && s.agent != "claude";
