@@ -265,17 +265,16 @@ impl Backend {
         let mut runs = None;
         let mut exists = |tab: &Tab| -> Result<bool> {
             Ok(match tab {
-                // A just-started agent can have a pane address before it writes a transcript.
-                Tab::Thread(k) if k.id.starts_with("pane:") => {
-                    if active.is_none() {
-                        active = Some(self.side(side::group())?);
+                Tab::Thread(k) => {
+                    if k.id.starts_with("pane:") {
+                        if active.is_none() { active = Some(self.side(side::group())?); }
+                        active.as_ref().is_some_and(|rows| rows.iter().any(|r| r.thread.as_ref() == Some(k)))
+                    } else {
+                        // The app-server assigns an ID before it writes the first transcript record.
+                        crate::wired::running_thread(k) || heads.get_or_insert_with(|| readers::list_all(&roots))
+                            .iter().any(|h| h.id == k.id && h.agent == k.agent && h.cwd == cwd)
                     }
-                    active.as_ref().is_some_and(|rows| rows.iter().any(|r| r.thread.as_ref() == Some(k)))
                 }
-                Tab::Thread(k) => heads
-                    .get_or_insert_with(|| readers::list_all(&roots))
-                    .iter()
-                    .any(|h| h.id == k.id && h.agent == k.agent && h.cwd == cwd),
                 Tab::Begin { .. } | Tab::Chooser => true,
                 Tab::Setup { app } | Tab::Page {page: Page::App(app)}
                     if self.registry.draft(None)?.editable()?.id == *app => true,

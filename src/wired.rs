@@ -211,6 +211,17 @@ pub(crate) fn all() -> Vec<String> {
     entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| is(n) && dir(n).join(LABELS).exists()).collect()
 }
 
+pub(crate) fn running_thread(thread: &crate::api::ThreadKey) -> bool {
+    all().into_iter().any(|pane| {
+        let Some(labels) = labels(&pane) else { return false };
+        if labels.get("mallee_agent") != Some(&thread.agent) || labels.get("mallee_cwd") != Some(&thread.cwd) || !alive(&pane) {
+            return false;
+        }
+        let dir = dir(&pane);
+        wire::at(&dir).session(&dir).as_deref() == Some(&thread.id)
+    })
+}
+
 pub(crate) fn alive(pane: &str) -> bool {
     there(pane) && wire::alive(&dir(pane))
 }

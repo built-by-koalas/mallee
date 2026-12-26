@@ -178,7 +178,7 @@ impl Backend {
         work: impl FnOnce(&Path, &mut Waiting) -> Result<(T, bool)>,
     ) -> Result<T> {
         let root = self.checkout_dir(&thread.cwd)?;
-        if !readers::list(&thread.agent, std::slice::from_ref(&thread.cwd))
+        if !crate::wired::running_thread(thread) && !readers::list(&thread.agent, std::slice::from_ref(&thread.cwd))
             .iter()
             .any(|c| c.id == thread.id && c.agent == thread.agent && c.cwd == thread.cwd)
         {
