@@ -1,4 +1,5 @@
 """Exercise the opt-in terminal frame. Run with python3 tests/frame_terminal.py target/debug/mallee."""
+import fcntl
 import os
 from pathlib import Path
 import sys
@@ -68,10 +69,34 @@ def play():
         screen.close()
 
 
+def cold_start():
+    ui.make_home()
+    ui.frame_settings_file()
+    (ui.HOME / "config/mallee/projects").write_text(f"{ui.SHOP}\n")
+    for name in ("codex", "opencode", "pi", "agy", "grok", "gh"):
+        agent = ui.HOME / "bin" / name
+        agent.write_text("#!/bin/sh\nexit 1\n")
+        agent.chmod(0o700)
+    (ui.HOME / "data/opencode").mkdir(parents=True, exist_ok=True)
+    cache = ui.HOME / ".cache/mallee-threads"
+    cache.mkdir(parents=True, exist_ok=True)
+    with (cache / "opencode-1.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for folder in (ui.SHOP, ui.HOME):
+            screen = ui.Screen(folder, start="koala")
+            try:
+                screen.wait("PROJECTS", secs=6)
+                screen.keys("C-z", ",")
+                screen.wait("Sidebar side", secs=6)
+            finally:
+                screen.close()
+    print("Plain launch reaches Settings from the checkout and home with the OpenCode cache busy")
+
+
 if __name__ == "__main__":
     with ui.TEMP:
         try:
-            play()
+            (cold_start if sys.argv[2:] == ["cold-start"] else play)()
         finally:
             for socket in [*ui.ROOT.glob("tmux-*/mallee-ui-*"), *ui.ROOT.rglob("pty-*"), ui.SOCK, ui.HOME / "private.sock"]:
                 if socket.is_socket():

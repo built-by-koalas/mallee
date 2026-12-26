@@ -290,6 +290,7 @@ impl Worker {
 enum Target {
     OpenFolder,
     RetryWorkspace,
+    QuitWorkspace,
     CopyWorkspaceError(String),
     ResumeTurn,
     FinalScreen,
@@ -475,9 +476,9 @@ impl App {
         let checkout = self.checkout().to_string_lossy().into_owned();
         if self.frame.worker.as_ref().is_none_or(|w| w.checkout != checkout) {
             self.frame =
-                Window { worker: Some(Worker::start(checkout)), hidden: !self.layout.sidebar_open,
+                Window { worker: Some(Worker::start(checkout.clone())), hidden: !self.layout.sidebar_open,
                     loading_since: Some(std::time::Instant::now()), ..Default::default() };
-            if self.session.conv.is_none() {
+            if self.session.conv.as_ref().is_none_or(|c| c.cwd != checkout) {
                 self.request_frame(Request::Refresh);
             }
         }
@@ -485,7 +486,9 @@ impl App {
             self.frame.loading_since = None;
             self.session.dirty = true;
         }
-        if let Some(c) = &self.session.conv {
+        if let Some(c) = &self.session.conv
+            && c.cwd == checkout
+        {
             let key = mallee::api::ThreadKey { agent: c.agent.into(), id: c.id.clone(), cwd: c.cwd.clone() };
             if self.frame.observed_thread.as_ref() != Some(&key) {
                 self.frame.observed_thread = Some(key.clone());
@@ -771,6 +774,7 @@ impl App {
         match target {
             Target::InstallHelp => self.frame.install_help = !self.frame.install_help,
             Target::RetryWorkspace => self.frame.worker = None,
+            Target::QuitWorkspace => self.quit = true,
             Target::CopyWorkspaceError(words) => {
                 self.frame.copied = crate::compose::copy(&words).map_or_else(|e| e, |_| "Copied.".into());
             }
@@ -1031,6 +1035,11 @@ impl App {
         use KeyCode::*;
         if !self.uses_frame() { return false; }
         if self.frame.data.is_none() {
+            use ratatui::crossterm::event::KeyModifiers;
+            if key.code == Esc || key.code == Char('c') && key.modifiers == KeyModifiers::CONTROL {
+                self.quit = true;
+                return true;
+            }
             if key.modifiers.is_empty() && let Some((_, target)) = self.frame.targets.iter().find(|(_, t)|
                 matches!((key.code, t), (Enter, Target::RetryWorkspace) | (Char('c'), Target::CopyWorkspaceError(_)))) {
                 self.frame_choose(target.clone());
@@ -2005,14 +2014,14 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
             let words = view::cut(&format!("This didn’t work: {}", error.lines().next().unwrap_or("")), (w - 4) as usize);
             line(f,2,2,w-4,&words,view::HOME_TEXT);
             line(f,2,3,w-4,"Your draft stays here.",view::HOME_META);
-            for (x,label,target) in [(2,"Enter Try again",Target::RetryWorkspace),(20,"c Copy details",Target::CopyWorkspaceError(words))] {
+            for (x,label,target) in [(2,"Enter Try again",Target::RetryWorkspace),(20,"c Copy details",Target::CopyWorkspaceError(error.clone())),(38,"Esc Close",Target::QuitWorkspace)] {
                 let width = label.len() as u16;
                 line(f,x,5,width,label,view::home_key());
                 app.frame.targets.push((Rect::new(x,5,width,1),target));
             }
             line(f,2,7,w-4,&app.frame.copied,view::HOME_META);
         } else if app.frame.loading_since.is_none() && app.frame.worker.is_some() {
-            line(f,2,2,w-4,"Opening the thread…",view::HOME_META);
+            line(f,2,2,w-4,"Opening the workspace…  Esc Close",view::HOME_META);
         }
         return;
     };
