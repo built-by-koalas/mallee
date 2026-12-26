@@ -1,6 +1,7 @@
 """Exercise the opt-in terminal frame. Run with python3 tests/frame_terminal.py target/debug/mallee."""
 import fcntl
 import os
+import subprocess
 from pathlib import Path
 import sys
 
@@ -91,6 +92,22 @@ def cold_start():
             finally:
                 screen.close()
     print("Plain launch reaches Settings from the checkout and home with the OpenCode cache busy")
+    panes = ui.HOME / "config/mallee/panes"
+    panes.rename(panes.with_name("panes-backup"))
+    panes.touch()
+    for key in ("Escape", "C-c"):
+        screen = ui.Screen(ui.SHOP, start="koala")
+        screen.wait("Your draft stays here.", secs=6)
+        screen.keys("Enter")
+        screen.wait("Esc Close", secs=6)
+        screen.keys(key)
+        try:
+            ui.tmux("has-session", "-t", "=" + screen.name)
+        except subprocess.CalledProcessError as error:
+            assert error.returncode == 1
+        else:
+            raise AssertionError(f"{key} did not close the failed workspace")
+    print("The startup error offers retry and closes on Escape or Ctrl+C")
 
 
 if __name__ == "__main__":
