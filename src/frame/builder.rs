@@ -757,8 +757,8 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, page: &Page) {
             let text = if let Some(item) = d.apps.get(i) {
                 let m = &item.manifest;
                 let count = m.factories.iter().map(|f| f.steps.len()).sum::<usize>();
-                let live = item.state.records.iter().flat_map(|r| &r.runs).any(|j| !j.run.state.over());
-                let status = if live { "Running".to_string() } else { format!("{count} steps") };
+                let live = item.state.records.iter().flat_map(|r| &r.runs).filter(|j| !j.run.state.over()).count();
+                let status = if live > 0 { format!("{live} unfinished · all runs") } else { format!("{count} steps") };
                 format!("▦  {}   {}   {status}", m.name, m.factories.first().map_or("", |f| &f.title))
             } else {
                 if i < len { format!("✎  {}   Draft · Enter edit", d.draft.uninstalled[i-d.apps.len()]) } else { "+  New app".into() }
