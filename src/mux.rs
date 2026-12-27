@@ -108,6 +108,10 @@ impl Pane {
     }
 
     pub fn same_recipient(&self, b: &Self) -> bool {
+        self.conversation() == b.conversation() && self.same_process(b)
+    }
+
+    pub(crate) fn same_process(&self, b: &Self) -> bool {
         self.id == b.id
             && self.pid == b.pid
             && self.agent == b.agent
@@ -118,7 +122,6 @@ impl Pane {
             && self.worktree == b.worktree
             && self.cwd == b.cwd
             && self.since == b.since
-            && self.conversation() == b.conversation()
             && match (&self.terminal, &b.terminal) {
                 (Some(old), Some(now)) => old.same_process(now) && (!old.session.is_empty() || old.title == now.title),
                 (None, None) => true,

@@ -52,6 +52,7 @@ mallee sub answer <name> --ask <id> <n | words…>
                                           answer by option number or in your own words;
                                           the id comes with the question
 mallee sub reply <name>                    answer a specific question using JSON on stdin
+mallee sub trust <name>                   review Claude startup trust interactively in this checkout
 mallee sub terminal <name>                open in its own terminal one that has none (its protocol)
 mallee sub back <name>                    close that terminal and drive it over its protocol again
 mallee sub recover <name> [--to agent:model --checked ID]  inspect a limit or authorize a fresh handoff
@@ -128,6 +129,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("{}", kept.unwrap_or_else(|| format!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", b.name, b.agent, a.name, a.agent, b.name)));
             Ok(())
         }
+        "trust" => trust(rest),
         "answer" => answer(rest, None),
         "reply" => {
             let params: serde_json::Value = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
@@ -2669,6 +2671,29 @@ pub(crate) fn answer_wired(pane: &str, shown: &Asks, reply: asks::Reply) -> Resu
     Ok(())
 }
 
+fn trust(rest: &[String]) -> Result<(), String> {
+    use std::io::IsTerminal;
+    let [name] = rest else { return Err("Usage: mallee sub trust <name>".into()) };
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() || by_an_agent() || crate::halt::by_agent() {
+        return Err("Review trust yourself in an interactive Mallee terminal.".into());
+    }
+    let p = sub(&managed_id(name)?)?;
+    let q = observe(&p).1.ok_or(CHANGED)?;
+    let eligible = || p.agent == "claude" && p.machine.is_empty() && p.stream.is_empty()
+        && !tag(&p.id, "pending").is_empty() && tag(&p.id, "sent").is_empty()
+        && mux::cwd(&p.id) == p.folder() && asks::claude_folder(&q.asks, p.folder());
+    if !q.verified() || !eligible() { return Err("No verified Claude startup trust prompt here.".into()); }
+    println!("Mallee · Claude · {}\n\n{}\n\n1  {}\n2  {}\n\nType 1 or 2 and press Enter. Enter alone cancels.", p.name, q.asks.drawn, q.asks.options[0], q.asks.options[1]);
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    let n = match line.trim() { "1" => 1, "2" => 2, _ => return Err("Cancelled. Nothing was sent.".into()) };
+    if !eligible() { return Err(CHANGED.into()); }
+    crate::tmux::check_unattached(&p.id)?;
+    let current = still_asks(&p, &q, vec![])?;
+    println!("{}", answer_to(&p, &current.asks, None, asks::Reply::Choices(vec![n]))?);
+    Ok(())
+}
+
 pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
     let (id, words) = rest.split_first().ok_or(HELP)?;
     let p = sub(id)?;
@@ -2697,6 +2722,9 @@ pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Res
 /// A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
 /// ponytail: it stops mistakes and shortcuts, not an agent that sets out to get around it (docs/commands.md, Factory).
 pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: &asks::Reply) -> Result<(), String> {
+    if p.agent == "claude" && matches!(a.text.as_str(), "Trust this folder?" | "Trust this repository?") {
+        return Err("Review startup trust yourself with mallee sub trust. Nothing was sent.".into());
+    }
     if asks::manual_only(a) { return Err("Only the person can answer this in the agent's terminal. Nothing was sent.".into()); }
     if of_a_run(p)? { return Err("An agent of a factory run asks this. Only the person can answer it, in mallee: open the Inbox. Nothing was sent.".into()); }
     if !asks_for_plan(p, a, request) { return Ok(()); }
@@ -2749,6 +2777,23 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
     answer_as(p, a, request, reply, None)
 }
 
+// Claude can name its first conversation between the trust answer and the held task.
+fn first_session(before: &mux::Pane, after: &mux::Pane) -> bool {
+    before.agent == "claude" && before.pid != 0 && before.conversation().is_empty()
+        && !after.conversation().is_empty() && before.same_process(after)
+}
+
+#[test]
+fn trust_only_follows_the_same_process_to_its_first_session() {
+    let p = mux::Pane { pid: 123, agent: "claude".into(), ..Default::default() };
+    let named = mux::Pane { agent_session: "new".into(), ..p.clone() };
+    assert!(first_session(&p, &named));
+    assert!(!p.same_recipient(&named));
+    assert!(!first_session(&p, &mux::Pane { pid: 124, ..named.clone() }));
+    assert!(!first_session(&p, &mux::Pane { worktree: "another".into(), ..named.clone() }));
+    assert!(!first_session(&named, &mux::Pane { agent_session: "other".into(), ..named.clone() }));
+}
+
 fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply, asked: asks::Asked) -> Result<String, String> {
     p.current(&mux::all_panes())?;
     if let Some(request) = request {
@@ -2770,6 +2815,10 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
     }
     if !p.stream.is_empty() { return Err("Check the agent’s current request.".into()); }
     asks::reply_for(&p.id, &p.agent, a, &reply, asked)?;
+    if p.agent == "claude" && matches!(a.text.as_str(), "Trust this repository?" | "Trust this folder?")
+        && reply == asks::Reply::Choices(vec![1]) && asks::claude_folder(a, p.folder()) {
+        return Ok("Trust declined. No task sent.".into());
+    }
     // a task held back while it asked goes in now, once it is ready for it
     let pending = tag(&p.id, "pending");
     if !pending.is_empty() {
@@ -2778,6 +2827,9 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
             return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
+        let panes = mux::try_all_panes()?;
+        let p = panes.iter().find(|next| first_session(p, next) && asks::claude_folder(a, p.folder())
+            && tag(&p.id, "sent").is_empty()).unwrap_or(p);
         give_held(p, &pending).map_err(|e| after_answer(asks::taken(&p.id), ANSWER_WENT, "Its task was not sent yet.", e))?;
         return Ok(format!("{} {} answered{}; mallee sub wait {}", p.name, p.agent, if tag(&p.id, "pending").is_empty() { ", and given its task" } else { "" }, p.name));
     }
@@ -2875,6 +2927,9 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     // settles it; a permission, only the person
     if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
     if asks::manual_only(a) { return format!("{}\n{}\nanswer it (only the person can): in the agent's terminal", a.text, opts.join("\n")); }
+    if p.agent == "claude" && asks::claude_folder(a, p.folder()) {
+        return format!("{}\n{}\nReview in this checkout with mallee sub trust {target}", a.drawn, opts.join("\n"));
+    }
     let plan = asks_for_plan(p, a, request);
     let who = if request.is_some() && plan && a.options.len() == 1 { "a plan: no yes can be said from mallee. You can send it back" }
         else if request.is_some() && a.options == ["No"] { "send it back" }

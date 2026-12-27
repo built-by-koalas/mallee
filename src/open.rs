@@ -207,7 +207,8 @@ impl Opened {
             && asks::claude_folder(a, folder) && mux::cwd(&s.pane()) == folder {
             asks["whole"] = json!(true);
             asks["deny"] = json!(1);
-            asks["why"] = json!("Files here can run code without asking.");
+            asks["why"] = if a.text == "Trust this repository?" { json!(a.drawn) }
+                else { json!("Files here can run code without asking.") };
             return;
         }
         // `reply` would refuse a yes, so none is offered (claude's cut box is told by its transcript)

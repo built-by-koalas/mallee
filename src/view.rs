@@ -422,7 +422,7 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
             };
             crate::types::Asks { text, ..a.clone() }
         });
-        let trust = (app.session.runs() == "claude" && a.text == "Trust this folder?" && !a.drawn.is_empty())
+        let trust = (app.session.runs() == "claude" && matches!(a.text.as_str(), "Trust this folder?" | "Trust this repository?") && !a.drawn.is_empty())
             .then(|| crate::types::Asks { text: a.drawn.clone(), ..a.clone() });
         let mut rows = question_body(&app.question, plan.as_ref().or(wired.as_ref()).or(trust.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
         let text = question_text(&rows);
