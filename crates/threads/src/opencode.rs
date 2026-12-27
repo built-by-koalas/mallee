@@ -218,6 +218,10 @@ fn just(at: u64, now: u64) -> bool {
 
 /// Every session opencode has, subagents' left out.
 fn sessions() -> Vec<Session> {
+    sessions_for(false)
+}
+
+fn sessions_for(polling: bool) -> Vec<Session> {
     let data = data();
     if !data.is_dir() {
         return vec![]; // opencode has kept nothing here: it is not started to say so
@@ -253,15 +257,32 @@ fn sessions() -> Vec<Session> {
     if let Some(a) = shared_answer().filter(|a| a.will_do(&of, &now)) {
         return asked.insert(a).all.clone();
     }
-    let at = now_ms();
-    let (all, whole) = ask_all();
-    if !whole {
-        FAILED.store(now_ms(), Relaxed);
-        return last(&asked).or_else(|| theirs.map(|a| a.all)).unwrap_or(all);
+    let previous = last(&asked).or_else(|| theirs.map(|a| a.all));
+    let refresh = move || {
+        let at = now_ms();
+        let (all, whole) = ask_all();
+        if !whole {
+            FAILED.store(now_ms(), Relaxed);
+            return Err(all);
+        }
+        let answer = Asked { at, of, written: settled(now, at), all };
+        let _ = save_cache(&shared(), &answer);
+        Ok(answer)
+    };
+    if polling {
+        // Keep the cross-process lock until the complete answer is ready for the next frame.
+        std::thread::spawn(move || {
+            let _lock = lock;
+            if let Ok(answer) = refresh() && let Ok(mut slot) = ASKED.lock() {
+                *slot = Some(answer);
+            }
+        });
+        return previous.unwrap_or_default();
     }
-    let said = Asked { at, of, written: settled(now, at), all };
-    let _ = save_cache(&shared(), &said);
-    asked.insert(said).all.clone()
+    match refresh() {
+        Ok(answer) => asked.insert(answer).all.clone(),
+        Err(partial) => previous.unwrap_or(partial),
+    }
 }
 
 /// The list as opencode gives it, a page at a time, and whether it gave all of it.
@@ -433,8 +454,12 @@ pub(crate) fn begun(id: &str) -> Option<i64> {
 }
 
 pub fn list(cwds: &[String]) -> Vec<Conversation> {
+    list_for(cwds, false)
+}
+
+pub(super) fn list_for(cwds: &[String], polling: bool) -> Vec<Conversation> {
     // a subagent's session is its parent's, not a conversation of its own
-    let mine: Vec<Session> = sessions().into_iter().filter(|s| s.parent.is_empty() && cwds.contains(&s.cwd)).collect();
+    let mine: Vec<Session> = sessions_for(polling).into_iter().filter(|s| s.parent.is_empty() && cwds.contains(&s.cwd)).collect();
     // Keep the millisecond stamp: multiple replies can land in the same second.
     let key = |s: &Session| format!("opencode:{}", s.id);
     let stamp = |s: &Session| s.times.into_iter().max().unwrap_or_default();

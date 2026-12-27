@@ -133,6 +133,7 @@ impl App {
         self.frame.picker = None;
         self.frame.right = false;
         match opens {
+            Opens::Agent { provider } => self.open_draft(self.checkout().to_string_lossy().into_owned(), false, Some(provider)),
             Opens::Tab { tab: Tab::Page { page } } => match page {
                 Page::Worktrees => self.leader_key('p'),
                 Page::Agents => self.leader_key('l'),

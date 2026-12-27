@@ -121,6 +121,10 @@ impl App {
         if !self.leave_page() {
             return;
         }
+        self.open_draft(dir, own, None);
+    }
+
+    pub(super) fn open_draft(&mut self, dir: String, own: bool, provider: Option<String>) {
         let Ok(key) = getrandom::u64() else {
             self.session.note = "Could not create a new tab.".into();
             return;
@@ -130,8 +134,8 @@ impl App {
         self.frame.cursor = None;
         self.tabs.typing = None;
         self.frame.opening = Some(id.clone());
-        self.frame.drafts.insert(id.clone(), Draft { own, ..Default::default() });
-        self.request_frame(Request::Change(Action::Open { tab: Tab::Begin { id, project: Some(dir), provider: None } }));
+        self.frame.drafts.insert(id.clone(), Draft { own, project: dir.clone(), ..Default::default() });
+        self.request_frame(Request::Change(Action::Open { tab: Tab::Begin { id, project: Some(dir), provider } }));
     }
 
     pub(super) fn begin_tick(&mut self) {
@@ -147,7 +151,7 @@ impl App {
             self.frame.opening = None;
         }
         let d = drafts.entry(id.clone()).or_default();
-        if d.project.is_empty() {
+        if d.agent.is_empty() {
             let root = project.as_deref().unwrap_or(&worker.checkout);
             d.project = if root.starts_with('@') { root.to_owned() } else { data
                 .rows
@@ -277,6 +281,7 @@ impl App {
         let Some(d) = self.frame.drafts.get_mut(&id) else {
             return true;
         };
+        self.session.dirty = true;
         if d.sending {
             return true;
         }
@@ -339,6 +344,7 @@ impl App {
                     return true;
                 }
                 let Some(place) = d.places.as_ref().and_then(|c| c.choices.get(d.place)) else {
+                    if d.message.is_empty() { d.message = "Not sent. Loading agent and checkout… Press Enter again when ready.".into(); }
                     return true;
                 };
                 if let Some(why) = &place.blocked {

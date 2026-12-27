@@ -363,7 +363,7 @@ impl Backend {
         }
         if p.left.panes.is_empty() && dir.is_dir() {
             if let Some(h) = heads
-                .get_or_insert_with(|| readers::list_all(&roots))
+                .get_or_insert_with(|| readers::list_for_window(&roots, self.polling_window))
                 .iter()
                 .filter(|h| h.cwd == cwd)
                 .max_by_key(|h| h.active)

@@ -1162,7 +1162,7 @@ struct App {
     picking: bool,
     refresh_projects: Sender<()>,
     /// the checkout, the thread in it, and the review it opens on, by its name
-    switch_to: Option<(PathBuf, Option<String>, Option<String>)>,
+    switch_to: Option<(PathBuf, Option<ThreadTarget>, Option<String>)>,
     /// the reviews here as last seen (their files' times), so one an agent opens or changes shows
     reviews_seen: Option<(PathBuf, std::collections::HashMap<String, std::time::SystemTime>)>,
     /// The commit each review was last opened at: a put-away one opened again (its head moved) shows again.
@@ -2480,11 +2480,12 @@ impl App {
     }
 
     /// Prefer the existing host tab, including a shell-first checkout. A named thread must match exactly.
-    fn open_checkout(&mut self, path: PathBuf, thread: Option<String>) { self.open_checkout_at(path, thread, None); }
+    fn open_checkout(&mut self, path: PathBuf, thread: Option<String>) { self.open_checkout_at(path, thread.map(|id| ThreadTarget { id, agent: None }), None); }
 
     /// On a review of that checkout, by its name: a window of its own then, as one already open there shows what it
     /// shows.
-    fn open_checkout_at(&mut self, path: PathBuf, thread: Option<String>, review: Option<String>) {
+    fn open_checkout_at(&mut self, path: PathBuf, target: Option<ThreadTarget>, review: Option<String>) {
+        let thread = target.as_ref().map(|t| t.id.clone());
         // (picked in a window of its own, a folder is opened there, whatever else shows it)
         let anew = self.picking && thread.is_none();
         if path == self.session.root && thread.is_none() && !anew {
@@ -2540,7 +2541,7 @@ impl App {
             // Preserve a live conversation and any siblings. Reuse an empty home.
             self.host_panes.borrow_mut().0 = None;
             if !hosted || self.session.home() && self.host_panes().is_empty() && self.review.is_none() {
-                self.switch_to = Some((path, thread, review));
+                self.switch_to = Some((path, target, review));
             } else {
                 let exe = match mallee::executable() {
                     Ok(exe) => exe,
@@ -8313,6 +8314,11 @@ struct Args {
     pick: Option<String>,
 }
 
+struct ThreadTarget {
+    id: String,
+    agent: Option<String>,
+}
+
 fn args() -> Result<Args, String> {
     let mut a = Args { dash: false, agent: None, model: None, effort: None, say: None, thread: None, review: None, new: false, here: false, pick: None };
     let mut it = std::env::args().skip(1);
@@ -9329,7 +9335,13 @@ fn run() -> Result<(), String> {
         } else {
             cmd.current_dir(path).arg("--here");
         }
-        if let Some(id) = thread { cmd.args(["--thread", &id]); }
+        if let Some(target) = thread {
+            // Begin already identified the provider. Don't wait for unrelated agents' histories.
+            if let Some(agent) = target.agent.filter(|a| mallee::agents::AGENTS.contains(&a.as_str())) {
+                cmd.arg(agent);
+            }
+            cmd.args(["--thread", &target.id]);
+        }
         if let Some(slug) = review { cmd.args(["--review", &slug]); }
         let why = cmd.exec();
         let _ = ratatui::crossterm::terminal::disable_raw_mode();

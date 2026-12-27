@@ -193,6 +193,11 @@ impl Backend {
         Ok((c.rows, c.machines))
     }
     /// Poll once per frame so the inbox, notices and sidebar describe the same activity.
+    pub fn polling_window(root: &Path) -> Result<Self> {
+        let mut backend = Self::open(root)?;
+        backend.polling_window = true;
+        Ok(backend)
+    }
     pub fn window_state(&mut self) -> Result<WindowState> {
         let c = self.window_catalog()?;
         Ok(WindowState {
@@ -228,7 +233,7 @@ impl Backend {
             }
             bg.history.clone()
         } else {
-            readers::list_all(&paths)
+            readers::list_for_window(&paths, self.polling_window)
         };
         let local = home::sidebar(&sources, conversations);
         let known=mallee_machines::machines::Store::mallee().all().unwrap_or_default();

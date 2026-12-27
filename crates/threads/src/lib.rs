@@ -102,11 +102,15 @@ fn homes_in(agent: &str, config: &Path, set: Option<PathBuf>) -> Vec<(String, Pa
 pub const AGENTS: &[&str] = &["claude", "codex", "pi", "opencode", "agy", "grok"];
 
 pub fn list(agent: &str, cwds: &[String]) -> Vec<Conversation> {
+    list_for(agent, cwds, false)
+}
+
+fn list_for(agent: &str, cwds: &[String], polling: bool) -> Vec<Conversation> {
     let mut all = match agent {
         "claude" => claude::list(cwds),
         "codex" => codex::list(cwds),
         "pi" => pi::list(cwds),
-        "opencode" => opencode::list(cwds),
+        "opencode" => opencode::list_for(cwds, polling),
         "agy" => agy::list(cwds),
         "grok" => grok::list(cwds),
         _ => vec![],
@@ -141,9 +145,14 @@ pub fn find(agent: Option<&str>, cwds: &[String], id: &str) -> Option<Conversati
 
 /// Every agent's conversations in these folders, newest first.
 pub fn list_all(cwds: &[String]) -> Vec<Conversation> {
+    list_for_window(cwds, false)
+}
+
+/// Polling windows can show the last complete OpenCode index while it refreshes.
+pub fn list_for_window(cwds: &[String], polling: bool) -> Vec<Conversation> {
     // each agent's side by side: each reads its own folders
     let mut all: Vec<Conversation> = std::thread::scope(|s| {
-        let asked: Vec<_> = AGENTS.iter().map(|a| s.spawn(move || list(a, cwds))).collect();
+        let asked: Vec<_> = AGENTS.iter().map(|a| s.spawn(move || list_for(a, cwds, polling))).collect();
         asked.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     });
     all.sort_by(|a, b| b.active.cmp(&a.active));

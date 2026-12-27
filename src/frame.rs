@@ -84,7 +84,7 @@ impl Worker {
         let (updates, receive) = mpsc::channel();
         let root = checkout.clone();
         std::thread::spawn(move || {
-            let mut backend = match Backend::open(std::path::Path::new(&root)) {
+            let mut backend = match Backend::polling_window(std::path::Path::new(&root)) {
                 Ok(b) => b,
                 Err(e) => {
                     let _ = updates.send((false, Err(e)));
@@ -554,7 +554,8 @@ impl App {
                         if t.cwd != self.checkout().to_string_lossy()
                             || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent)
                         {
-                            self.open_checkout(t.cwd.into(), Some(t.id));
+                            let target = crate::ThreadTarget { id: t.id, agent: Some(t.agent) };
+                            self.open_checkout_at(t.cwd.into(), Some(target), None);
                             continue;
                         }
                     }
@@ -1842,6 +1843,8 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
     let Rect { x, y, width: w, height: h } = area;
     if front && app.frame.picker.as_ref().is_some_and(|p| !p.right) {
         picker::draw(&mut app.frame, f, area);
+    } else if front && let Some(id) = app.frame.opening.clone() {
+        begin::draw(app, f, area, &id, front);
     } else if tab.is_none() && front && let Some(action) = app.first_action() {
         let (title, words, label) = match action {
             Target::InstallHelp if app.frame.install_help => ("Get an agent",

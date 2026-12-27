@@ -98,6 +98,42 @@ def play():
         screen.close()
 
 
+def quick_draft():
+    ui.make_home()
+    ui.frame_settings_file()
+    (ui.HOME / "config/mallee/projects").write_text(f"{ui.SHOP}\n")
+    (ui.HOME / "data/opencode").mkdir(parents=True, exist_ok=True)
+    slow = ui.HOME / "bin/opencode"
+    slow.write_text("""#!/bin/sh
+[ "$1" = api ] || exit 1
+touch "$HOME/reading"
+for i in $(seq 1 150); do [ -f "$HOME/release" ] && break; sleep .1; done
+echo '{"data":[]}'
+""")
+    slow.chmod(0o700)
+    screen = ui.Screen(ui.SHOP, "claude")
+    try:
+        screen.wait("PROJECTS", secs=5)
+        screen.keys("C-q", "c")
+        screen.wait("Another agent", secs=4)
+        screen.keys("lit:codex")
+        screen.wait("Another agent", secs=3)
+        # One input burst, without the fixture's usual pause between keys.
+        ui.tmux("send-keys", "-t", screen.name, "Enter", "quick-draft")
+        screen.wait("quick-draft", secs=2)
+        text = screen.wait("In the folder itself", secs=3)
+        assert text.count("quick-draft") == 1 and "Talk to koala" not in text, text
+        assert "codex" in next(row for row in text.splitlines() if "In the folder itself" in row), text
+        assert (ui.HOME / "reading").exists()
+        (ui.HOME / "release").touch()
+        screen.keys("BSpace", "lit:X")
+        screen.wait("quick-drafX", secs=2)
+        print("The selected agent keeps immediate typing while OpenCode is busy")
+    finally:
+        (ui.HOME / "release").touch()
+        screen.close()
+
+
 def cold_start():
     ui.make_home()
     ui.frame_settings_file()
@@ -141,7 +177,12 @@ def cold_start():
 if __name__ == "__main__":
     with ui.TEMP:
         try:
-            (cold_start if sys.argv[2:] == ["cold-start"] else play)()
+            if sys.argv[2:] == ["quick-draft"]:
+                quick_draft()
+            elif sys.argv[2:] == ["cold-start"]:
+                cold_start()
+            else:
+                play()
         finally:
             for socket in [*ui.ROOT.glob("tmux-*/mallee-ui-*"), *ui.ROOT.rglob("pty-*"), ui.SOCK, ui.HOME / "private.sock"]:
                 if socket.is_socket():
