@@ -307,6 +307,8 @@ function clicked(e) {
   const pin = e.target.closest('.pin'), label = e.target.closest('.frame .name');
   if (tool === 'pan') return;
   // a frame's name picks the frame
+  if (!cur && ['frame','text','comment'].includes(tool)) return toast('Open a design first. An agent can create one with HTML and CSS.');
+  if (tool === 'frame') return toast('Drag to draw a frame.');
   if (!pin && tool === 'select') return pick(label ? whole(label.closest('.frame')) : hit(e));
   if (!pin && tool === 'text') return editText(hit(e));
   if (!pin && tool !== 'comment') return;
@@ -423,7 +425,7 @@ $('#copy').onclick = copy;
 let textSaving = false, carried = null;
 function editText(h) {
   world.querySelector('.edit')?.blur();
-  if (!h) return;
+  if (!h || !h.node.textContent.trim()) return toast('Click existing text to edit it. Add new text in the design HTML.');
   if (textSaving) return toast('Saving your last edit: click again in a moment');
   if (h.node.children.length || NO_TEXT.test(h.tags.at(-1) || '')) return toast('Only an element holding text alone is edited here: click the text itself');
   const { ta, was } = textField(h), o = { ...h, at: slug };
@@ -479,14 +481,18 @@ function nameFrame(f) {
   while (taken.has(`frame-${n}`)) n++;
   const a = document.createElement('div'), o = { at: slug, base: cur.design.version };
   a.className = 'ask';
-  a.innerHTML = `<b>New frame</b> <span style="color:var(--faint)">${f.width} × ${f.height}</span><input value="frame-${n}" spellcheck="false"><div class="acts"><button class="go" data-add>Add</button><button data-drop>Cancel</button></div>`;
+  a.innerHTML = `<b>New frame</b> <span style="color:var(--faint)">${f.width} × ${f.height}</span><input value="frame-${n}" spellcheck="false"><small role="alert"></small><div class="acts"><button class="go" data-add>Add</button><button data-drop>Cancel</button></div>`;
 
   const box = world.querySelector(':scope > .draft'), close = () => { a.remove(); box?.remove(); };
   const add = async () => {
     // once: Add or Cancel do nothing while it is sent, and no other frame is drawn
     if (adding) return;
-    adding = a.inert = true;
     const name = a.querySelector('input').value.trim();
+    const error = a.querySelector('[role=alert]');
+    if (!/^[a-zA-Z0-9_-]+$/.test(name)) return error.textContent = 'Use one word with letters, numbers, - or _.';
+    if (taken.has(name)) return error.textContent = 'A frame already has this name.';
+    error.textContent = '';
+    adding = a.inert = true;
     try { await api('/api/design/frame', { slug: o.at, name, ...f, base: o.base }); }
     catch (err) { a.inert = false; return toast(err.status === 409 ? 'The design changed meanwhile: draw it again' : err.message); }
     finally { adding = false; }

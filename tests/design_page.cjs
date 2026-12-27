@@ -25,13 +25,13 @@ settings  400x300 at 900,100
 async function canvas(t, html = DESIGN('Welcome'), drawn = 2) {
   const binary = resolve(process.argv[2]);
   const cwd = mkdtempSync(join(tmpdir(), 'mallee-design-'));
-  const opts = { cwd, env: { PATH: process.env.PATH, HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
+  const opts = { cwd, env: { PATH: process.env.PATH, TMUX_TMPDIR: cwd, MALLEE_MUX_TMUX_SOCKET: join(cwd,"test.sock"), HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config') } };
   execFileSync('git', ['init', '-q'], opts);
   const file = execFileSync(binary, ['design', 'path', 'app/home'], opts).toString().trim();
   const save = html => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, html); };
   save(html);
   execFileSync(binary, ['design', 'list'], opts); // taken in: version 1
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({channel: process.env.MALLEE_CHROME_CHANNEL});
   const server = spawn(binary, ['design', 'open', 'app/home', '--no-browser'], { ...opts, stdio: ['ignore', 'pipe', 'inherit'] });
   t.after(async () => {
     server.kill();
@@ -313,7 +313,7 @@ test('frame: drag a box on the canvas, name it, and it is a frame of the design'
   assert.equal(await input.inputValue(), 'frame-1');
   await input.fill('two words');
   await page.keyboard.press('Enter');
-  await page.locator('.toast', { hasText: 'one word' }).waitFor();
+  await page.locator('.ask [role=alert]', { hasText: 'one word' }).waitFor();
   await input.fill('card');
   await page.keyboard.press('Enter');
   const card = page.locator('.frame[data-name="card"]');

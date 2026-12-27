@@ -578,7 +578,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, tab: &Tab, front: bool
         let mut last = None;
         for (i, item) in list.iter().enumerate().skip(start) {
             if last != Some(item.here) {
-                let title = if item.here { "From this thread".into() } else { format!("Elsewhere in {}", d.name) };
+                let title = if item.here { "From this thread".into() } else { format!("Elsewhere in {} · shared across worktrees", d.name) };
                 line(f, x + 2, py, w - 4, &title, view::HOME_META);
                 py += 1;
                 last = Some(item.here);
