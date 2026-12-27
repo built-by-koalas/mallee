@@ -131,14 +131,21 @@ fn told(pane: &str, key: &str) -> Option<String> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum SetError {
+    Unchanged(String),
+    ModelOnly { model: String, why: String },
+}
+
 /// Another model, or effort, where its protocol offers it; "" leaves that one. Holds from its next turn.
-pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), String> {
+pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), SetError> {
+    use SetError::*;
     let dir = dir(pane);
     let wire = wire::at(&dir);
     let agent = labelled(pane, "mallee_agent");
     let [(_, base), (_, level)] = wire::model_and_effort(&agent, model, effort);
     if base != model && !effort.is_empty() && model != format!("{base}-{effort}") {
-        return Err("the model and effort disagree".into());
+        return Err(Unchanged("the model and effort disagree".into()));
     }
     let set = |kind, word: &str, label: &str| -> Result<(), String> {
         // The selected model can change which efforts the agent offers.
@@ -148,19 +155,20 @@ pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), Str
             .ok_or_else(|| format!("it offers no {label} {word}"))?;
         wire.set(&dir, &setting.id, &choice.value)
     };
-    if !base.is_empty() {
-        set(Kind::Model, base, "model")?;
-        self::label(pane, "mallee_model", base);
+    if !base.is_empty() { set(Kind::Model, base, "model").map_err(Unchanged)?; }
+    let mark = |name: &str, effort: &str| {
+        let _ = change(pane, false, |labels| {
+            if !name.is_empty() { labels.insert("mallee_model".into(), name.into()); }
+            if !level.is_empty() { labels.insert("mallee_effort".into(), effort.into()); }
+        });
+    };
+    if !level.is_empty() && let Err(why) = set(Kind::Effort, level, "effort") {
+        if base.is_empty() { return Err(Unchanged(why)); }
+        mark(base, "");
+        let why = format!("The agent accepted model {base} but could not confirm effort {level}: {why}");
+        return Err(ModelOnly { model: base.into(), why });
     }
-    if !level.is_empty() {
-        if let Err(why) = set(Kind::Effort, level, "effort") {
-            if base.is_empty() { return Err(why); }
-            self::label(pane, "mallee_effort", "");
-            return Err(format!("the agent accepted model {base} but could not confirm effort {level}: {why}"));
-        }
-        self::label(pane, "mallee_effort", level);
-    }
-    if base != model { self::label(pane, "mallee_model", model); }
+    mark(model, level);
     Ok(())
 }
 
@@ -649,11 +657,12 @@ mod tests {
         set_model(&id, "gemini-helium-medium", "medium").unwrap();
         assert_eq!(labelled(&id, "mallee_model"), "gemini-helium-medium");
         assert_eq!(labelled(&id, "mallee_effort"), "medium");
-        let why = set_model(&id, "gemini-4-neon-high", "").unwrap_err();
+        let Err(SetError::ModelOnly { model, why }) = set_model(&id, "gemini-4-neon-high", "") else { panic!("expected partial switch") };
+        assert_eq!(model, "gemini-4-neon");
         assert!(why.contains("accepted model gemini-4-neon") && why.contains("could not confirm effort high") && why.contains("high is unavailable"), "{why}");
         assert_eq!(labelled(&id, "mallee_model"), "gemini-4-neon");
         assert_eq!(labelled(&id, "mallee_effort"), "");
-        let why = set_model(&id, "gemini-helium-medium", "").unwrap_err();
+        let Err(SetError::ModelOnly { why, .. }) = set_model(&id, "gemini-helium-medium", "") else { panic!("expected partial switch") };
         assert!(why.contains("effort medium") && why.contains("low"), "{why}");
         assert_eq!(labelled(&id, "mallee_model"), "gemini-helium");
         assert_eq!(labelled(&id, "mallee_effort"), "");

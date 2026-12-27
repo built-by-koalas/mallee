@@ -1699,6 +1699,7 @@ mod tests {
             "gemini-4-carbon-high"
         );
         assert_eq!(crate::session::switch_effort_now("agy", "gemini-4-carbon-high", None, "low"), "high");
+        assert_eq!(crate::session::switch_effort_now("agy", "gemini-4-carbon-high", Some(""), "low"), "high");
         // Restore rules for the remaining door checks.
         std::fs::write(
             &agy_cfg,
@@ -1727,6 +1728,9 @@ mod tests {
         assert!(matches!(may_switch("claude", "fable", "", None), Err(No::Rule(_))));
         assert!(matches!(may_switch("claude", "unknown-shop", "", None), Err(No::NotOffered(_))));
         assert!(matches!(may_switch("agy", "gemini-4-carbon-low", "high", Some("gemini-4-carbon-low")), Err(No::Rule(_))));
+        let pane = crate::mux::Pane { id: "w-123456".into(), agent: "agy".into(), model: "gemini-4-carbon-low".into(), ..Default::default() };
+        let (why, _) = crate::sub::switch_model(&pane, "agy", "gemini-4-carbon-high", false);
+        assert!(why.contains("never"), "{why}");
         // b-factory conditions: choice_no round-trips through may_switch (agy full id included);
         // own model passes even when absent from the list, stopped only by "never".
         let agy_cache = root.join("cache/mallee/driver");

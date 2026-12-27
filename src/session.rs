@@ -4539,8 +4539,15 @@ impl Session {
         let pane = self.pane();
         if crate::wired::is(&pane) {
             let (model, level) = self.allowed(model, effort)?;
-            crate::wired::set_model(&pane, &model, effort.unwrap_or("")).map_err(|e| Unsupported(format!("Not switched: {e}")))?;
-            (self.model, self.effort, self.dirty) = (model, level, true);
+            use crate::wired::SetError::*;
+            match crate::wired::set_model(&pane, &model, effort.unwrap_or("")) {
+                Ok(()) => (self.model, self.effort, self.dirty) = (model, level, true),
+                Err(Unchanged(why)) => return Err(Unsupported(format!("Not switched: {why}"))),
+                Err(ModelOnly { model, why }) => {
+                    (self.model, self.effort, self.dirty) = (model, String::new(), true);
+                    return Err(Failed(why));
+                }
+            }
             self.note = format!("{} is on {} from its next turn", self.agent, self.model);
             return Ok(Switch::Next);
         }
@@ -5334,14 +5341,10 @@ impl Session {
 /// Effective effort after picking or switching a model: for `agy`, when no effort was named,
 /// keep the id's own ending rather than carrying an older effort beside it.
 pub fn switch_effort_now(agent: &str, model: &str, effort: Option<&str>, current_effort: &str) -> String {
-    if agent == "agy" {
-        effort
-            .map(String::from)
-            .or_else(|| agents::split_agy_effort(model).map(|(_, e)| e.to_string()))
-            .unwrap_or_else(|| current_effort.to_string())
-    } else {
-        effort.map_or_else(|| current_effort.to_string(), String::from)
+    if agent == "agy" && let Some((_, level)) = agents::split_agy_effort(model) {
+        return effort.filter(|e| !e.is_empty()).unwrap_or(level).into();
     }
+    effort.unwrap_or(current_effort).into()
 }
 
 /// A row of the agents column (⌃S, design SA2): an agent of this place (its tab), or a subagent the

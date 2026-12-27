@@ -752,11 +752,6 @@ pub fn switch_selected(shown: &mux::Pane, agent: &str, model: &str) -> String {
     }
     if let Some((why, _)) = crate::acts::at_limit(agent, "", model) { return format!("not changed: {why}"); }
     if p.agent == agent && same_model(agent, model, &model_now(p)) { return "already on this model".into(); }
-    if p.agent == agent && crate::wired::is(&p.id)
-        && let Err(why) = crate::models::may_switch(agent, model, "", Some(&p.model))
-    {
-        return format!("not changed: {why}");
-    }
     switch_model(p, agent, model, false).0
 }
 
@@ -766,9 +761,13 @@ pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str, fresh: bool)
     let here = |said: &str| (said.to_string(), p.id.clone());
     let not = |why: String| here(&format!("not changed: {}", why.strip_prefix("Not switched: ").unwrap_or(&why)));
     if !fresh && p.agent == agent && crate::wired::is(&p.id) {
-        return match crate::halt::asked(&p.id).map(drop).and_then(|()| crate::wired::set_model(&p.id, model, "")) {
+        use crate::wired::SetError::*;
+        if let Err(why) = crate::halt::asked(&p.id) { return not(why); }
+        if let Err(why) = crate::models::may_switch(agent, model, "", Some(&p.model)) { return not(why.to_string()); }
+        return match crate::wired::set_model(&p.id, model, "") {
             Ok(()) => here("switched, from its next turn"),
-            Err(why) => not(why),
+            Err(Unchanged(why)) => not(why),
+            Err(ModelOnly { why, .. }) => here(&format!("partly changed: {why}")),
         };
     }
     let other = fresh || p.agent != agent;
