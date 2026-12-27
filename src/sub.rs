@@ -958,6 +958,8 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
             rules: wired_rules(&agent, &crate::memory::facts_here()), env, ..Default::default() };
         let name = Some(of("name")).filter(|n| !n.is_empty() && mux::try_all_panes().is_ok_and(|p| names::available(&p, n).is_ok())).unwrap_or_default();
         let pane = mux::open_wired(&cwd, &of("parent"), &name, start, who)?;
+        // A helper's working directory may be a sibling checkout. Its manager still owns the session.
+        if !of("parent").is_empty() && !of("space").is_empty() { mux::tag(&pane, "space", &of("space")); }
         crate::wired::carry(old, &crate::wired::dir(&pane), of("task"));
         for k in MOVES { if !of(k).is_empty() { mux::tag(&pane, k, &of(k)); } }
         mux::tag(&pane, "conv", &id);
@@ -2347,7 +2349,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         }
         Ok((pane, name, stream))
     }).map_err(|e| {
-        if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine)) }
+        if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine, &branch)) }
     })?;
     if !tag(&pane, "queued").is_empty() && let Err(e) = queue::wake(root) {
         let _ = writeln!(out, "Could not start the queue watcher ({e}). Use mallee sub wait {name} to deliver its task.");
@@ -2473,9 +2475,10 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
 pub fn end(root: &str, p: &mux::Pane) -> Result<String, String> {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
+    let expected = tag(&p.id, "branch");
     let ungiven = not_given(&p.id);
     end_agent(p).map_err(|e| format!("Not stopped: {} {e}", if p.name.is_empty() { &p.agent } else { &p.name }))?;
-    Ok(format!("{} {} stopped{}{ungiven}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine)))
+    Ok(format!("{} {} stopped{}{ungiven}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine, &expected)))
 }
 
 /// What git says in a folder, trimmed; "" when it fails.
@@ -2497,7 +2500,7 @@ fn sh(on: &str, line: &str) -> String {
 /// A stopped sub's worktree: taken away with its branch when the sub left nothing in it (no change,
 /// no commit since it began), else kept, and how to take its work said. `on`: its machine's ssh
 /// target, `machine` its name, both "" for one here.
-fn put_away(root: &str, wt: &str, base: &str, on: &str, machine: &str) -> String {
+fn put_away(root: &str, wt: &str, base: &str, on: &str, machine: &str, expected: &str) -> String {
     if wt.is_empty() {
         return String::new();
     }
@@ -2514,10 +2517,19 @@ fn put_away(root: &str, wt: &str, base: &str, on: &str, machine: &str) -> String
     if !on.is_empty() {
         return format!("; its worktree {at} had nothing in it: mallee worktree remove there takes it away");
     }
-    if let Err(e) = mallee_branches::Repo::open(std::path::Path::new(wt)).and_then(|r| r.remove(wt, true)) {
-        return format!("; its worktree {at} stays ({e})");
+    let remove = || -> Result<(), String> {
+        let preview = crate::removal::preview(root, wt)?;
+        if branch != expected || preview.branch.as_deref() != Some(expected) || preview.head != base {
+            return Err("branch or commit changed".into());
+        }
+        crate::removal::remove(root, wt, Some(&preview.stamp), false)?;
+        Ok(())
+    };
+    if let Err(e) = remove() { return format!("; its worktree {at} stays ({e})"); }
+    if !std::process::Command::new("git").current_dir(root)
+        .args(["update-ref","-d",&format!("refs/heads/{branch}"),base]).output().is_ok_and(|out| out.status.success()) {
+        return format!("; removed its empty worktree. Check branch {branch} before reusing it");
     }
-    git(root, &["branch", "-D", &branch]);
     format!("; its worktree had nothing in it, and is gone with branch {branch}")
 }
 
@@ -4306,9 +4318,10 @@ mod tests {
         let (empty, kept) = (empty.to_string_lossy().into_owned(), kept.to_string_lossy().into_owned());
         let base = git(&root_s, &["rev-parse", "HEAD"]);
         std::fs::write(top.join("shop.manly/wip"), "x").unwrap();
-        assert_eq!(put_away(&root_s, &empty, &base, "", ""), "; its worktree had nothing in it, and is gone with branch idle");
+        assert!(put_away(&root_s, &empty, &base, "", "", "another").contains("stays"));
+        assert_eq!(put_away(&root_s, &empty, &base, "", "", "idle"), "; its worktree had nothing in it, and is gone with branch idle");
         assert!(!std::path::Path::new(&empty).exists() && git(&root_s, &["branch", "--list", "idle"]).is_empty());
-        assert!(put_away(&root_s, &kept, &base, "", "").contains("stays, its work in it (0 commits on busy, changes not committed)"));
+        assert!(put_away(&root_s, &kept, &base, "", "", "busy").contains("stays, its work in it (0 commits on busy, changes not committed)"));
         assert_eq!(repo.worktrees().unwrap().iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["shop", "manly"]);
         let _ = std::fs::remove_dir_all(&top);
     }
