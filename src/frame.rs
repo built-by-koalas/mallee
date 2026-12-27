@@ -563,11 +563,14 @@ impl App {
                     begin::Destination::Remote(Err(e)) => self.session.note = format!("Started. Check Machines before retrying. {e}"),
                     begin::Destination::Local(t) => {
                         if t.cwd != self.checkout().to_string_lossy()
-                            || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent)
+                            || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
                         {
                             let target = crate::ThreadTarget { id: t.id, agent: Some(t.agent) };
                             self.open_checkout_at(t.cwd.into(), Some(target), None);
                             continue;
+                        }
+                        if matches!(current(&data.panes.left), Some(Tab::Thread(key)) if key == &t) {
+                            self.frame.pending_thread = Some(t);
                         }
                     }
                 }
@@ -749,6 +752,7 @@ impl App {
         let side = if right { &data.panes.right } else { &data.panes.left };
         let Some(p) = side.panes.get(index) else { return };
         let tab = p.tabs[p.current as usize].clone();
+        let composer = !right && self.frame.fresh && index == side.front as usize;
         self.frame.zoom = false;
         self.frame.cursor = None;
         self.tabs.typing = None;
@@ -758,6 +762,8 @@ impl App {
                 return;
             }
             self.frame.right = false;
+            // Focusing the composer must not activate the saved tab behind it.
+            if composer { return; }
         }
         if matches!(tab, Tab::Chooser | Tab::Begin { .. } | Tab::Step { .. } | Tab::Setup { .. }) {
             self.request_frame(Request::Change(Action::Open { tab }));

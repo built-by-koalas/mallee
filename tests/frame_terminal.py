@@ -20,6 +20,11 @@ def play():
     try:
         header = fresh.wait("PROJECTS", secs=8).splitlines()[0]
         assert "New thread" in header and "Main checkout check" in header, header
+        fresh.keys("lit:unsent-qa", "C-q", "e", "End", "Up", "Enter")
+        fresh.wait("This Mac", secs=8)
+        fresh.keys("C-q", "h")
+        screen_text = fresh.wait("unsent-qa", secs=8)
+        assert "New thread" in screen_text.splitlines()[0] and "Main only" not in screen_text, screen_text
         fresh.keys("C-q", "1")
         fresh.wait("Main only", secs=8)
         newer = ui.Thread(ui.SHOP, "b2b3c4d5-other", "Second window")
