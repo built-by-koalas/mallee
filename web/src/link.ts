@@ -198,6 +198,12 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
         wake();
       },
       async ask<M extends Method>(method: M, params: Calls[M]["params"], once?: string): Promise<Told<M>> {
+        // Let a read-only hook refresh span a brief reconnect. Never queue approval here.
+        if (method === "codex_hooks") {
+          for (let i = 0; i < AGAIN && stream === undefined && !rests && !signal?.aborted; i++) {
+            await new Promise((done) => setTimeout(done, 500));
+          }
+        }
         if (stream === undefined) return { error: "Not connected. Nothing was sent.", code: "stream" };
         let on = stream;
         // (asked again on another stream, what is for the open thread waits until that is open there too: else mallee says that its agent is gone)

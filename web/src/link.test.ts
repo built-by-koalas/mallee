@@ -213,3 +213,28 @@ test("a message repeated after the line was lost waits until its thread is open 
     t.mock.timers.reset();
   }
 });
+
+test("hook inventory waits for the connection, approval never queues", async (t) => {
+  Object.assign(globalThis, { addEventListener: () => {}, document: { hidden: false, addEventListener: () => {} } });
+  const calls: string[] = [];
+  const stop = new AbortController();
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    if (path === "/api/stream") return new Response(new ReadableStream({
+      start(to) {
+        to.enqueue(new TextEncoder().encode('{"event":"hello","stream":"ready","host":"h","version":"0"}\n'));
+        stop.signal.addEventListener("abort", () => to.close());
+      },
+    }));
+    calls.push(String(init.body));
+    return new Response('{"result":[]}');
+  });
+  const link = connect(["key"], () => "tab", () => {}, stop.signal)({ line() {}, status() {} });
+  const scope = { machine: "mac", project: "/tmp/shop" };
+  const hooks = link.ask("codex_hooks", scope);
+  const approval = link.ask("codex_hook_approve", { ...scope, hook: { key: "k", currentHash: "a" } });
+  assert.deepEqual(await approval, { error: "Not connected. Nothing was sent.", code: "stream" });
+  assert.deepEqual(await hooks, { result: [] });
+  stop.abort();
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!, /"stream":"ready","method":"codex_hooks"/);
+});
