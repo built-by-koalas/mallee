@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub struct Task {
     pub n: u32,
     pub what: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<u32>,
     /// the sub that has it (s25), "" while it waits to be taken
     pub by: String,
     /// Its name at assignment, for a sub that has since stopped.
@@ -118,9 +120,16 @@ pub fn said(tasks: &[Task], panes: &[Pane]) -> String {
 
 /// Adds a task; its number.
 pub fn add(file: &Path, what: &str) -> Result<u32, String> {
+    add_after(file, what, None)
+}
+
+pub(crate) fn add_after(file: &Path, what: &str, after: Option<u32>) -> Result<u32, String> {
     let mut tasks = checked(file)?;
+    if let Some(id) = after && !tasks.iter().any(|t| t.n == id) {
+        return Err(format!("No prerequisite task {id}"));
+    }
     let n = tasks.iter().map(|t| t.n).max().unwrap_or(0) + 1;
-    tasks.push(Task { n, what: what.to_string(), ..Task::default() });
+    tasks.push(Task { n, after, what: what.to_string(), ..Task::default() });
     write(file, &tasks)?;
     Ok(n)
 }
@@ -128,10 +137,12 @@ pub fn add(file: &Path, what: &str) -> Result<u32, String> {
 /// Gives task n (the first to do, with none) to a sub; the task.
 pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Task, String> {
     let mut tasks = checked(file)?;
-    let t = match n {
-        Some(n) => tasks.iter_mut().find(|t| t.n == n).ok_or(format!("no task {n} on the board"))?,
-        None => tasks.iter_mut().find(|t| t.by.is_empty() && !t.done).ok_or("nothing on the board waits to be taken")?,
+    let i = match n {
+        Some(n) => tasks.iter().position(|t| t.n == n).ok_or(format!("no task {n} on the board"))?,
+        None => tasks.iter().position(|t| t.by.is_empty() && !t.done && ready(&tasks, t).is_ok()).ok_or("nothing on the board is ready")?,
     };
+    ready(&tasks, &tasks[i])?;
+    let t = &mut tasks[i];
     if t.done {
         return Err(format!("task {} is done already", t.n));
     }
@@ -189,10 +200,19 @@ pub(crate) fn handoff(files: &[PathBuf], old: &Pane, new: &Pane) -> Result<(), S
     Ok(())
 }
 
+fn ready(tasks: &[Task], task: &Task) -> Result<(), String> {
+    if let Some(id) = task.after && !tasks.iter().any(|t| t.n == id && t.done) {
+        return Err(format!("Task {} waits for task {id}",task.n));
+    }
+    Ok(())
+}
+
 /// Marks task n done, with what it came to.
 pub fn done(file: &Path, n: u32, came_to: &str) -> Result<Task, String> {
     let mut tasks = checked(file)?;
-    let t = tasks.iter_mut().find(|t| t.n == n).ok_or(format!("no task {n} on the board"))?;
+    let i = tasks.iter().position(|t| t.n == n).ok_or(format!("no task {n} on the board"))?;
+    ready(&tasks, &tasks[i])?;
+    let t = &mut tasks[i];
     t.end(crate::session::now());
     (t.done, t.came_to) = (true, came_to.to_string());
     let t = t.clone();
@@ -203,8 +223,11 @@ pub fn done(file: &Path, n: u32, came_to: &str) -> Result<Task, String> {
 /// Return a completed task to the unassigned list without erasing its history.
 pub(crate) fn reopen(file: &Path, n: u32) -> Result<Task, String> {
     let mut tasks = checked(file)?;
+    if tasks.iter().any(|t| t.after == Some(n) && (t.done || !t.by.is_empty())) {
+        return Err("Reopen or finish dependent work before reopening this prerequisite".into());
+    }
     let t = tasks.iter_mut().find(|t|t.n == n && t.done).ok_or("That task is no longer done.")?;
-    *t = Task { n, what: std::mem::take(&mut t.what), attempts: std::mem::take(&mut t.attempts), ..Default::default() };
+    *t = Task { n, after: t.after, what: std::mem::take(&mut t.what), attempts: std::mem::take(&mut t.attempts), ..Default::default() };
     let task = t.clone();
     write(file,&tasks)?;
     Ok(task)
@@ -284,4 +307,20 @@ mod tests {
         assert_eq!(tasks[0].by, "s25");
         std::fs::remove_file(&f).unwrap();
     }
+}
+
+#[test]
+fn dependency_survives_reopen_and_blocks_delivery_and_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("board");
+    assert!(add_after(&f, "cycle", Some(1)).is_err());
+    let a = add(&f, "prepare").unwrap();
+    let b = add_after(&f, "inspect", Some(a)).unwrap();
+    assert!(take(&f, Some(b), "you", &[]).is_err());
+    assert!(done(&f, b, "too soon").is_err());
+    done(&f, a, "ready").unwrap();
+    take(&f, Some(b), "you", &[]).unwrap();
+    done(&f, b, "verified").unwrap();
+    assert!(reopen(&f, a).is_err());
+    assert_eq!(reopen(&f, b).unwrap().after, Some(a));
 }

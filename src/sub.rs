@@ -1054,7 +1054,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let n = board::add(&f, what.trim())?;
             println!("task {n} is on the board; mallee sub board give {n} <name> hands it to a sub");
         }
-        "give" => {
+        "give" | "give-once" => {
             let (n, id) = (num(words.first()).ok_or(HELP)?, words.get(1).ok_or(HELP)?);
             // a sub that cannot be told is not given it (asked with no one waiting on the names)
             drop(claim);
@@ -1063,7 +1063,10 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
             crate::acts::may_ask(p)?;
-            let was = board::read(&f).into_iter().find(|t| t.n == n);
+            let was = board::checked(&f)?.into_iter().find(|t| t.n == n);
+            if cmd == "give-once" && was.as_ref().is_some_and(|t| !t.by.is_empty()) {
+                return Err(format!("Task {n} is already assigned. Check task_list before sending again."));
+            }
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
             remember_board(&p.id, root);
             drop(claim);

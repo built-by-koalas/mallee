@@ -11,6 +11,12 @@ struct Tool {
 
 const SETUP: &[&str] = &["agent", "model", "effort", "branch", "range"];
 const TOOLS: &[Tool] = &[
+    Tool { name: "task_list", help: "Read the durable task board, prerequisites, ownership and results.", required: &[], optional: &[] },
+    Tool { name: "task_add", help: "Save a task, optionally blocked on a prior task number.", required: &["task"], optional: &["after"] },
+    Tool { name: "task_assign", help: "Assign and deliver a ready task once to this helper. Check the board after lost delivery.", required: &["number", "helper"], optional: &[] },
+    Tool { name: "task_done", help: "Record the verified outcome of a task.", required: &["number", "result"], optional: &[] },
+    Tool { name: "task_reopen", help: "Return a finished task to the queue, keeping its history.", required: &["number"], optional: &[] },
+    Tool { name: "manager_status", help: "Resume here. Read durable tasks, live and closed helpers, runs and worktrees. Inspect pending questions before taking action.", required: &[], optional: &[] },
     Tool { name: "git_status", help: "Show current branch, commit and changes including untracked paths.", required: &[], optional: &[] },
     Tool { name: "git_diff", help: "Review tracked changes against HEAD, or a local branch since its common ancestor.", required: &[], optional: &["branch", "file"] },
     Tool { name: "git_check", help: "Check the diff for whitespace errors. Run project tests through reviewed factory workflows.", required: &[], optional: &["branch", "file"] },
@@ -163,6 +169,7 @@ fn command(name: &str, args: &Value) -> Result<Vec<String>, String> {
     let get = |key: &str| fields[key].as_str().unwrap().to_owned();
     let helper = |key: &str| crate::sub::managed_id(&get(key));
     match name {
+        "task_assign" => return Ok(vec!["sub".into(),"board".into(),"give-once".into(),get("number"),helper("helper")?]),
         "project_list" => return Ok(vec!["projects".into(), "--json".into()]),
         "worktree_list" => return Ok(vec!["worktrees".into(), "--json".into()]),
         "worktree_new" | "stack_go" | "stack_forget" => out.push(get("branch")),
@@ -230,6 +237,10 @@ pub(super) fn call(name: &str, args: &Value, machines: bool) -> Result<String, S
         return Err("A factory worker cannot manage runs or helpers.".into());
     }
     if machines && name == "machine_pass" {
+        if args.as_object().is_none_or(|fields| fields.keys().any(|k| !matches!(k.as_str(),
+            "from_machine" | "from_checkout" | "to_machine" | "to_checkout" | "helper" | "destination" | "note"))) {
+            return Err("Use explicit from_machine, from_checkout, to_machine and to_checkout.".into());
+        }
         return pass(args);
     }
     if machines {
@@ -265,6 +276,21 @@ pub(super) fn call(name: &str, args: &Value, machines: bool) -> Result<String, S
         }
         return Err(String::from_utf8_lossy(&result.stderr).trim().into());
     }
+    if name == "manager_status" {
+        validate(name, args)?;
+        let mut report = json!({"checkout":crate::sub::root()?});
+        for tool in ["task_list","sub_list","sub_closed","factory_show","worktree_list","git_status"] {
+            report[tool] = match call(tool, &json!({}), false) {
+                Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_| json!({"error":"Expected JSON","message":text})),
+                Err(error) => json!({"error":error}),
+            };
+        }
+        return Ok(report.to_string());
+    }
+    if name.starts_with("task_") && name != "task_assign" {
+        validate(name, args)?;
+        return task(name, args);
+    }
     if matches!(name, "sub_closed" | "sub_resume") {
         validate(name, args)?;
         return crate::sub::close::managed(args["session"].as_str());
@@ -290,6 +316,25 @@ pub(super) fn call(name: &str, args: &Value, machines: bool) -> Result<String, S
     }
     let error = String::from_utf8_lossy(&result.stderr);
     Err(format!("{}\n{}", error.trim(), text).trim().to_owned())
+}
+
+fn task(name: &str, args: &Value) -> Result<String,String> {
+    use crate::board;
+    let file = board::file(&crate::sub::root()?);
+    let number = |key: &str| args[key].as_str().unwrap_or_default().parse::<u32>().map_err(|_| format!("Expected task number for {key}"));
+    let _names = crate::sub::names::lock()?;
+    let _turn = crate::files::turn(&file)?;
+    let result = match name {
+        "task_list" => json!(board::checked(&file)?),
+        "task_add" => {
+            let after = args.get("after").map(|_| number("after")).transpose()?;
+            json!({"number": board::add_after(&file, args["task"].as_str().unwrap(), after)?})
+        }
+        "task_done" => json!(board::done(&file, number("number")?, args["result"].as_str().unwrap())?),
+        "task_reopen" => json!(board::reopen(&file, number("number")?)?),
+        _ => return Err("Unknown task action".into()),
+    };
+    Ok(result.to_string())
 }
 
 // Use the peer's management boundary. Prompts and decisions travel on stdin, never in the SSH command.
