@@ -1060,9 +1060,23 @@ pub(crate) fn run_for(args: &[String], person: bool) -> Result<String, String> {
                 }
                 ("inbox-answer", [expected, n]) => {
                     use crate::asks;
-                    let input = mux::input(id)?;
                     let n = n.parse().map_err(|_| "Choose a numbered option")?;
                     const CHANGED: &str = "The question changed. Refresh the inbox.";
+                    if crate::wired::is(id) {
+                        let p = mux::all_panes().into_iter().find(|p| p.id == *id && p.agent == win.agent).ok_or(CHANGED)?;
+                        let q = crate::sub::observe(&p).1.ok_or(CHANGED)?;
+                        let request = q.request.as_deref().ok_or(CHANGED)?;
+                        if !asks::quick_choice(&q.asks, &p.agent, n)
+                            || asks::shown_id(id, &p.agent, &q.asks, Some(request)).as_ref() != Some(expected)
+                        {
+                            return Err(CHANGED.into());
+                        }
+                        let reply = asks::Reply::Choices(vec![n]);
+                        if !person { crate::sub::by_command(&p, &q.asks, Some(request), &reply)?; }
+                        crate::sub::answer_shown(&p, &q, vec![], reply)?;
+                        return Ok(format!("Answered {} in {name}", win.agent));
+                    }
+                    let input = mux::input(id)?;
                     let a = asks::on_pane(id, &win.agent, &mux::capture(id)).filter(|a| asks::quick_choice(a, &win.agent, n)).ok_or(CHANGED)?;
                     // an older Mallee gave out ids that a second question in the same words shares
                     let prompt = asks::pane_prompt(id, &win.agent, &a).ok_or("Cannot verify this question. Answer it in Terminal.")?;

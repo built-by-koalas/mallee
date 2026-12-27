@@ -239,6 +239,8 @@ pub struct InboxPreview {
     prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     write_in: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wire_choice: Option<String>,
     options: Vec<String>,
     notes: Vec<String>,
     own: String,
@@ -254,6 +256,11 @@ impl InboxPreview {
             let wire = mallee_driver::wire::at(&dir);
             let mut preview = Self { thread: wire.session(&dir).unwrap_or_default(), ..Default::default() };
             if let Some(q) = wire.pending(&dir) {
+                if asks::quick_choice(&q.asks, &win.agent, 1) {
+                    preview.wire_choice = asks::shown_id(&win.pane, &win.agent, &q.asks, Some(&q.id));
+                    preview.options = q.asks.options;
+                    preview.notes = q.asks.notes;
+                }
                 preview.question = Some(q.asks.text);
                 preview.prompt = Some(q.id);
                 preview.permission = q.permission;
@@ -286,6 +293,14 @@ impl InboxPreview {
             preview.question = Some(a.text);
         }
         win.inbox = Some(preview);
+    }
+
+    pub fn terminal_detail(mut self, pane: &str, working: bool) -> Detail {
+        if crate::wired::is(pane) {
+            // The API tracks the request id. A numbered answer also binds the exact choices shown.
+            self.prompt = self.wire_choice.take();
+        }
+        self.detail(working)
     }
 
     pub fn detail(self, working: bool) -> Detail {
