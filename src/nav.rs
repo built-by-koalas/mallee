@@ -213,6 +213,8 @@ impl Nav {
             return Did::Leave;
         }
         let last = lines.len() - 1;
+        // Reflow can remove the line where the selection began.
+        self.anchor = self.anchor.map(|a| a.min(last));
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // typing what to look for
         if let Some(q) = self.finding.as_mut() {
@@ -416,6 +418,15 @@ mod tests {
 
     fn k(c: char) -> KeyEvent {
         KeyEvent::from(KeyCode::Char(c))
+    }
+
+    #[test]
+    fn a_selection_survives_the_last_line_wrapping_back_up() {
+        let mut n = Nav::at_end(2);
+        let narrow = ["some".into(), "words".into()];
+        n.key(k('v'), &narrow, 10);
+        n.key(k('k'), &narrow, 10);
+        assert_eq!(n.key(k('y'), &["some words".into()], 10), Did::Copy("some words".into(), 1));
     }
 
     #[test]
