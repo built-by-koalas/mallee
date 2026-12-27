@@ -365,7 +365,7 @@ pub(super) struct Window {
     job: Option<crate::tabs::Tab>,
     hidden: bool,
     opening: Option<String>,
-    begun: Option<(String, mallee::api::ThreadKey)>,
+    begun: Option<(String, begin::Destination)>,
     drafts: std::collections::HashMap<String, begin::Draft>,
     cursor: Option<usize>,
     offset: usize,
@@ -542,17 +542,22 @@ impl App {
                 .into();
             }
             // Never exec into the new checkout before the old tab change is durable.
-            if let Some((id, thread)) = &self.frame.begun
+            if let Some((id, _)) = &self.frame.begun
                 && !data.panes.left.panes.iter().flat_map(|p| &p.tabs).any(|t| matches!(t, Tab::Begin{id:i,..} if i==id))
+                && let Some((id, destination)) = self.frame.begun.take()
             {
-                let t = thread.clone();
-                self.frame.drafts.remove(id);
-                self.frame.begun = None;
-                if t.cwd != self.checkout().to_string_lossy()
-                    || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent)
-                {
-                    self.open_checkout(t.cwd.into(), Some(t.id));
-                    continue;
+                self.frame.drafts.remove(&id);
+                match destination {
+                    begin::Destination::Remote(Ok(command)) => self.foreground = Some(command),
+                    begin::Destination::Remote(Err(e)) => self.session.note = format!("Started. Check Machines before retrying. {e}"),
+                    begin::Destination::Local(t) => {
+                        if t.cwd != self.checkout().to_string_lossy()
+                            || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent)
+                        {
+                            self.open_checkout(t.cwd.into(), Some(t.id));
+                            continue;
+                        }
+                    }
                 }
             }
             // Koala lives outside the project. Keep its selected conversation in front of

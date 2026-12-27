@@ -18,6 +18,7 @@ struct Machines {
 enum Open {
     Machine(String),
     Project(String),
+    RemoteNew(String),
     Thread(ThreadKey),
     Add,
     Offline,
@@ -27,19 +28,21 @@ fn name(path: &str) -> &str {
 }
 
 impl Machines {
-    fn choose(&mut self, app: &mut App) {
+    fn choose(&mut self, app: &mut App) -> Did {
         let Some((_, what)) = self.rows.get(self.cursor) else {
-            return;
+            return Did::Kept;
         };
         match what {
             Open::Machine(id) => {
                 self.expanded = (self.expanded.as_ref() != Some(id)).then(|| id.clone())
             }
+            Open::RemoteNew(project) => return Did::RemoteNew(project.clone()),
             Open::Thread(t) => app.machine_thread(t.clone()),
             Open::Project(path) => app.go_there(&format!("project:{path}")),
             Open::Add => app.pending_projects = Some(crate::projects::Start::Folder),
             Open::Offline => app.session.note = "No answer. Your words are kept.".into(),
         }
+        Did::Kept
     }
 }
 impl Page for Machines {
@@ -85,11 +88,13 @@ impl Page for Machines {
             }
             for path in &m.projects {
                 self.rows.push((
-                    format!("   {}", name(path)),
+                    if here { format!("   {}", name(path)) } else { format!("   + New thread · {path}") },
                     if here {
                         Open::Project(path.clone())
+                    } else if m.answers {
+                        Open::RemoteNew(format!("@{}/{path}", m.name))
                     } else {
-                        Open::Machine(m.name.clone())
+                        Open::Offline
                     },
                 ));
             }
@@ -98,7 +103,7 @@ impl Page for Machines {
             let mut previous = None;
             for t in threads {
                 if previous != Some(&t.cwd) {
-                    self.rows.push((format!("   {}", t.cwd), Open::Machine(m.name.clone())));
+                    self.rows.push((format!("   {}", t.cwd.strip_prefix(&format!("@{}/", m.name)).unwrap_or(&t.cwd)), Open::Machine(m.name.clone())));
                     previous = Some(&t.cwd);
                 }
                 let label = side
@@ -151,14 +156,13 @@ impl Page for Machines {
                 self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1))
             }
             KeyCode::Up | KeyCode::Char('k') => self.cursor = self.cursor.saturating_sub(1),
-            KeyCode::Enter => self.choose(app),
+            KeyCode::Enter => return self.choose(app),
             _ => return Did::Passed,
         }
         Did::Kept
     }
     fn click(&mut self, app: &mut App, n: u32) -> Did {
         self.cursor = n as usize;
-        self.choose(app);
-        Did::Kept
+        self.choose(app)
     }
 }
