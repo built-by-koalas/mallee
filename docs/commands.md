@@ -76,6 +76,31 @@ The quotes around a model's name are needed, as many have a dot in them. What ca
 | `mallee stack forget <branch>` | Take a layer out; its branch stays |
 | `mallee stack pr` | Print the `gh pr create` lines, base first |
 
+## Managing work from a lead agent
+
+A lead such as Claude can run these commands in the intended checkout with no browser or terminal UI. Start with a unique helper name. Keep the checkout, name and thread ID together so another project's helper never gets the follow-up.
+
+```sh
+mallee sub start codex --name review-42 "Review this change. Report findings only."
+mallee sub list --json
+mallee sub wait review-42 --timeout 60
+```
+
+If the helper asks, relay the question and choices to the person when their decision is needed. Use the ID and choice from that question. For example, if the person chose option 2, replace ASK_ID below with the returned ID.
+
+```sh
+mallee sub answer review-42 --ask ASK_ID 2
+mallee sub wait review-42 --timeout 60
+mallee sub ask review-42 "Which finding would you address first?"
+mallee sub wait review-42 --timeout 60
+```
+
+After a timeout or disconnect, check `mallee sub read review-42` and the list before sending again. Stop only your own finished helper with `mallee sub stop review-42`.
+
+For repeatable work, list and preview a factory below. Show the person the proposed steps, commands, agent and checkout. After approval, start with the same arguments and returned stamp. Keep the run ID and follow its events. After a disconnect, read the run before deciding how to proceed.
+
+`mallee mcp` is read-only. Use the CLI for the actions above or the [client API](client-api.md) for a structured integration.
+
 ## Factory
 
 | Command | Does |
@@ -84,11 +109,12 @@ The quotes around a model's name are needed, as many have a dot in them. What ca
 | `mallee factory preview <workflow> --goal <words> [--branch <name>] [--agent <agent>] [--json]` | What a run would do, its commands and what is missing. Changes nothing, and prints a stamp |
 | `mallee factory start <workflow> … --confirm <stamp>` | Start what the preview showed. Refused when anything changed since |
 | `mallee factory show [<run>] [--json]` | The runs here, or one with its steps, evidence and question |
+| `mallee factory events <run> [--follow]` | Read compact JSON state changes without starting or answering the run |
 | `mallee factory report <run> [<job>] [--raw]` | Read a recorded check without running it again. A compact report includes the command for its full redacted output |
 | `mallee factory open <run>` | Show it, and carry it on if its process died |
 | `mallee factory stop <run>` | Stop it. Its worktree and commits stay |
 
-What a run asks, only you answer, in Mallee in the terminal: **Ctrl+L** opens the Inbox, **Enter** opens the run, a number chooses, and **Enter** sends. No command answers it. If what the question is about has changed, nothing is sent and you see the new question.
+For a human decision, use Inbox in web or press **Ctrl+L** in the terminal. Open the run, choose an answer and confirm. The factory CLI refuses answers. A client collecting your decision through the [workflow API](client-api.md#workflows) must send the entire current question key. If the evidence changes, reload the question and ask again.
 
 **What Mallee can't make sure.** An agent runs as you, on your computer. Mallee refuses an answer that comes from a command, and that stops mistakes and shortcuts. It doesn't stop an agent that sets out to get around it. Such an agent can press keys in Mallee's own terminal through tmux, ask Mallee for a browser address, change the files a run is kept in, or do without Mallee and merge by itself.
 
