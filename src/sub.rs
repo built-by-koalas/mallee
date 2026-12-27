@@ -1795,6 +1795,12 @@ pub(crate) fn factory_room(root: &str, panes: &[mux::Pane]) -> Result<bool, Stri
     queue::room(&tmux::session(root), panes, u128::MAX)
 }
 
+fn can_wire_task(agent: &str, mode: &str, from: &str) -> bool {
+    // ACP carries either handoff in the first prompt, without native fork arguments.
+    (from.is_empty() || matches!(agent, "agy" | "grok" | "opencode"))
+        && (agent == "claude" || matches!(mode, "" | "ask"))
+}
+
 pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
@@ -2022,8 +2028,8 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
         return Err("mallee sub start --on <machine> needs --worktree <branch>: a sub there works in a worktree of its own".into());
     }
     if terminal && headless { return Err("Choose either --terminal or --headless".into()); }
-    let wired = agent == "codex" || (!terminal && !headless && machine.is_empty() && fast.is_none() && from.is_empty()
-        && (agent == "claude" || matches!(mode.as_str(), "" | "ask"))
+    let wired = agent == "codex" || (!terminal && !headless && machine.is_empty() && fast.is_none()
+        && can_wire_task(agent, &mode, &from)
         && mallee_driver::wire::of(agent).is_some() && crate::wired::on(agent, &mode));
     if agent == "codex" && terminal && !machine.is_empty() {
         return Err("Remote Codex uses app-server over SSH. Omit --terminal to start it.".into());
@@ -4419,6 +4425,18 @@ mod tests {
         assert_eq!(super::go_on_wired(&id, None, crate::halt::Who::of_command()).unwrap_err(), "It is being taken up already.");
         assert!(crate::wired::past(&id).is_some(), "and nothing is marked against it");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn acp_handoffs_can_use_the_ask_protocol() {
+        for agent in ["agy", "grok", "opencode"] {
+            assert!(can_wire_task(agent, "ask", "thread"));
+            assert!(can_wire_task(agent, "", "thread"));
+            assert!(!can_wire_task(agent, "plan", "thread"));
+            assert!(!can_wire_task(agent, "edits", "thread"));
+        }
+        assert!(!can_wire_task("claude", "ask", "thread"));
+        assert!(can_wire_task("claude", "ask", ""));
     }
 
     #[test]
