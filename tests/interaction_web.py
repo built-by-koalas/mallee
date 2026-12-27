@@ -1,6 +1,7 @@
 """Chrome and the TUI against two disposable Mallee homes and provider stand-ins.
 
 Run with PW pointing to playwright-core, and pass the Mallee executable.
+Run again with TEST_HANDOFF=1 for the Codex to Claude switch.
 """
 import json
 import os
@@ -57,6 +58,23 @@ const submit = async (p, keyboard = false) => {
     const context = await browser.newContext({viewport:{width:1440,height:950}});
     const page = await context.newPage();
     await page.goto(target);
+    if (process.env.TEST_HANDOFF) {
+      await page.goto(address("/t/codex%3Ath-1"));
+      await page.getByText("done: garden source",{exact:true}).last().waitFor();
+      await page.keyboard.press("Control+p");
+      const panel = page.getByRole("dialog",{name:"Switch"});
+      await panel.getByRole("radio",{name:"claude",exact:true}).check();
+      await panel.getByRole("radio",{name:"Haiku",exact:true}).check();
+      await panel.getByRole("button",{name:"Choose claude"}).click();
+      const draft = page.locator("main textarea").last();
+      await draft.fill("garden handoff");
+      const sent = page.waitForResponse(r => r.request().postData()?.includes('"method":"say"'),{timeout:60000});
+      await draft.press("Enter");
+      const reply = await (await sent).json();
+      assert.match(reply.result?.thread ?? "", /^claude:/, JSON.stringify(reply));
+      await page.getByText("Reply to garden handoff",{exact:true}).last().waitFor();
+      return;
+    }
     await page.goto(address(local));
     await page.getByLabel("Where it works").getByText("In the folder itself").waitFor({state:"attached"});
     await save(page, "Local project draft");
@@ -184,6 +202,25 @@ with tempfile.TemporaryDirectory(prefix="mi-", dir="/tmp") as temp:
         return events, [r["params"]["input"][-1]["text"] for r in events if r.get("method") == "turn/start"]
 
     try:
+        if os.environ.get("TEST_HANDOFF"):
+            # Codex normally saves its own transcript, read when the next agent takes over.
+            sessions = home/".codex/sessions/2026/01/01"
+            sessions.mkdir(parents=True)
+            rows = [dict(type="session_meta", payload=dict(cwd=str(project), id="th-1"))]
+            for role, text in [("user","garden source"), ("assistant","done: garden source")]:
+                rows.append(dict(type="response_item", payload=dict(type="message", role=role, content=[dict(text=text)])))
+            (sessions/"rollout-2026-01-01T00-00-00-th-1.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
+            (home/".claude/.credentials.json").write_text("{}")
+            run("sub", "start", "codex", "--name", "garden", "garden source")
+            url = re.search(r"http://127\.0\.0\.1:[0-9]+/\S+", run("web", "--no-open").stdout).group()
+            subprocess.run(["node","-e",BROWSER], env={**env, "MALLEE_TEST_URL":url}, timeout=100, check=True)
+            [started] = (home/"started").read_text().splitlines()
+            args = json.loads(started)[2]
+            assert args[args.index("--model")+1] == "haiku", args
+            assert next(home.glob("chat-*.input")).read_text().splitlines().count("garden handoff") == 1
+            print("PASS Chrome handed a live protocol Codex thread to Claude Haiku once")
+            raise SystemExit(0)
+
         started = run("sub", "start", "codex", "--name", "async-fruit", "fruit-item")
         assert "started on its task" in started.stdout, started
         started = run("sub", "start", "codex", "--name", "async-fruit", "fruit-item", owner=peer, cwd=remote)

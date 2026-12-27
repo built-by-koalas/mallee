@@ -931,7 +931,7 @@ impl Server {
         // Only messages carry draft bookkeeping. On an answer, `n` is the choice itself.
         let mut what = ask.params.clone();
         if matches!(call, Call::Say | Call::Queue | Call::Start) && let Some(what) = what.as_object_mut() {
-            for k in ["draft", "over", "seen", "done", "n", "again"] { what.remove(k); }
+            for k in ["draft", "over", "seen", "done", "n", "again"] { what.shift_remove(k); }
         }
         self.once(key, format!("{} {what}", ask.method), || self.act(ask, key))
     }
@@ -2288,6 +2288,15 @@ mod tests {
         assert_eq!(once("one-press", "say hello", json!({"error": "a second time"})), through);
         assert_eq!(once("one-press", "say goodbye", through.clone())["code"], "changed");
         assert_eq!(times.load(Relaxed), 1);
+        // A retry appends "again". Removing bookkeeping must preserve the order of the remaining fields.
+        let mut press = Ask { stream: "gone".into(), method: "say".into(), key: Some("retry-say".into()),
+            params: json!({"thread":"codex:one","text":"hello","draft":"","seen":1,"target":{},"from":{},"with":{"agent":"claude"}}) };
+        let first = server.ask(&press);
+        assert_eq!(first, lost());
+        press.params["again"] = json!(500);
+        assert_eq!(server.ask(&press), first);
+        press.params["text"] = json!("different");
+        assert_eq!(server.ask(&press)["code"], "changed");
         // nobody knows, or it can be half typed: the same is never tried again
         for told in [maybe(), json!({"error": "The prompt changed after paste."})] {
             let key = format!("key-{}", times.load(Relaxed));

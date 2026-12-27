@@ -393,6 +393,7 @@ fn plain_start(mut line: &str) -> &str {
 /// editor's, which its colours alone tell from one typed in a draft: those are left out (see unnoticed). And codex's box has
 /// its edges, though it be only filled with a colour (see edged).
 pub(crate) fn screen(pane: &str, agent: &str) -> String {
+    if crate::wired::is(pane) { return String::new(); }
     if matches!(agent, "pi" | "codex") && crate::mux::under() == mallee_mux::Mux::Tmux
         && let Ok(styled) = run(&["capture-pane", "-p", "-e", "-J", "-t", pane]) { return if agent == "pi" { unnoticed(&styled) } else { plain(&edged(&styled)) }; }
     crate::mux::capture(pane)
