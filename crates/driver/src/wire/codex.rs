@@ -141,7 +141,7 @@ impl Wire for Codex {
             drop(f);
             std::thread::sleep(Duration::from_millis(50));
         };
-        if let Some(question) = seen.follow_up() {
+        if let Some(question) = seen.follow_up().filter(|_| seen.turn.is_none()) {
             seen.requests(dir)?;
             let path = dir.join("dismissed-question");
             let tmp = path.with_extension("tmp");
@@ -195,13 +195,16 @@ impl Wire for Codex {
             if request_id != q.id || *expected != q.asks { return Err(super::Unanswered::Changed); }
             let Answer::Choice(_) = answer else { return Err("Choose a listed answer.".into()) };
             let text = answer.text(expected)?;
-            // Async questions end the turn. There is no RPC to resolve.
-            let mut params = turn_settings(dir, &seen.opened);
+            // Codex may keep working after an async question. Bind the answer to that
+            // exact turn and record its question in the same line as the send.
+            let (method, sent, mut params) = match &seen.turn {
+                Some(turn) => ("turn/steer", json!(format!("{}:{}", id("steer"), q.id)), json!({"expectedTurnId":turn})),
+                None => ("turn/start", json!(id("turn")), turn_settings(dir, &seen.opened)),
+            };
             params["threadId"] = json!(seen.thread);
             params["input"] = json!([{"type":"text","text":text}]);
-            let sent = json!(id("turn"));
             let from = std::fs::metadata(dir.join("out.jsonl")).map_or(0, |meta| meta.len());
-            write(&mut f, &json!({"id": sent, "method":"turn/start", "params":params}))?;
+            write(&mut f, &json!({"id": sent, "method":method, "params":params}))?;
             drop(f);
             return match steered(dir, from, &sent, Instant::now() + PATIENCE) {
                 Ok(None) => Ok(text.into()),
@@ -570,6 +573,7 @@ struct Seen {
     failed: Option<String>,
     /// what it said in its last turn
     said: String,
+    answered: HashSet<String>,
     final_question: Option<Request>,
     follow_up: Option<Request>,
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
@@ -609,6 +613,10 @@ impl Seen {
                 s.unmatched.push((t["id"].clone(), t.get("_meta").map(|m| m["mallee"].clone())));
             } else if t["method"] == "turn/start" {
                 s.asked_turns.push(t["id"].clone());
+            } else if t["method"] == "turn/steer"
+                && let Some((_, question)) = t["id"].as_str().and_then(|id| id.split_once(':'))
+            {
+                s.answered.insert(question.to_owned());
             }
         }
         for l in heard {
@@ -660,12 +668,13 @@ impl Seen {
     }
 
     fn follow_up(&self) -> Option<&Request> {
-        self.follow_up.as_ref().filter(|_| self.open.is_empty() && self.turn.is_none() && !self.starting)
+        let question = if self.turn.is_some() { &self.final_question } else { &self.follow_up };
+        question.as_ref().filter(|q| self.open.is_empty() && !self.starting && !self.answered.contains(&q.id))
     }
 
     /// Under the send lock this must include every earlier reply, even after a short read.
     fn requests(&self, dir: &Path) -> Result<&[Value], &'static str> {
-        if (!self.open.is_empty() || self.follow_up.is_some()) && (!self.receipts_ok || self.told == 0 ||
+        if (!self.open.is_empty() || self.follow_up().is_some()) && (!self.receipts_ok || self.told == 0 ||
             !std::fs::metadata(dir.join("in.jsonl")).is_ok_and(|m| m.len() == self.told)) {
             return Err("Could not read all earlier replies. Check the thread before answering.");
         }
@@ -694,7 +703,9 @@ impl Seen {
             }
             (None, Some(i)) => {
                 let kind = i.as_str().unwrap_or("");
-                if kind.starts_with("open-") {
+                if kind.starts_with("steer-") && l.get("error").is_some() && let Some((_, question)) = kind.split_once(':') {
+                    self.answered.remove(question);
+                } else if kind.starts_with("open-") {
                     self.thread = l["result"]["thread"]["id"].as_str().map(String::from);
                     self.opened = l["result"].clone();
                 } else if kind.starts_with("models-") {

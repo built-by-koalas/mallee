@@ -74,6 +74,23 @@ fn async_choice_reopens_once_and_starts_one_follow_up() {
 }
 
 #[test]
+fn active_async_question_steers_only_once_even_after_a_reconnect() {
+    let (_guard, s) = run("working-choice", "fruit-working", &[]);
+    Codex.start(&s).unwrap();
+    let q = asked(&s.dir);
+    assert_eq!(Codex.state(&s.dir), Some(State::Waiting));
+    Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(1)).unwrap();
+    SEEN.lock().unwrap().remove(&s.dir);
+    assert!(Codex.pending(&s.dir).is_none());
+    assert!(Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(0)).is_err());
+    let lines = read(&s.dir.join("in.jsonl"), 0).0;
+    let sent: Vec<_> = lines.iter().filter(|v| v["method"] == "turn/steer").collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["params"]["expectedTurnId"], "tu-1");
+    assert_eq!(sent[0]["params"]["input"][0]["text"], "Plum");
+}
+
+#[test]
 fn streamed_async_question_waits_and_can_be_dismissed_without_a_send() {
     let (_guard, s) = run("async-item", "fruit-item", &[]);
     Codex.start(&s).unwrap();
