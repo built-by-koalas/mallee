@@ -1802,12 +1802,32 @@ fn can_wire_task(agent: &str, mode: &str, from: &str) -> bool {
 }
 
 pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>) -> Result<String, String> {
+    start_inner(root, rest, group, None)
+}
+
+/// Scheduled work never counts as a person lifting Stop All.
+pub fn start_routine(root: &str, rest: &[String]) -> Result<String, String> {
+    let mut pane = String::new();
+    let said = start_inner(root, rest, None, Some(&mut pane))?;
+    if pane.is_empty() { return Err("Unable to identify the routine helper. Check sub list before retrying".into()); }
+    print!("{said}");
+    Ok(pane)
+}
+
+pub fn routine_busy(root: &str, id: &str) -> Result<bool, String> {
+    let panes = mux::listed(Some(&tmux::session(root)), None)?;
+    let Some(p) = panes.iter().find(|p| p.id == id) else { return Ok(false) };
+    Ok(!mux::try_tagged(id, "queued")?.is_empty() || !mux::try_tagged(id, "pending")?.is_empty()
+        || matches!(state(p), State::Working | State::Waiting))
+}
+
+fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, routine: Option<&mut String>) -> Result<String, String> {
     use std::fmt::Write;
     let mut out = String::new();
     mux::missing()?;
     let (agent, rest) = rest.split_first().ok_or(HELP)?;
     // (a factory run starts its own, and waits before its next step itself)
-    let by_agent = crate::halt::by_agent() && mux::factory_run().is_none();
+    let by_agent = routine.is_some() || (crate::halt::by_agent() && mux::factory_run().is_none());
     if by_agent && crate::halt::over(root).is_some() { return Err(crate::halt::REFUSED.into()); }
     let who = if by_agent { Who::Itself } else { Who::now() };
     // several agents, one task (claude,codex,agy): each its own sub; agent:model names one's model
@@ -2350,6 +2370,7 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if !tag(&pane, "queued").is_empty() && let Err(e) = queue::wake(root) {
         let _ = writeln!(out, "Could not start the queue watcher ({e}). Use mallee sub wait {name} to deliver its task.");
     }
+    if let Some(id) = routine { id.clone_from(&pane); }
     crate::trace("sub tagged");
     let notice = if skipped { format!("No idle {agent} confirmed {mode} mode. Started fresh.\n") } else { String::new() };
     out.push_str(&notice);

@@ -288,6 +288,47 @@ Repeat the same command in the same directory to reuse outputs. Different direct
 
 `mallee storage clean` previews idle outputs. Review the directory and size, then run its printed `mallee storage clean --apply <preview-id>` command to remove that one output. Reusing it invalidates the preview. Keep all access to managed outputs under foreground `queue --build` commands so Mallee can detect active builds.
 
+## Routines
+
+Run these commands on the machine that will do the work, from the checkout root. Each folder has its own saved routines under the user's Mallee configuration. A new routine is manual until you enable it.
+
+```sh
+mallee routine save audit task --agent codex "Review the current changes. Report only."
+mallee routine run audit
+mallee routine show audit
+mallee routine list
+```
+
+Tasks start a fresh helper in ask mode. Choose a model with `--model` and optionally `--effort`. Use the helper name with `mallee sub read` or `mallee sub wait`. Repeated runs can use your agent allowance. Avoid secrets in prompts. Saved prompts appear in `show` and `list --json`.
+
+For a factory, inspect the preview and supply its stamp. Normal decisions still wait for you. A changed preview blocks launch and disables the schedule. Inspect the change before removing and saving a replacement.
+
+```sh
+mallee factory preview review_only --goal "Review the patch" --agent claude --json
+mallee routine save review factory review_only --goal "Review the patch" --agent claude --confirm STAMP
+mallee routine run review
+```
+
+Use `mallee factory show RUN_ID` to follow the printed run ID.
+
+```sh
+mallee routine enable audit --every 4h
+mallee routine watch
+```
+
+The first run is due after one interval. Choose minutes, hours or days from 1m through 366d. Ctrl-C ends the foreground watcher. Alternatively run `mallee routine tick` from cron in this same directory. Missed intervals count as one. A busy or paused run skips its slot. If a launch was interrupted, check its delivery before saving a replacement.
+
+`mallee routine disable audit` cancels future ticks for that task. `mallee routine remove audit` forgets the definition. Neither stops existing work.
+
+### Use the operating system
+
+```sh
+mallee routine service launchd > watch.plist
+mallee routine service systemd > watch.service
+```
+
+Choose the command for your platform. It prints the suggested filename to stderr and writes a per-user foreground watcher definition to stdout. Inspect it before registering it under that name with macOS LaunchAgents or Linux systemd user services. Generation alone installs and starts nothing. The watcher uses the current executable and directory, a standard search path and your home directory. For custom profiles or environment variables, run `watch` in that environment instead. Never run it as root.
+
 ## Jobs and popups
 
 | Command | Does |

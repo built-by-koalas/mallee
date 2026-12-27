@@ -800,6 +800,15 @@ fn a_saved_review_routine_requires_the_confirmed_base() {
     assert!(saved.status.success(), "{saved:?}");
 
     let run = ["routine", "run", "inspect"];
+    let stop = lab.dir.join("config/mallee/stopped.json");
+    std::fs::write(&stop, r#"[{"place":"","at":1}]"#).unwrap();
+    assert!(lab.refused(&run).contains("All agents are stopped"));
+    std::fs::remove_file(stop).unwrap();
+    let enable = ["routine", "enable", "inspect", "--every", "1m"];
+    assert!(!lab.command(&enable).env("MALLEE_REVIEW_AGENT", "claude").status().unwrap().success());
+    assert!(lab.try_mallee(&enable).status.success());
+    assert!(lab.try_mallee(&["routine", "tick"]).status.success());
+    assert_eq!(lab.launched("review"), 0);
     let started = lab.try_mallee(&run);
     assert!(started.status.success(), "{started:?}");
     let id = String::from_utf8(started.stdout).unwrap();
@@ -812,6 +821,9 @@ fn a_saved_review_routine_requires_the_confirmed_base() {
     assert_ne!(lab.json(&preview)["stamp"], stamp);
     let stale = lab.refused(&run);
     assert!(stale.contains("preview"), "{stale}");
+    let failed = lab.json(&["routine", "list"])["inspect"].clone();
+    assert_eq!(failed["last"]["status"], "failed");
+    assert!(failed["schedule"].is_null());
     assert_eq!(lab.launched("review"), 1);
 }
 
