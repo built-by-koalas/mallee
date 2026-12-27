@@ -1,6 +1,22 @@
 use super::*;
 use crate::wire;
 
+#[test]
+fn agy_selects_the_base_model_then_the_thought_level() {
+    let mut s = Start { agent: "agy".into(), model: "gemini-4-neon-high".into(), effort: "high".into(), ..Default::default() };
+    let options = settings_of(&json!({"configOptions":[
+        {"id":"model","category":"model","options":[{"value":"gemini-4-neon"}]},
+        {"id":"thought_level","category":"thought_level","options":[{"value":"high"}]}
+    ]}));
+    let expected = [(Kind::Model, "gemini-4-neon"), (Kind::Effort, "high")];
+    assert_eq!(model_and_effort(&s), expected);
+    assert_eq!(options.iter().map(|o| (o.kind, o.choices[0].value.as_str())).collect::<Vec<_>>(), expected);
+    s.effort.clear();
+    assert_eq!(model_and_effort(&s), expected);
+    s.agent = "opencode".into();
+    assert_eq!(model_and_effort(&s), [(Kind::Model, "gemini-4-neon-high"), (Kind::Effort, "")]);
+}
+
 /// A grok of ACP's shapes: what it is told decides what it does.
 const STAND: &str = r#"#!/usr/bin/env python3
 import json, sys

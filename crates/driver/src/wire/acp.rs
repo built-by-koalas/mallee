@@ -491,6 +491,16 @@ fn settings_of(v: &Value) -> Vec<Setting> {
 /// The setting that is the older `modes`, changed by its own call.
 const MODES: &str = "session/set_mode";
 
+fn model_and_effort(s: &Start) -> [(Kind, &str); 2] {
+    let (mut model, mut effort) = (s.model.as_str(), s.effort.as_str());
+    // Agy combines these for the CLI and policy, but ACP sets thought_level separately.
+    if s.agent == "agy" && let Some((base, level)) = crate::agents::split_agy_effort(model) {
+        model = base;
+        if effort.is_empty() { effort = level; }
+    }
+    [(Kind::Model, model), (Kind::Effort, effort)]
+}
+
 /// What is asked for at the start and is not on the command line: chosen in the session, or refused.
 fn choose(dir: &Path, wire: &Acp, kind: Kind, value: &str) -> Result<(), String> {
     let all = wire.settings(dir);
@@ -634,7 +644,7 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "mode.id", &seen(dir).mode_now(dir))?;
     // grok takes these on its line
     if s.agent != "grok" {
-        for (kind, value) in [(Kind::Model, &s.model), (Kind::Effort, &s.effort)] {
+        for (kind, value) in model_and_effort(s) {
             if !value.is_empty() { choose(dir, acp, kind, value)?; }
         }
     }
