@@ -491,10 +491,9 @@ fn settings_of(v: &Value) -> Vec<Setting> {
 /// The setting that is the older `modes`, changed by its own call.
 const MODES: &str = "session/set_mode";
 
-fn model_and_effort(s: &Start) -> [(Kind, &str); 2] {
-    let (mut model, mut effort) = (s.model.as_str(), s.effort.as_str());
+fn model_and_effort<'a>(agent: &str, mut model: &'a str, mut effort: &'a str) -> [(Kind, &'a str); 2] {
     // Agy combines these for the CLI and policy, but ACP sets thought_level separately.
-    if s.agent == "agy" && let Some((base, level)) = crate::agents::split_agy_effort(model) {
+    if agent == "agy" && let Some((base, level)) = crate::agents::split_agy_effort(model) {
         model = base;
         if effort.is_empty() { effort = level; }
     }
@@ -644,7 +643,7 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "mode.id", &seen(dir).mode_now(dir))?;
     // grok takes these on its line
     if s.agent != "grok" {
-        for (kind, value) in model_and_effort(s) {
+        for (kind, value) in model_and_effort(&s.agent, &s.model, &s.effort) {
             if !value.is_empty() { choose(dir, acp, kind, value)?; }
         }
     }
@@ -820,6 +819,11 @@ impl Wire for Acp {
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
         let all = self.settings(dir);
         let s = all.iter().find(|s| s.id == setting).ok_or("it has no such setting")?;
+        let (value, effort) = if s.kind == Kind::Model {
+            let agent = std::fs::read_to_string(dir.join("agent")).unwrap_or_default();
+            let [(_, model), (_, effort)] = model_and_effort(agent.trim(), value, "");
+            (model, effort)
+        } else { (value, "") };
         if !s.choices.iter().any(|c| c.value == value) {
             return Err(format!("{} has no such choice", s.name));
         }
@@ -827,6 +831,11 @@ impl Wire for Acp {
             return Err(format!("opencode was started without asking policies and cannot be switched to {value}; start it in {value} mode"));
         }
         set_raw(dir, setting, value)?;
+        if !effort.is_empty() {
+            // The model can change which efforts are offered. Read them again after it takes effect.
+            choose(dir, self, Kind::Effort, effort)
+                .map_err(|why| format!("the agent accepted model {value} but refused effort {effort}: {why}"))?;
+        }
         if s.kind == Kind::Mode { keep(dir, "mode.set", value)?; }
         Ok(())
     }

@@ -139,6 +139,15 @@ pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), Str
     for (kind, word, label) in [(Kind::Model, model, "model"), (Kind::Effort, effort, "effort")] {
         if word.is_empty() { continue; }
         let setting = offered.iter().find(|s| s.kind == kind).ok_or_else(|| format!("its {label} can't be changed while it runs"))?;
+        // Only ACP splits the approved agy name. Publish it once both settings have been accepted.
+        if kind == Kind::Model && wire.name() == "acp" && let Some((_, level)) = crate::agents::split_agy_effort(word)
+            && labelled(pane, "mallee_agent") == "agy"
+        {
+            wire.set(&dir, &setting.id, word)?;
+            self::label(pane, "mallee_model", word);
+            self::label(pane, "mallee_effort", level);
+            return Ok(());
+        }
         let choice = setting.choices.iter().find(|c| c.value.eq_ignore_ascii_case(word) || c.name.eq_ignore_ascii_case(word))
             .ok_or_else(|| format!("it offers no {label} {word}"))?;
         wire.set(&dir, &setting.id, &choice.value)?;
@@ -607,6 +616,39 @@ mod tests {
     #[test]
     fn an_id_is_no_multiplexers() {
         assert!(is("w-3fAc9x") && !["w-", "w-3fAc9", "w-checkout", "w3", "%3", "t5f", "web:claude-k1", "w-../x", ""].iter().any(|p| is(p)));
+    }
+
+    #[test]
+    fn agy_switches_the_model_and_effort_without_claiming_a_refused_effort() {
+        let (id, dir) = fresh().unwrap();
+        open(&id, &[("mallee_agent", "agy")]).unwrap();
+        for (file, value) in [("wire", "acp"), ("agent", "agy"), ("session", "shop")] {
+            std::fs::write(dir.join(file), value).unwrap();
+        }
+        std::fs::write(dir.join("session.json"), serde_json::json!({"configOptions":[
+            {"id":"model","category":"model","options":[{"value":"gemini-helium"},{"value":"gemini-4-neon"}]},
+            {"id":"level","category":"thought_level","options":[{"value":"medium"},{"value":"high"}]}
+        ]}).to_string()).unwrap();
+        let replies = [
+            r#"{"id":0,"result":{}}"#, r#"{"id":1,"result":{}}"#, r#"{"id":2,"result":{}}"#,
+            r#"{"id":3,"error":{"message":"high is unavailable"}}"#,
+        ];
+        std::fs::write(dir.join("out.jsonl"), replies.join("\n") + "\n").unwrap();
+
+        set_model(&id, "gemini-helium-medium", "medium").unwrap();
+        assert_eq!(labelled(&id, "mallee_model"), "gemini-helium-medium");
+        assert_eq!(labelled(&id, "mallee_effort"), "medium");
+        let why = set_model(&id, "gemini-4-neon-high", "").unwrap_err();
+        assert!(why.contains("accepted model gemini-4-neon") && why.contains("refused effort high") && why.contains("high is unavailable"), "{why}");
+        assert_ne!(labelled(&id, "mallee_model"), "gemini-4-neon-high");
+
+        let (requests, _) = wire::read(&dir.join("in.jsonl"), 0);
+        let sent: Vec<_> = requests.iter().map(|call| {
+            let p = &call["params"];
+            (p["configId"].as_str().unwrap(), p["value"].as_str().unwrap())
+        }).collect();
+        assert_eq!(sent, [("model", "gemini-helium"), ("level", "medium"), ("model", "gemini-4-neon"), ("level", "high")]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
