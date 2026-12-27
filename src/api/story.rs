@@ -132,6 +132,21 @@ fn did(t: &readers::Turn) -> Part {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join("\n");
+    if t.is_edit() && t.status != "ok" {
+        let what = match t.status.as_str() {
+            "rejected" => "Rejected edit",
+            "interrupted" | "stopped" => "Interrupted edit",
+            "error" | "failed" => "Failed edit",
+            _ => "Proposed edit",
+        };
+        return Part::Did {
+            what: what.into(),
+            target: t.file.clone(),
+            added: 0,
+            removed: 0,
+            detail,
+        };
+    }
     Part::Did {
         what: t.text.clone(),
         target: t.file.clone(),
@@ -512,6 +527,29 @@ impl Backend {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_confirmed_edits_count_as_changes() {
+        for (status, label, count) in [
+            ("rejected", "Rejected edit", 0),
+            ("interrupted", "Interrupted edit", 0),
+            ("error", "Failed edit", 0),
+            ("", "Proposed edit", 0),
+            ("ok", "Wrote a +1", 1),
+        ] {
+            let turn = readers::Turn {
+                kind: "tool".into(),
+                text: "Wrote a +1".into(),
+                status: status.into(),
+                patch: "+line".into(),
+                ..Default::default()
+            };
+            let Part::Did { what, added, detail, .. } = did(&turn) else {
+                panic!()
+            };
+            assert_eq!((what.as_str(), added, detail.as_str()), (label, count, "+line"));
+        }
+    }
 
     #[test]
     fn growing_transcripts_match_a_single_read() {
