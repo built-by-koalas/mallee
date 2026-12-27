@@ -81,6 +81,11 @@ await page.locator("main").getByText("MALLEE-NATIVE-CODEX-OK",{exact:true}).wait
 assert.equal(await page.getByText("Unknown thread",{exact:true}).count(),0);
 assert.match(new URL(page.url()).pathname,/^\/t\/codex(?:%3A|:)/i);
 await page.screenshot({path:process.env.MALLEE_SMOKE_OUT+"/codex-live-reply.png"});
+const box=page.getByRole("textbox",{name:/Message to codex/i});
+await box.fill("Join MALLEE, WEB and AGAIN with hyphens. Reply with only the result. No tools or edits.");
+await box.press("Enter");
+await page.locator("main").getByText("MALLEE-WEB-AGAIN",{exact:true}).waitFor({timeout:80000});
+console.log("Chrome received a second reply in the same thread");
 const stop=require("node:child_process").spawnSync(process.env.MALLEE_SMOKE_BIN,["web","stop"],{timeout:10000,encoding:"utf8"});
 assert.equal(stop.status,0,stop.stderr);
 assert.match(stop.stdout,/is stopped/);
@@ -89,7 +94,7 @@ console.log("Chrome approved the exact changed hook after review, started real C
 }catch(e){console.error((await page.locator("body").innerText()).slice(-2500)); throw e}finally{await chrome.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
 '''
-        subprocess.run(['node','-e',test],env={**env,'SMOKE_URL':url,'HOOK_FILE':str(codex/'hooks.json'),'CODEX_CONFIG':str(codex/'config.toml')},check=True,timeout=200)
+        subprocess.run(['node','-e',test],env={**env,'SMOKE_URL':url,'HOOK_FILE':str(codex/'hooks.json'),'CODEX_CONFIG':str(codex/'config.toml')},check=True,timeout=285)
         assert (project/'hook-proof').read_text()=='MALLEE_HOOK_AFTER', 'The approved hook did not run'
         streams=root/'cache/mallee/streams'
         records=[p for p in streams.glob('w-*/wire') if p.read_text()=='codex']
@@ -114,6 +119,11 @@ console.log("Chrome approved the exact changed hook after review, started real C
         expect('Join MALLEE',8)
         display('send-keys','-t','ui','Enter')
         screen=expect('MALLEE-TUI-PASS',80)
+        display('send-keys','-t','ui','-l','Join MALLEE, TUI and AGAIN with hyphens. Reply with only the result. No tools or edits.')
+        expect('TUI and AGAIN',8)
+        display('send-keys','-t','ui','Enter')
+        screen=expect('MALLEE-TUI-AGAIN',80)
+        print('TUI received a second reply in the same thread')
         (out/'codex-tui.txt').write_text(screen)
         assert len(list(streams.glob('w-*/wire')))==2
         assert not (root/'private.sock').exists(), 'An agent started a tmux server'
