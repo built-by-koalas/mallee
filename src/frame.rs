@@ -352,7 +352,7 @@ pub(super) struct Window {
     tasks: tasks::Local,
     usage: usage::Local,
     worker: Option<Worker>,
-    loading_since: Option<std::time::Instant>,
+    pub(super) loading_since: Option<std::time::Instant>,
     load_error: Option<String>,
     copied: String,
     data: Option<Snapshot>,

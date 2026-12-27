@@ -9813,7 +9813,7 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
             continue;
         }
         // what the threads find is taken at once while a thread opens and while the agent writes
-        let quick = app.review_slide.is_some() || app.review.as_ref().is_some_and(|r| r.waiting()) || (app.session.live.is_empty() && !app.session.home() && opened.elapsed() < Duration::from_secs(5)) || app.session.working();
+        let quick = app.frame.loading_since.is_some() || app.review_slide.is_some() || app.review.as_ref().is_some_and(|r| r.waiting()) || (app.session.live.is_empty() && !app.session.home() && opened.elapsed() < Duration::from_secs(5)) || app.session.working();
         // every event already waiting taken before the next frame: a trackpad's scroll comes many to a
         // frame, and one a frame left them queued, the thread still scrolling after the fingers stopped
         // at rest (nothing typed or moved for 2 s, nothing coming): 4 frames a second, not 10; a key still
