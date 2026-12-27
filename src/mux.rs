@@ -451,7 +451,11 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
     can_look(mux)?;
     let space = tmux::session(root);
     let (place, name) = (space.clone(), agent.to_string());
-    let mut env = vec!["env".to_string(), format!("MALLEE_MUX={}", mux.name())];
+    let mut env = vec!["env".to_string()];
+    // Claude's private terminal needs dim text to distinguish hints from real drafts.
+    // Mallee still honors NO_COLOR in the user's own terminal.
+    if agent == "claude" { env.extend(["-u".into(), "NO_COLOR".into()]); }
+    env.push(format!("MALLEE_MUX={}", mux.name()));
     let argv = crate::status_line::given(argv.to_vec(), cwd);
     if AGENTS.contains(&agent) {
         env.extend(["MALLEE_REVIEW_AGENT=1".into(), format!("MALLEE_REVIEW_AUTHOR={agent}")]);

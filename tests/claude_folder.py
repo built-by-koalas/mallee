@@ -7,10 +7,12 @@ import time
 from frame_terminal import ui
 
 with ui.TEMP:
+    os.environ["MALLEE_SCREENS_THEME"]="mono"
     ui.make_home()
     ui.frame_settings_file()
     (ui.HOME/'config/mallee/projects').write_text(str(ui.SHOP)+'\n')
     (ui.HOME/'bin/claude').write_text("""#!/bin/sh
+test -z "$NO_COLOR" || exit 1
 printf '────────────────────\\n Trust this folder?\\n\\n %s\\n\\n Files here can run code without asking. Learn more\\n\\n ❯ No, exit\\n   Yes, I trust this folder\\n\\n enter to confirm · esc to cancel\\n' "$PWD"
 stty raw -echo
 dd bs=1 count=3 of="$HOME/pick" 2>/dev/null
