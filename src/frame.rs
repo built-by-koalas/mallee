@@ -109,6 +109,10 @@ impl Worker {
                             });
                             let _ = tx.send(backend.offers(&root, thread, side, String::new()));
                         }
+                        Request::Execute(command, tx) if matches!(*command, Command::Story { .. }) => {
+                            // Search spans projects, unlike the open checkout's panes.
+                            let _ = tx.send(Backend::everywhere().and_then(|mut b| b.execute(*command)));
+                        }
                         Request::Execute(command, tx) if matches!(*command, Command::Find { .. } | Command::Settings { .. }) => {
                             let _ = tx.send(backend.execute(*command));
                         }
@@ -311,6 +315,7 @@ enum Target {
     Job(crate::tabs::Tab),
     JobAction(crate::tabs::Tab, crate::terminals::Act),
     Search,
+    Group(Group),
     Inbox,
     Notice,
     Koala,
@@ -563,7 +568,7 @@ impl App {
                 && let Some(Tab::Thread(t)) = current(&data.panes.left)
                 && self.frame.observed_thread.as_ref() != Some(t)
                 && self.session.starting.is_none()
-                && self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent)
+                && self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
             {
                 self.take_up(&t.id, false);
             }
@@ -838,6 +843,7 @@ impl App {
                 self.frame.picker = None;
             }
             Target::Search => self.open_panel(false),
+            Target::Group(g) => self.request_frame(Request::Group(g)),
             Target::Notice => self.open_notice(),
             Target::Inbox => self.frame_choose(Target::Tool(Page::Inbox)),
             Target::Koala => self.koala_agent(),
@@ -889,7 +895,9 @@ impl App {
                     }
                     self.frame.right = false;
                     self.frame.picker = None;
-                    if t.cwd != self.checkout().to_string_lossy() {
+                    if t.cwd != self.checkout().to_string_lossy() || self.session.root != self.checkout()
+                        || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
+                    {
                         self.open_checkout(t.cwd.clone().into(), Some(t.id.clone()));
                         return;
                     }
@@ -1547,14 +1555,10 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
         window.offset = window.offset.min(i - 3).max((i - 2).saturating_sub(room))
     }
     window.offset = window.offset.min((end - 3).saturating_sub(room));
-    line(
-        f,
-        1,
-        6,
-        width - 1,
-        if data.rows.first().is_some_and(|r| r.kind == Kind::Heading) { "THREADS" } else { "PROJECTS" },
-        view::HOME_META,
-    );
+    let by_state = data.rows.first().is_some_and(|r| r.kind == Kind::Heading);
+    let (title, group) = if by_state { ("THREADS  ⇄ Projects", Group::Project) } else { ("PROJECTS  ⇄ Status", Group::State) };
+    line(f, 1, 6, width - 1, title, view::HOME_META);
+    window.targets.push((Rect::new(0, 6, width, 1), Target::Group(group)));
     let waiting = data.around.waiting.len();
     for (i, target) in items.into_iter().enumerate() {
         let y = if i < 3 {
@@ -1587,6 +1591,12 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
                     }
                 };
                 let mut text = format!("{}{icon} {}{}", " ".repeat(r.depth.into()), mark(r.state), r.name);
+                if matches!(r.kind, Kind::Project | Kind::Worktree) {
+                    text.push_str(&format!(" ({})", r.count));
+                    if r.kind == Kind::Worktree && window.worker.as_ref().is_some_and(|w| r.id.strip_prefix("tree:") == Some(w.checkout.as_str())) {
+                        text.insert_str(0, "• ");
+                    }
+                }
                 if !r.note.is_empty() {
                     let room = (width as usize).saturating_sub(3 + note_width(r));
                     text = view::cut(&text, room);

@@ -496,6 +496,13 @@ pub fn resume_recipient(p: &mux::Pane, c: &Conversation, launched: bool) -> bool
         && (p.conversation() == c.id || (launched && p.conversation().is_empty()))
 }
 
+// Only interactive recovery can rejoin a protocol stream. Offline delivery stays stricter.
+fn recoverable(p: &mux::Pane, c: &Conversation) -> bool {
+    resume_recipient(p, c, false) || (crate::wired::is(&p.id)
+        && p.parent.is_empty() && p.factory.is_empty() && p.alive == Some(true)
+        && Path::new(&p.stream) == crate::wired::dir(&p.id) && matches_conversation(p, c))
+}
+
 /// A conversation as the timeline lists it, with the pane of mallee's that has it open. tmux keeps the panes of
 /// agents that ended: the one it was taken up in again comes before those, else the last of them.
 pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
@@ -517,7 +524,8 @@ pub fn head(c: Conversation, panes: &[mux::Pane]) -> ConversationHead {
             None => "",
         },
         window: pane.map(|p| types::WinRef { index: p.window }),
-        model: c.model.clone(),
+        model: pane.filter(|p| p.alive == Some(true) && p.marks_after(c.model_at))
+            .map_or_else(|| c.model.clone(), |p| p.model.clone()),
         asked: crate::compose::title(crate::plan::title(&c.asked)).into(),
         said: c.said.clone(),
         active: types::rfc3339(c.active),
@@ -2227,7 +2235,7 @@ impl Session {
         let selected = h.pane;
         let h = head(h.conv, &panes);
         if panes.iter().filter(|p| matches_conversation(p, &h.conv)).any(|p| {
-            p.id != h.pane || (selected.is_empty() && !resume_recipient(p, &h.conv, false))
+            p.id != h.pane || (selected.is_empty() && !recoverable(p, &h.conv))
                 || (!selected.is_empty() && p.id != selected)
         }) {
             let two = panes.iter().filter(|p| matches_conversation(p, &h.conv)).count() > 1;
@@ -5740,6 +5748,21 @@ mod tests {
         assert!(!resume_recipient(&sub, &copy("/b"), false));
         assert!(!resume_recipient(&sub, &copy("/a"), false));
         assert!(resume_recipient(&pane("%1", "/a"), &copy("/a"), false));
+        let id = "w-Abc123";
+        let mut wire = mux::Pane { stream: crate::wired::dir(id).display().to_string(), alive: Some(true), ..pane(id, "/a") };
+        assert!(recoverable(&wire, &copy("/a")));
+        wire.model = "new".into();
+        wire.model_at = 20;
+        let recorded = |model_at| Conversation { model: "old".into(), model_at, ..copy("/a") };
+        assert_eq!(head(recorded(10), std::slice::from_ref(&wire)).model, "new");
+        assert_eq!(head(recorded(30), std::slice::from_ref(&wire)).model, "old");
+        assert!(!resume_recipient(&wire, &copy("/a"), false));
+        assert!(!recoverable(&wire, &copy("/b")));
+        wire.parent = "%7".into();
+        assert!(!recoverable(&wire, &copy("/a")));
+        wire.parent.clear();
+        wire.stream.push_str("-other");
+        assert!(!recoverable(&wire, &copy("/a")));
         assert_eq!(head(copy("/b"), &[sub]).pane, "%7");
         assert!(!head(copy("/a"), &[pane("%7", "/a"), pane("%8", "/a")]).running);
         // Taken up again after its agents ended: the one that runs has it, else the last.

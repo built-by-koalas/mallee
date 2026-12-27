@@ -20,6 +20,7 @@ pub(super) struct Panel {
     index: usize,
     pages: Vec<SettingsPage>,
     results: Vec<find::Row>,
+    reading: Option<(Vec<String>, usize)>,
     undo: bool,
     error: Option<String>,
     save_error: Option<String>,
@@ -84,7 +85,7 @@ impl Panel {
 }
 
 impl App {
-    pub(super) fn open_panel(&mut self, settings: bool) {
+    pub(crate) fn open_panel(&mut self, settings: bool) {
         self.frame.panel = Some(Panel {
             settings,
             refresh: Some(Instant::now()),
@@ -151,6 +152,20 @@ impl App {
                             p.undo = can_undo && p.input.text.is_empty();
                         }
                     }
+                    Ok(Reply::Story { items, .. }) => {
+                        let mut lines = Vec::new();
+                        for item in items {
+                            match item.body {
+                                Body::You { text, .. } => lines.push(format!("You · {text}")),
+                                Body::Agent { by, parts, .. } => for part in parts {
+                                    if let Part::Text(text) = part { lines.push(format!("{by} · {text}")); }
+                                },
+                                _ => {}
+                            }
+                        }
+                        if lines.is_empty() { lines.push("No messages yet.".into()); }
+                        p.reading = Some((lines, 0));
+                    }
                     Ok(Reply::Found { rows, pending }) => {
                         p.results = rows;
                         p.error = None;
@@ -205,6 +220,7 @@ impl App {
         let Some(p) = &mut self.frame.panel else {
             return false;
         };
+        if p.reading.is_some() { return true; }
         if !p.writing || p.editing.is_none() {
             p.field().insert(&text.replace(['\r', '\n'], " "));
             if p.editing.is_none() {
@@ -227,6 +243,24 @@ impl App {
             return false;
         };
         self.session.dirty = true;
+        if let Some((_, offset)) = &mut p.reading {
+            match key.code {
+                Esc => { p.reading = None; p.reply = None; p.error = None; p.refresh = Some(Instant::now()); }
+                Up => *offset = offset.saturating_add(1),
+                Down => *offset = offset.saturating_sub(1),
+                _ => {}
+            }
+            return true;
+        }
+        if key.modifiers == Mods::CONTROL && key.code == Char('r') && !p.settings
+            && let Some(find::Opens::Tab { tab: super::Tab::Thread(t) }) = p.results.get(p.index).map(|r| &r.opens)
+        {
+            let of = Of::Thread(t.clone());
+            p.error = None;
+            p.reading = Some((Vec::new(), 0));
+            self.panel_request(Command::Story { of, before: None, limit: 100 });
+            return true;
+        }
         // Keep filter input responsive during a save, without starting a second write.
         if p.writing && (p.editing.is_some() || !matches!(key.code, Char(_) | Backspace | Delete | Home | End)) {
             return true;
@@ -371,7 +405,7 @@ impl App {
             }
             _ => return true,
         };
-        self.panel_key(KeyEvent::new(code, Mods::NONE))
+        self.panel_key(KeyEvent::new(code, if code == KeyCode::Char('r') { Mods::CONTROL } else { Mods::NONE }))
     }
 }
 
@@ -435,6 +469,21 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
         p.input.draw_field(f, field)
     }
     let mut y0 = y + 3;
+    if let Some((text, offset)) = &mut p.reading {
+        p.hits.clear();
+        let lines: Vec<_> = text.iter().flat_map(|s| view::wrap(s, (w - 5) as usize)).collect();
+        let room = (h - 6) as usize;
+        *offset = (*offset).min(lines.len().saturating_sub(room));
+        let start = lines.len().saturating_sub(room + *offset);
+        if lines.is_empty() {
+            line(f,x+2,y0,w-4,p.error.as_deref().unwrap_or("Loading transcript…"),view::HOME_META);
+        }
+        for (i, s) in lines.iter().skip(start).take(room).enumerate() {
+            line(f,x+2,y0+i as u16,w-4,s,view::HOME_TEXT);
+        }
+        line(f,x+2,y+h-2,w-4,"Read only · recent messages   ↑↓ scroll   Esc results",view::HOME_META);
+        return;
+    }
     p.tabs.clear();
     if let Some(message) = p.save_error.as_ref().or(p.error.as_ref()) {
         line(f, x + 2, y0, w - 4, message, view::HOME_TEXT.bold());
@@ -531,7 +580,9 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
         }
     }
     p.hits = hits;
-    if p.settings && p.pages.is_empty() && p.reply.is_some() && p.error.is_none() {
+    if !p.settings && p.results.is_empty() && (p.reply.is_some() || p.refresh.is_some()) && p.error.is_none() {
+        line(f, x+3, y0, w-6, "Searching…", view::HOME_META)
+    } else if p.settings && p.pages.is_empty() && p.reply.is_some() && p.error.is_none() {
         line(f, x + 3, y0, w - 6, "Loading settings…", view::HOME_META)
     } else if p.count() == 0
         && p.reply.is_none()
@@ -550,6 +601,9 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
         "Enter change  Esc cancel"
     } else if p.settings {
         "↑↓ choose  ←→ change  Tab page  Esc close"
+    } else if let Some(find::Opens::Tab { tab: Tab::Thread(t) }) = p.results.get(p.index).map(|r| &r.opens) {
+        line(f,x+2,bottom,w-4,&format!("{} · {}", t.agent, t.cwd),view::HOME_META);
+        "Enter open  Ctrl+R read only  Esc close"
     } else {
         "↑↓ choose  Enter open  Esc close"
     };
@@ -559,7 +613,9 @@ pub(super) fn draw(window: &mut Window, f: &mut Frame) {
         for label in hint.split("  ") {
             let width = Line::from(label).width() as u16;
             if at + width > x + w - 2 { break; }
-            if label.starts_with("Esc ") || label.starts_with("Enter ") {
+            if label.starts_with("Ctrl+R ") {
+                p.buttons.push((Rect::new(at, bottom+1, width, 1), KeyCode::Char('r')));
+            } else if label.starts_with("Esc ") || label.starts_with("Enter ") {
                 let key = if label.starts_with("Esc ") { KeyCode::Esc } else { KeyCode::Enter };
                 p.buttons.push((Rect::new(at, bottom + 1, width, 1), key));
             }

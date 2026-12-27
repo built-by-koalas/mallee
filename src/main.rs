@@ -2502,8 +2502,20 @@ impl App {
             }
             let dir = path.to_string_lossy();
             let hosted = !self.layout.new_layout && std::env::var_os("TMUX").is_some();
-            let agent = thread.as_ref().and_then(|id| mux::panes(&dir).into_iter()
-                .find(|p| p.alive != Some(false) && if p.agent_session.is_empty() { &p.conv == id } else { &p.agent_session == id }));
+            let agent = if let Some(id) = &thread {
+                let matching: Vec<_> = mux::panes(&dir).into_iter().filter(|p| p.alive != Some(false)
+                    && p.conversation() == id && p.in_directory(&dir)).collect();
+                if matching.len() > 1 {
+                    return self.session.note = "Multiple live agents · choose one in Agents or Ctrl+K then Ctrl+R to read".into();
+                }
+                if let Some(p) = matching.first() {
+                    let project = mux::tagged(&p.id, "koala_project");
+                    if !project.is_empty() && Path::new(&project) != self.checkout() {
+                        return self.session.note = format!("Koala in {project} · open there or Ctrl+K then Ctrl+R to read");
+                    }
+                }
+                matching.into_iter().next()
+            } else { None };
             if hosted && !anew && review.is_none() {
                 let pid = agent.as_ref().map(|p| p.follower.clone());
                 if let Ok(out) = Command::new("tmux").args(["list-panes", "-s", "-F",
@@ -9169,6 +9181,11 @@ fn run() -> Result<(), String> {
                 // (another that asked at the same moment may have it)
                 match std::mem::take(&mut app.session.note) {
                     note if !app.session.home() || app.session.starting.is_some() => app.session.note = note,
+                    e if args.say.is_none() && app.layout.new_layout => {
+                        app.session.note = format!("{e} · Ctrl+K search · Ctrl+R read only");
+                        app.frame_tick();
+                        app.open_panel(false);
+                    }
                     e => {
                         hosted::give_back();
                         if app.offers_terminal(&conv) && let Some((pane, _)) = app.offered.take() {

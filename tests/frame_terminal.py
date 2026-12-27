@@ -13,8 +13,16 @@ import screens as ui
 
 def play():
     ui.make_home()
+    ui.Thread(ui.SHOP, "a2b3c4d5-main", "Main checkout check").you("Main checkout check").says("Main only").write()
     screen = ui.new_frame()
     try:
+        rows = ui.run_api(op="side", group="project")
+        trees = {r["note"]: r for r in rows if r["kind"] == "worktree"}
+        for branch, folder, identity in [(ui.git("branch", "--show-current").strip(), ui.SHOP, "a2b3c4d5-main"), ("fix-empty-search", ui.HOME/"code/sydney", "a1b2c3d4-fix-empty")]:
+            tree = trees[branch]
+            assert tree["count"] and tree["id"] == f"tree:{folder}", tree
+            assert any(r["kind"] == "thread" and r["thread"]["id"] == identity
+                       and r["thread"]["cwd"] == str(folder) and r["project"] == tree["project"] for r in rows), rows
         def resize(width, height):
             ui.tmux("resize-window", "-t", screen.name, "-x", str(width), "-y", str(height))
 
@@ -22,6 +30,17 @@ def play():
             return screen.wait(text, gone, secs=8)
 
         wait("PROJECTS")
+        screen.keys("lit:\x1b[<0;5;7M\x1b[<0;5;7m")
+        wait("THREADS  ⇄ Projects")
+        screen.keys("lit:\x1b[<0;5;7M\x1b[<0;5;7m")
+        wait("PROJECTS  ⇄ Status")
+        screen.keys("C-k", "lit:Both tests pass")
+        wait("Ctrl+R read only")
+        screen.keys("C-r")
+        wait("Read only · recent messages")
+        wait("search ignores case")
+        screen.keys("Escape", "Escape")
+        wait("PROJECTS", "Read only")
         screen.keys("C-z", "b")
         wait("Both tests pass", "PROJECTS")
         screen.keys("C-q", "e")
@@ -65,6 +84,15 @@ def play():
         first = screen.text().splitlines()[0]
         click(first.rindex("×") + 1, 1)
         wait("Notes ×", "Apps ×")
+        screen.keys("Escape")
+        screen.keys("C-z", "e", "G", "Up", "Enter")
+        wait("This Mac")
+        wait("mallee machine check")
+        screen.keys("Enter")
+        wait("Add a project")
+        screen.shot("machines-expanded")
+        screen.keys("Escape")
+        wait("Both tests pass")
         print("Frame grouping, resize, reopen and mouse controls passed")
     finally:
         screen.close()

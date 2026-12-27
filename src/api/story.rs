@@ -365,6 +365,7 @@ impl Backend {
         }
         let mut roots = vec![self.root.clone()];
         if self.all {
+            roots.push(crate::config_file("agent"));
             roots.extend(
                 crate::alone::projects(&crate::config_file("projects"))
                     .into_iter()

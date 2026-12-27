@@ -21,6 +21,8 @@ pub enum Opens {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Row {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub koala_address: Option<String>,
     pub group: String,
     pub icon: String,
     pub name: String,
@@ -32,6 +34,7 @@ pub struct Row {
 impl Row {
     fn tab(group: &str, icon: &str, name: &str, tab: Tab) -> Self {
         Self {
+            koala_address: None,
             group: group.into(),
             icon: icon.into(),
             name: name.into(),
@@ -132,7 +135,8 @@ impl Backend {
             std::thread::Builder::new()
                 .name("find-threads".into())
                 .spawn(move || {
-                    let mut paths = vec![scope];
+                    let koala = crate::config_file("agent").to_string_lossy().into_owned();
+                    let mut paths = vec![scope, koala.clone()];
                     for root in crate::alone::projects(&crate::config_file("projects")) {
                         if token.upgrade().is_none() {
                             return;
@@ -154,7 +158,12 @@ impl Backend {
                             cwd: c.cwd.clone(),
                         });
                         let name = if c.asked.is_empty() { &c.id } else { &c.asked };
-                        Row::tab(group, crate::icons::of(c.agent).mark, name, tab)
+                        let mut r = Row::tab(group, crate::icons::of(c.agent).mark, name, tab);
+                        if c.cwd == koala {
+                            r.key = "Koala".into();
+                            r.koala_address = Some(format!("{}:{}", c.agent, c.id));
+                        }
+                        r
                     };
                     if history
                         .send(all.iter().map(|c| (c.active, row(c, "Thread"))).collect())
@@ -280,6 +289,7 @@ impl Backend {
                             batch.push((
                                 -1,
                                 Row {
+                                    koala_address: None,
                                     group: a.group,
                                     icon: "▫".into(),
                                     name: a.name,

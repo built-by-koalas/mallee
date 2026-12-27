@@ -377,6 +377,9 @@ fn search_all(args: &[String]) -> Result<(), String> {
     if words.is_empty() {
         return Err(HELP.to_string());
     }
+    if all && !as_json && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        eprintln!("Searching across projects, including Koala’s agent folder…");
+    }
     let found = if all && ask.is_some() {
         // Answers use only sources on this machine.
         found_limited(&words, true, 1)?

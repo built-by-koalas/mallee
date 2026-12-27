@@ -93,13 +93,20 @@ impl Page for Machines {
                     },
                 ));
             }
-            for t in &m.threads {
+            let mut threads = m.threads.iter().collect::<Vec<_>>();
+            threads.sort_by_key(|t| &t.cwd);
+            let mut previous = None;
+            for t in threads {
+                if previous != Some(&t.cwd) {
+                    self.rows.push((format!("   {}", t.cwd), Open::Machine(m.name.clone())));
+                    previous = Some(&t.cwd);
+                }
                 let label = side
                     .iter()
                     .find(|r| r.thread.as_ref() == Some(t))
                     .map_or(t.id.as_str(), |r| r.name.as_str());
                 self.rows.push((
-                    format!("     {label}"),
+                    format!("     {} · {label}", t.agent),
                     if m.answers {
                         Open::Thread(t.clone())
                     } else {
@@ -112,7 +119,12 @@ impl Page for Machines {
             }
         }
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
-        let n = area.height as usize;
+        let n = area.height.saturating_sub(2) as usize;
+        if area.height >= 2 {
+            for (dy, text) in ["Add · mallee machine add NAME USER@HOST", "Check · mallee machine check NAME · requires trusted SSH"].iter().enumerate() {
+                view::put(f, area.x, area.y + n as u16 + dy as u16, area.width, Line::styled(*text, view::HOME_META));
+            }
+        }
         let start = (self.cursor + 1).saturating_sub(n);
         for (i, (label, _)) in self.rows.iter().enumerate().skip(start).take(n) {
             let y = area.y + (i - start) as u16;
