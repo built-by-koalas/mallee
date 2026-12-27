@@ -13,7 +13,9 @@ import screens as ui
 
 def play():
     ui.make_home()
-    ui.Thread(ui.SHOP, "a2b3c4d5-main", "Main checkout check").you("Main checkout check").says("Main only").write()
+    main = ui.Thread(ui.SHOP, "a2b3c4d5-main", "Main checkout check")
+    main.you("First prompt").says("Main only")
+    main.you("This follow-up fits the full window but wraps across two lines beside Machines.").says("Second reply").write()
     ui.frame_settings_file()
     (ui.HOME / "config/mallee/projects").write_text(f"{ui.SHOP}\n")
     fresh = ui.Screen(ui.SHOP, "claude")
@@ -34,10 +36,13 @@ def play():
         try:
             other.wait("Other reply", secs=8)
             fresh.keys("C-q", "e", "End", "Up", "Enter")
-            header = fresh.wait("This Mac", secs=8).splitlines()[0]
+            split = fresh.wait("This Mac", secs=8)
+            assert "First prompt" in split and "beside Machines." in split and "Second reply" in split, split
+            header = split.splitlines()[0]
             assert "Main checkout check" in header, header
             fresh.keys("Escape")
-            fresh.wait("Main only", "This Mac", secs=8)
+            wide = fresh.wait("Main only", "This Mac", secs=8)
+            assert "First prompt" in wide and "Second reply" in wide, wide
         finally:
             other.close()
     finally:

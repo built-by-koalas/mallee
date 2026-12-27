@@ -1858,6 +1858,11 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
     // The frame owns navigation. Legacy sidebar focus would cover the entire chat.
     app.left_at = None;
     let old_left = std::mem::take(&mut app.left);
+    let reading = view::column(app, w).1;
+    if app.reading != reading {
+        app.reading = reading;
+        app.layout_thread();
+    }
     let start = app.hits.borrow().len();
     let first_target=app.frame.targets.len();
     let (buffer, cursor) = view::off_screen(w, h, |inner| view::screen(app, inner));

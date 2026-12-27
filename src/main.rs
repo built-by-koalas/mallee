@@ -9651,7 +9651,8 @@ fn ui(app: &mut App, terminal: &mut DefaultTerminal) -> Result<(), String> {
         let size = terminal.size().unwrap_or_default();
         let width = right::main_width(app, size.width);
         app.cols = width;
-        let reading = view::column(app, width).1;
+        // The frame measures the conversation inside its pane, after splitting.
+        let reading = if app.uses_frame() { app.reading } else { view::column(app, width).1 };
         let short = size.height < 14;
         if reading != app.reading || short != app.short_window {
             app.short_window = short;
