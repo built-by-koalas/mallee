@@ -1023,8 +1023,73 @@ fn project_roots(root: &str) -> Vec<String> {
 
 fn project_sources(root: &str) -> (Vec<String>, Vec<mux::Pane>) {
     let roots = project_roots(root);
-    let panes = if roots.len() == 1 { mux::panes(root) } else { mux::all_panes() };
+    let panes = checkout_panes(root, &roots);
     (roots, panes)
+}
+
+fn checkout_panes(root: &str, roots: &[String]) -> Vec<mux::Pane> {
+    if roots.len() == 1 { mux::panes(root) } else { mux::all_panes() }
+}
+
+/// Publish the first folder before looking up any other project's worktrees.
+pub fn load_project_heads(folders: &[String], tx: Sender<(String, Vec<ConversationHead>)>) {
+    load_projects(folders, project_roots, checkout_panes, readers::list,
+        |folder, heads| tx.send((folder.to_owned(), heads)).is_ok());
+}
+
+fn load_projects(folders: &[String], roots: impl Fn(&str) -> Vec<String>,
+    panes: impl Fn(&str, &[String]) -> Vec<mux::Pane>,
+    read: impl Fn(&'static str, &[String]) -> Vec<Conversation> + Sync,
+    mut publish: impl FnMut(&str, Vec<ConversationHead>) -> bool) {
+    let (first, rest) = folders.split_at(folders.len().min(1));
+    for batch in std::iter::once(first).chain(rest.chunks(4)) {
+        let projects: Vec<_> = batch.iter().map(|f| roots(f)).collect();
+        // Account readers compare exact cwd strings. Keep aliases distinct and allow multiple owners.
+        let mut owners = HashMap::<&str, Vec<usize>>::new();
+        let mut paths = Vec::new();
+        for (i, checkouts) in projects.iter().enumerate() {
+            for path in checkouts {
+                let indices = owners.entry(path).or_default();
+                if indices.is_empty() { paths.push(path.clone()); }
+                if indices.last() != Some(&i) { indices.push(i); }
+            }
+        }
+        let mut shared = HashMap::new();
+        for (i, (folder, checkouts)) in batch.iter().zip(&projects).enumerate() {
+            let snapshot = panes(folder, checkouts);
+            let mut threads = thread::scope(|scope| {
+                // OpenCode exports can block. Grok deduplicates prompt IDs across its input.
+                let reads: Vec<_> = readers::AGENTS.iter().map(|&agent| {
+                    let account = batch.len() > 1 && matches!(agent, "codex" | "agy");
+                    let dirs = if account { &paths } else { checkouts };
+                    let read = &read;
+                    let job = (!shared.contains_key(agent)).then(|| scope.spawn(move || read(agent, dirs)));
+                    (agent, account, job)
+                }).collect();
+                let mut all = Vec::new();
+                for (agent, account, job) in reads {
+                    if let Some(job) = job {
+                        let rows = job.join().unwrap_or_default();
+                        if !account { all.extend(rows); continue; }
+                        // An older duplicate can invalidate a terminal match. Only list_heads may trim.
+                        let mut groups = vec![Vec::new(); batch.len()];
+                        for row in rows {
+                            if let Some((last, others)) = owners.get(row.cwd.as_str()).and_then(|ids| ids.split_last()) {
+                                for &owner in others { groups[owner].push(row.clone()); }
+                                groups[*last].push(row);
+                            }
+                        }
+                        shared.insert(agent, groups);
+                    }
+                    all.append(&mut shared.get_mut(agent).unwrap()[i]);
+                }
+                all
+            });
+            // Stable ties follow AGENTS order, as in readers::list_all.
+            threads.sort_by(|a, b| b.active.cmp(&a.active));
+            if !publish(folder, list_heads(threads, snapshot)) { return; }
+        }
+    }
 }
 
 pub fn project_heads(root: &str) -> Vec<ConversationHead> {
@@ -5345,6 +5410,88 @@ fn still_unsent(said: String, refused: Option<&(String, Instant)>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_reads_share_account_scans_after_the_first_delivery() {
+        let folders = ["first", "both", "copy", "alias", "empty", "last"].map(String::from);
+        let scans = Mutex::new(Vec::new());
+        let mut results = Vec::new();
+        let roots = |f: &str| match f {
+            "both" => vec!["/a".into(), "/b".into()],
+            "copy" => vec!["/b".into()],
+            "alias" => vec!["/b/".into()],
+            _ => vec![f.to_owned()],
+        };
+        let panes = |f: &str, _: &[String]| if f == "copy" {
+            vec![mux::Pane { id: "%7".into(), agent: "codex".into(), agent_session: "0".into(), session: tmux::session("/b"), ..Default::default() }]
+        } else if f == "both" {
+            let shell = crate::terminal_link::Shell { wt: "/b".into(), agent: "codex".into(), title: "same".into(), ..Default::default() };
+            vec![mux::Pane { id: "%8".into(), agent: "codex".into(), terminal: Some(shell), session: tmux::session("/b"), ..Default::default() }]
+        } else { vec![] };
+        let read = |agent: &'static str, paths: &[String]| {
+            scans.lock().unwrap().push((agent, paths.to_vec()));
+            let row = |cwd: &str, i: usize| Conversation {
+                agent, cwd: cwd.into(), id: i.to_string(), active: 100 - i as i64,
+                asked: if i == 0 || i == A_FOLDER { "same".into() } else { String::new() }, ..Default::default()
+            };
+            match agent {
+                "codex" => (0..=A_FOLDER).map(|i| row("/b", i)).chain([row("/a", 1), row("/b/", 2)])
+                    .filter(|c| paths.contains(&c.cwd)).collect(),
+                "pi" if paths.len() == 2 => vec![row("/a", 0)],
+                _ => vec![],
+            }
+        };
+        // Original project_heads: one list_all per project, then match panes and trim.
+        let before: Vec<_> = folders.iter().map(|folder| {
+            let paths = roots(folder);
+            let mut rows: Vec<_> = readers::AGENTS.iter().flat_map(|&agent| read(agent, &paths)).collect();
+            rows.sort_by(|a, b| b.active.cmp(&a.active));
+            list_heads(rows, panes(folder, &paths))
+        }).collect();
+        assert_eq!(std::mem::take(&mut *scans.lock().unwrap()).len(), folders.len() * readers::AGENTS.len());
+        load_projects(&folders, roots, panes, read, |f, heads| {
+            assert_eq!(f, folders[results.len()]);
+            let key = |h: &ConversationHead| (h.conv.clone(), h.pane.clone());
+            assert!(heads.iter().map(key).eq(before[results.len()].iter().map(key)));
+            if results.is_empty() { assert_eq!(scans.lock().unwrap().len(), readers::AGENTS.len()); }
+            results.push(heads);
+            true
+        });
+        let scans = scans.into_inner().unwrap();
+        for &agent in readers::AGENTS {
+            let calls: Vec<_> = scans.iter().filter(|(a, _)| *a == agent).map(|(_, paths)| paths.clone()).collect();
+            if matches!(agent, "codex" | "agy") {
+                assert_eq!(calls.len(), 3);
+                assert_eq!(calls[1], ["/a", "/b", "/b/", "empty"]);
+                assert_eq!(calls[2], ["last"]);
+            } else {
+                assert_eq!(calls, folders.iter().map(|f| roots(f)).collect::<Vec<_>>());
+            }
+        }
+        assert_eq!(results.iter().map(Vec::len).collect::<Vec<_>>(), [0, A_FOLDER + 2, A_FOLDER, 1, 0, 0]);
+        assert_eq!(results[1][0].agent, "codex");
+        assert_eq!(results[1][1].agent, "pi");
+        assert!(!results[1][0].running);
+        assert_eq!(results[2][0].pane, "%7");
+        assert_eq!(results[2].last().unwrap().id, (A_FOLDER - 1).to_string());
+    }
+
+    #[test]
+    fn cancelled_project_load_never_opens_the_next_batch() {
+        let folders = ["first", "stop", "b", "c", "d", "later"].map(String::from);
+        let mut sent = Vec::new();
+        load_projects(&folders, |f| {
+            assert_ne!(f, "later");
+            vec![f.to_owned()]
+        }, |f, _| {
+            assert!(matches!(f, "first" | "stop"));
+            vec![]
+        }, |_, _| vec![], |f, _| {
+            sent.push(f.to_owned());
+            f != "stop"
+        });
+        assert_eq!(sent, ["first", "stop"]);
+    }
+
     #[test]
     fn claude_picker_requires_the_session_key_and_a_unique_model() {
         use super::claude_picker;

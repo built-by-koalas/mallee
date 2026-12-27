@@ -94,10 +94,7 @@ fn summary(heads: Option<&Vec<mallee::types::ConversationHead>>, archived: &[Str
 
 /// Each project's threads, read off the keys: sent back as they come.
 pub(super) fn load_heads(folders: Vec<String>, tx: std::sync::mpsc::Sender<(String, Vec<mallee::types::ConversationHead>)>) {
-    std::thread::spawn(move || for f in folders {
-        let heads = mallee::session::project_heads(&f);
-        if tx.send((f, heads)).is_err() { return; }
-    });
+    std::thread::spawn(move || mallee::session::load_project_heads(&folders, tx));
 }
 
 pub fn browse(terminal: &mut DefaultTerminal, here: &Path, start: Start, keys: &crate::keys::Keys, fill: Option<ratatui::style::Color>, gives_way: &mut dyn FnMut()) -> Result<Option<(PathBuf, Option<String>)>, String> {
