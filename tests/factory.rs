@@ -230,7 +230,7 @@ impl Lab {
     fn answer(&self, run: &Value, pick: &str, reason: &str) -> Value { self.person(run, pick, reason).unwrap() }
     fn not_taken(&self, run: &Value, pick: &str, reason: &str) -> String { self.person(run, pick, reason).unwrap_err() }
 
-    /// As mallee's own page does it, for no command can: in a process of its own (`the_person_answers`), as the lab's home is.
+    /// As mallee's own page does it: in a process of its own (`the_person_answers`), as the lab's home is.
     fn person(&self, run: &Value, pick: &str, reason: &str) -> Result<Value, String> {
         let said = tempfile::NamedTempFile::new_in(&self.dir).unwrap();
         let out = self.running(&std::env::current_exe().unwrap(), &["--exact", "the_person_answers", "--nocapture"])
@@ -303,7 +303,7 @@ fn the_person_answers() {
 
 /// Only built-in screens answer. Review every new caller here.
 #[test]
-fn only_the_persons_page_answers_a_run() {
+fn factory_decisions_use_only_the_reviewed_entry_points() {
     fn calls(dir: &Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -322,11 +322,59 @@ fn only_the_persons_page_answers_a_run() {
     let mut found = vec![];
     for dir in ["src", "crates"] { calls(&Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut found); }
     found.sort();
-    assert_eq!(found, ["src/pages/factory.rs", "src/web.rs"]);
+    assert_eq!(found, ["src/api.rs", "src/api/graph.rs", "src/factory_cli.rs", "src/pages/factory.rs", "src/web.rs"]);
 }
 
 #[test]
-fn no_command_answers_a_run_and_its_page_does() {
+fn chat_decision_is_bound_to_the_current_question_and_excludes_workers() {
+    let lab = Lab::new("");
+    let id = lab.start();
+    let first = lab.asked(&id, "plan", "approve");
+    let key = key(&first);
+    let args = ["factory", "decide", &key, "stop", "--user-decision", "Stop this test"];
+    let before = lab.saved(&id);
+    let blocked = lab.command(&args).env("MALLEE_FACTORY_RUN", &id).output().unwrap();
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("cannot answer for the person"));
+    assert!(lab.refused(&args[..4]).contains("--user-decision"));
+    assert_eq!(lab.saved(&id), before);
+    let result = lab.json(&args);
+    assert_eq!(result["answered"][0]["reason"], "Relayed from chat: Stop this test");
+    assert!(lab.refused(&args).contains("already answered"));
+}
+
+#[test]
+fn mcp_runs_the_cli_in_the_managed_checkout_and_relays_only_current_decisions() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let lab = Lab::new("");
+    let call = |name: &str, args: Value| {
+        let mut child = lab.command(&["mcp", "--manage"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let result = &reply["result"];
+        let text = result["content"][0]["text"].as_str().unwrap();
+        if result["isError"] == true { Err(text.to_owned()) } else { Ok(serde_json::from_str::<Value>(text).unwrap()) }
+    };
+    std::fs::write(lab.repo.join("value"), "changed").unwrap();
+    let mut setup = serde_json::json!({"workflow":"look","goal":"Review value","agent":"claude"});
+    let preview = call("factory_preview", setup.clone()).unwrap();
+    setup["stamp"] = preview["stamp"].clone();
+    let run = call("factory_start", setup).unwrap();
+    let id = run["id"].as_str().unwrap();
+    let plan = lab.asked(id, "plan", "approve");
+    let event = call("factory_events", serde_json::json!({"run":id})).unwrap();
+    assert_eq!(event["question"]["decision_key"], key(&plan));
+    let args = serde_json::json!({"decision_key":key(&plan),"pick":"stop","user_decision":"Stop the test"});
+    let stopped = call("factory_decide", args.clone()).unwrap();
+    assert_eq!(stopped["answered"][0]["pick"], "stop");
+    assert!(call("factory_decide", args).unwrap_err().contains("already answered"));
+}
+
+#[test]
+fn bare_answer_is_refused_and_the_page_works() {
     let lab = Lab::new("");
     let id = lab.start();
     let first = lab.asked(&id, "plan", "approve");
