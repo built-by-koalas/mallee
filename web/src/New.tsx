@@ -78,10 +78,11 @@ export function New(props: { remote?: string; provider?: string; project: string
   useEffect(()=>{
     setOptions(undefined);
     if(!frame||!up||!project)return;
-    if (props.remote && typeof told === "object") {
+    const remote = props.remote;
+    if (remote && typeof told === "object") {
       const choices: Places["choices"] = first?.project?.worktrees.map(({name,branch}) => ({
         place: name ? {worktree:name} : "folder", name: name || "In the folder itself",
-        explanation: `${branch} · ${project}`, blocked:null
+        explanation: `${branch} · ${project.slice(remote.length + 2)}`, blocked:null
       })) ?? [];
       setOptions({project,data:{machines:told.machines,choices}});
       if (!again) choose(prev => ({...prev,own:false,worktree:""}));
