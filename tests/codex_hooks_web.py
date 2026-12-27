@@ -97,6 +97,11 @@ await page.waitForURL(u=>u.pathname===new URL(address).pathname);
 await page.locator("main").getByText("MALLEE-WEB-AGAIN",{exact:true}).waitFor();
 await page.screenshot({path:process.env.MALLEE_SMOKE_OUT+"/codex-web-reopened.png"});
 console.log("Search reopened the exact Codex thread and follow-up in Chrome");
+await box.fill("Join MALLEE, WEB and REOPENED with hyphens. Reply only with this result. No tools or edits.");
+await box.press("Enter");
+await page.locator("main").getByText("MALLEE-WEB-REOPENED",{exact:true}).waitFor({timeout:80000});
+assert.equal(page.url(),address);
+console.log("Follow-up delivered after reopening in Chrome");
 const stop=require("node:child_process").spawnSync(process.env.MALLEE_SMOKE_BIN,["web","stop"],{timeout:10000,encoding:"utf8"});
 assert.equal(stop.status,0,stop.stderr);
 assert.match(stop.stdout,/is stopped/);
@@ -141,7 +146,12 @@ console.log("Chrome approved the exact changed hook after review, started real C
         expect('Ctrl+R read only',12)
         display('send-keys','-t','ui','Enter')
         expect('MALLEE-WEB-AGAIN',25)
-        print('TUI search opened the conversation from Chrome')
+        expect('MALLEE-WEB-REOPENED',15)
+        display('send-keys','-t','ui','-l','Join MALLEE, CROSS and REOPENED with hyphens. Reply only with this result. No tools or edits.')
+        expect('CROSS and REOPENED',8)
+        display('send-keys','-t','ui','Enter')
+        expect('MALLEE-CROSS-REOPENED',80)
+        print('TUI sent a follow-up in the reopened Chrome conversation')
         display('send-keys','-t','ui','C-k')
         expect('Search anything',8)
         display('send-keys','-t','ui','-l','Join MALLEE, TUI and PASS')
