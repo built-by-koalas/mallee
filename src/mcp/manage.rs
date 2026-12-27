@@ -11,6 +11,11 @@ struct Tool {
 
 const SETUP: &[&str] = &["agent", "model", "effort", "branch", "range"];
 const TOOLS: &[Tool] = &[
+    Tool { name: "git_status", help: "Show current branch, commit and changes including untracked paths.", required: &[], optional: &[] },
+    Tool { name: "git_diff", help: "Review tracked changes against HEAD, or a local branch since its common ancestor.", required: &[], optional: &["branch", "file"] },
+    Tool { name: "git_check", help: "Check the diff for whitespace errors. Run project tests through reviewed factory workflows.", required: &[], optional: &["branch", "file"] },
+    Tool { name: "git_merge_preview", help: "Calculate the merge tree and conflicts without altering the checkout. Present the exact plan for approval.", required: &["branch"], optional: &[] },
+    Tool { name: "git_merge", help: "Only relay explicit user approval of this exact preview. Merges locally without pushing.", required: &["branch", "stamp", "user_decision"], optional: &[] },
     Tool { name: "sub_close", help: "Save an idle helper and its worktree before closing. Use sub_closed to recover it.", required: &["helper"], optional: &[] },
     Tool { name: "sub_closed", help: "List saved helpers for this checkout with exact conversation IDs.", required: &[], optional: &[] },
     Tool { name: "sub_resume", help: "Resume an exact saved conversation here without sending a task.", required: &["session"], optional: &[] },
@@ -243,6 +248,10 @@ pub(super) fn call(name: &str, args: &Value, machines: bool) -> Result<String, S
     if matches!(name, "sub_closed" | "sub_resume") {
         validate(name, args)?;
         return crate::sub::close::managed(args["session"].as_str());
+    }
+    if name.starts_with("git_") {
+        validate(name, args)?;
+        return super::integrate::run(std::path::Path::new(&crate::sub::root()?), name, args);
     }
     let argv = command(name, args)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

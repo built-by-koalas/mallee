@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 mod manage;
+mod integrate;
 
 fn tools() -> Value {
     json!([
