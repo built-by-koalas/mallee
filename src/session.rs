@@ -230,6 +230,8 @@ pub struct Detail {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InboxPreview {
     said: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) permission: bool,
     doing: String,
     sign_in: bool,
     question: Option<String>,
@@ -248,14 +250,18 @@ pub struct InboxPreview {
 impl InboxPreview {
     pub fn read(win: &mut crate::places::Window) {
         if crate::wired::is(&win.pane) {
-            // Protocol agents have no terminal screen. Open their thread to answer the live request.
-            let d = crate::wired::detail(&win.pane);
-            win.working = d.working;
-            win.inbox = Some(Self {
-                thread: mux::in_conversation(&win.pane, &win.agent),
-                question: d.asks.map(|a| a.text),
-                ..Default::default()
-            });
+            let dir = crate::wired::dir(&win.pane);
+            let wire = mallee_driver::wire::at(&dir);
+            let mut preview = Self { thread: wire.session(&dir).unwrap_or_default(), ..Default::default() };
+            if let Some(q) = wire.pending(&dir) {
+                preview.question = Some(q.asks.text);
+                preview.prompt = Some(q.id);
+                preview.permission = q.permission;
+            }
+            let state = wire.state(&dir);
+            win.working = matches!(state, Some(mallee_driver::wire::State::Working));
+            win.failed = matches!(state, Some(mallee_driver::wire::State::Failed(_)));
+            win.inbox = Some(preview);
             return;
         }
         let screen = mux::capture(&win.pane);
@@ -276,6 +282,7 @@ impl InboxPreview {
                 preview.notes = a.notes;
                 preview.own = a.own;
             }
+            preview.permission = crate::asks::permission(&win.pane).is_some();
             preview.question = Some(a.text);
         }
         win.inbox = Some(preview);
@@ -1571,7 +1578,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
-            let _ = tx.send(done(Err(format!("{agent} is not installed here"))));
+            let _ = tx.send(done(Err(agents::missing(&agent, &root))));
             return;
         }
         let sub = replaces.as_ref().filter(|(_, helper)| *helper).map(|_| (mux::SWITCHING, ""));
@@ -2218,6 +2225,14 @@ impl Session {
     /// A conversation taken up: joined where its agent runs, else started again on it; or, `hand_to_mine`,
     /// handed to the agent in hand, started with what is said next.
     pub fn take_up(&mut self, h: ConversationHead, hand_to_mine: bool) {
+        self.take_up_at(h, hand_to_mine, None);
+    }
+
+    pub fn take_up_live(&mut self, h: ConversationHead, pane: &str) {
+        self.take_up_at(h, false, Some(pane));
+    }
+
+    fn take_up_at(&mut self, h: ConversationHead, hand_to_mine: bool, live: Option<&str>) {
         self.withheld_context = None;
         // (for this one alone, also where it isn't taken up)
         let wakes_on = self.wakes_on.take();
@@ -2257,7 +2272,9 @@ impl Session {
         let selected = h.pane;
         let h = head(h.conv, &panes);
         if panes.iter().filter(|p| matches_conversation(p, &h.conv)).any(|p| {
-            p.id != h.pane || (selected.is_empty() && !recoverable(p, &h.conv))
+            let exact_stream = live == Some(p.id.as_str()) && !p.helper() && p.factory.is_empty()
+                && p.alive == Some(true) && Path::new(&p.stream) == crate::wired::dir(&p.id);
+            p.id != h.pane || (selected.is_empty() && !exact_stream && !recoverable(p, &h.conv))
                 || (!selected.is_empty() && p.id != selected)
         }) {
             let two = panes.iter().filter(|p| matches_conversation(p, &h.conv)).count() > 1;
@@ -2265,6 +2282,9 @@ impl Session {
                 else { "The active agent is ambiguous or changed. Select the live thread again." }.into();
         }
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
+        if live.is_some_and(|pane| pane != h.pane || !runs) {
+            return self.note = "The live agent changed or disconnected before its transcript was saved.".into();
+        }
         // (started from elsewhere since: what was said is for the chosen model, not for whatever that one is on)
         if wakes_on.is_some() && runs { return self.note = "Its agent runs by now. Look at its model, then send this again.".into(); }
         // said before the thread on screen is cleared for it

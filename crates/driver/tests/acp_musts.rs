@@ -203,6 +203,7 @@ fn unverified_modes_require_the_agents_own_terminal() {
     for agent in ["grok", "opencode", "agy", "codex"] {
         let mut s = st.spec(agent, "ask");
         s.env.retain(|(k, _)| k != "MALLEE_ACP_TRY");
+        s.mode = "unverified".into();
         let why = wire::of(agent).unwrap().start(&s).unwrap_err();
         assert!(why.contains(agent) && why.contains("its own terminal"), "{why}");
         assert!(!s.dir.exists(), "{agent}: nothing is made");

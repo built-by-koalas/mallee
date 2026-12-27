@@ -227,6 +227,8 @@ export interface Question {
   asked_by: { name: string; agent: AgentName };
   machine: string;
   cwd: string;
+  project?: string;
+  worktree?: string;
   /** what would run */
   command?: string;
   /** all of what would run is known. Without it only `deny` may be offered, and beside a `change` shown whole `once` too */
@@ -371,7 +373,7 @@ export type FromServer =
    *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
    *  hidden in the terminal, helpers not counted. Missing: none. One that asks, itself or a helper,
    *  is in the list for as long as it does and not in `away`; a hidden one is back as it replies too */
-  | { event: "home"; host: string; threads: Row[]; machines?: { name: string; more?: number; away?: number }[]; /** the stops of all agents that stand, whole each time. Missing: none */ stopped?: Halt[]; changes?: true; gone?: ThreadId[] }
+  | { event: "home"; host: string; threads: Row[]; machines?: { name: string; state?: "ok" | "connecting" | "offline" | "old"; more?: number; away?: number }[]; /** the stops of all agents that stand, whole each time. Missing: none */ stopped?: Halt[]; changes?: true; gone?: ThreadId[] }
   /** all of them, and again when one was installed, signed in or out */
   | { event: "agents"; agents: Agent[] }
   /** `open` or `home` was done, here in the stream: all from here on is of this thread (missing: of none), all before it
@@ -688,7 +690,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   draft: { params: { thread: ThreadId | "new"; text: string; left?: { key: string; text: string }[]; done?: string[]; unqueue?: string[]; /** to stay in the box, or come back into it, from words that `done` lets go of */ files?: string[]; anyway?: true; over?: string[]; n?: number }; result: true | { draft: string } };
   /** 3. One more at the end, for the agent that runs now: for another, or after `mallee web` was started again, it is held.
    *  Its `key` is its id. `draft`: what is left in the box, in the same write; `over` and `n` as in `say` */
-  begin: { params: {key:string;project:string;place:WorkPlace;agent:string;model?:string;effort?:string;text:string;pictures?:string[]}; result: {thread:ThreadId;warning?:string} };
+  begin: { params: {key:string;project:string;scoped?:true;place:WorkPlace;agent:string;model?:string;effort?:string;text:string;pictures?:string[]}; result: {thread:ThreadId;warning?:string} };
   queue: { params: { thread: ThreadId; target: Target; text: string; files?: string[]; draft?: string; over?: string[]; n?: number }; result: { id: string } };
   /** 3. Takes one out. Read its words from `kept` first */
   unqueue: { params: { thread: ThreadId; id: string }; result: true };

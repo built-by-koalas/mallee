@@ -140,8 +140,13 @@ pub(super) fn inbox(app: &mut App, f: &mut Frame, r: Rect, front: bool) {
     let width = r.width.saturating_sub(4);
     let y = r.y + 3;
     line(f, x, y, width, &format!("Waiting on you  {}", list.len()), view::HOME_TEXT.bold());
+    let unchecked = d.machines.iter().filter(|m| !m.answers).map(|m| m.name.as_str()).collect::<Vec<_>>();
+    if !unchecked.is_empty() {
+        line(f, x, y + 1, width, &format!("Questions unavailable on {}. Check Machines.", unchecked.join(", ")), view::HOME_META);
+    }
     if list.is_empty() {
-        line(f, x, y + 3, width, "Nothing waits on you", view::HOME_TEXT);
+        let empty = if unchecked.is_empty() { "Nothing waits on you" } else { "No questions from connected machines" };
+        line(f, x, y + 3, width, empty, view::HOME_TEXT);
         line(f, x, y + 4, width, "Questions from your agents show up here.", view::HOME_META);
     }
     let i = app.frame.around.index(list);
@@ -167,11 +172,23 @@ pub(super) fn inbox(app: &mut App, f: &mut Frame, r: Rect, front: bool) {
             from += &format!(" · {}", q.checkout.rsplit('/').next().unwrap_or(""))
         }
         if let Some(row) = place {
+            if let Some(machine) = &row.machine {
+                from += &format!(" · {machine}");
+            }
             from += &format!(" · {}", row.name)
         }
         line(f, x + 2, top + 1, width.saturating_sub(2), &from, view::HOME_META);
+        if !q.checkout.starts_with("app:") {
+            let path = if q.checkout.starts_with('@') {
+                q.checkout.split_once('/').map_or(q.checkout.as_str(), |(_, path)| path)
+            } else {
+                q.checkout.as_str()
+            };
+            let width = width.saturating_sub(2);
+            line(f, x + 2, top + 2, width, &view::middle(path, width as usize), view::HOME_META);
+        }
         if let Some(tab) = destination(q) {
-            app.frame.targets.push((Rect::new(x, top, width, 2), Target::Open(tab)))
+            app.frame.targets.push((Rect::new(x, top, width, 3), Target::Open(tab)))
         }
     }
     line(f, x, r.bottom() - 1, width, "↑↓ choose  Enter open  Esc back to the agent  q close tab", view::HOME_META);

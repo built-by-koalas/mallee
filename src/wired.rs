@@ -211,15 +211,30 @@ pub(crate) fn all() -> Vec<String> {
     entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| is(n) && dir(n).join(LABELS).exists()).collect()
 }
 
+fn live_agent(pane: &str, cwd: &str, id: &str) -> Option<&'static str> {
+    let labels = labels(pane)?;
+    if id.is_empty() || labels.get("mallee_cwd")?.as_str() != cwd || !alive(pane) { return None; }
+    let dir = dir(pane);
+    if wire::at(&dir).session(&dir).as_deref() != Some(id) { return None; }
+    let agent = labels.get("mallee_agent")?;
+    mallee_driver::agents::AGENTS.iter().copied().find(|a| a == agent)
+}
+
 pub(crate) fn running_thread(thread: &crate::api::ThreadKey) -> bool {
-    all().into_iter().any(|pane| {
-        let Some(labels) = labels(&pane) else { return false };
-        if labels.get("mallee_agent") != Some(&thread.agent) || labels.get("mallee_cwd") != Some(&thread.cwd) || !alive(&pane) {
-            return false;
-        }
-        let dir = dir(&pane);
-        wire::at(&dir).session(&dir).as_deref() == Some(&thread.id)
-    })
+    all().into_iter().any(|pane| live_agent(&pane, &thread.cwd, &thread.id) == Some(thread.agent.as_str()))
+}
+
+/// A protocol session can have an identity before the provider saves a transcript.
+pub fn live_thread(agent: Option<&str>, cwd: &str, id: &str) -> Result<Option<(crate::readers::Conversation, String)>, String> {
+    let mut matches = all().into_iter().filter_map(|pane| {
+        let found = live_agent(&pane, cwd, id).filter(|a| agent.is_none_or(|agent| agent == *a))?;
+        Some((found, pane))
+    });
+    let Some((agent, pane)) = matches.next() else { return Ok(None) };
+    if matches.next().is_some() {
+        return Err("More than one live agent matches this thread · choose its exact session in Agents".into());
+    }
+    Ok(Some((crate::readers::Conversation { agent, cwd: cwd.into(), id: id.into(), ..Default::default() }, pane)))
 }
 
 pub(crate) fn alive(pane: &str) -> bool {

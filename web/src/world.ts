@@ -39,7 +39,7 @@ export interface World {
   host?: string;
   os?: "mac" | "linux";
   threads?: Row[];
-  machines?: { name: string; more?: number; away?: number }[];
+  machines?: Extract<FromServer, { event: "home" }>["machines"];
   /** The stops of all agents that stand. */
   stopped?: Halt[];
   agents?: Agent[];

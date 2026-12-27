@@ -123,6 +123,14 @@ export function App({ world, status, route, projects, listed, came, now, does }:
       </div>
     </>
   );
+  const remoteNew = route.at === "new" && route.machine !== undefined && (
+    <div class="pane-state">
+      <h2>New thread on {route.machine}</h2>
+      <p>{route.project}</p>
+      <p>Open this project in Mallee’s terminal on {route.machine} to start a thread. You can open existing threads on a compatible machine and review pending requests from Machines.</p>
+      {world.newLayout && <button class="b" onClick={()=>does.go({at:"machines"})}>Back to Machines</button>}
+    </div>
+  );
   return (
     <Going.Provider value={does.go}>
       <Live.Provider value={up}>
@@ -132,7 +140,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
           ? <SecondConversation source={source} key={id} parent={does} thread={id} now={now}/>
           : <Page {...{world,now,does,up,source}} thread={id} />}
           begin={(draft,began) => <New key={draft.id} project={draft.project??undefined} {...(draft.provider&&{provider:draft.provider})} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={params=>does.start(params,began)} />}
-          content={page => page === "unlisted" && open ? <Page {...{world, now, does, up}} thread={open.thread} />
+          content={page => page === "remote-new" ? remoteNew : page === "unlisted" && open ? <Page {...{world, now, does, up}} thread={open.thread} />
             : page === "empty" && none && listed && projects.length===0 ?
             <div class="pane-state"><h2>No projects yet</h2>
               <p>A project is a folder your agents work in. It doesn't need git.</p>
@@ -166,7 +174,7 @@ export function App({ world, status, route, projects, listed, came, now, does }:
             : route.at === "build" ? route.thread && builder ? <Beside talk={<Page {...{world,now,does,up}} thread={route.thread} />} files={builder} /> : builder
             : route.at === "apps" ? <Apps route={route} ask={does.ask} up={up} />
             : route.at === "usage" ? <Usage ask={does.ask} up={up} now={new Date(now)} />
-            : route.at === "new" ? <New key={`new ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
+            : route.at === "new" ? remoteNew || <New key={`new ${route.project}`} project={route.project} rows={world.threads} agents={world.agents} host={world.host} ask={does.ask} up={up} desk={does.desk} onStart={does.start} />
             : route.at === "start" || (none && route.at === "list") ? <Start {...(world.os && { os: world.os })} agents={world.agents} ask={does.ask} up={up} go={does.go} />
             : route.at === "list" ? !narrow && (home || head) : null}
           {(route.at === "thread" || route.at === "changes") && up && open && !open.asked && !open.refused &&

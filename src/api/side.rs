@@ -377,7 +377,9 @@ impl Backend {
                 for tree in &m.worktrees {
                     trees.push((format!("@{}/{}", m.name, tree.path), location(&m.name, &tree.branch)));
                     for w in &tree.windows {
-                        let detail = w.inbox.clone().unwrap_or_default().detail(w.working);
+                        let preview = w.inbox.clone().unwrap_or_default();
+                        let permission = preview.permission;
+                        let detail = preview.detail(w.working);
                         let mut row = Row::new(
                             Kind::Thread,
                             2,
@@ -406,8 +408,8 @@ impl Backend {
                             let thread = row.thread.as_ref().unwrap();
                             let title = detail.asks.as_ref().map_or_else(|| "Sign in".into(), |q| q.text.clone());
                             waiting.push(Waiting {
-                                id: match detail.prompt {Some(id)=>id,None=>super::stamp(&(thread,&title))?},
-                                kind: if detail.sign_in {WaitKind::Permission} else {WaitKind::Question},
+                                id: match detail.prompt {Some(id)=>Waiting::prompt_id(thread,&id)?,None=>super::stamp(&(thread,&title))?},
+                                kind: if detail.sign_in || permission {WaitKind::Permission} else {WaitKind::Question},
                                 from: w.agent.clone(), title, checkout: thread.cwd.clone(),
                                 thread: Some(thread.clone()), run: None, step: None, asked_at: 0
                             });

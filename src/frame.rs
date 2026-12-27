@@ -903,8 +903,9 @@ impl App {
                     }
                     self.frame.right = false;
                     self.frame.picker = None;
+                    let here = self.session.conv.as_ref().is_some_and(|c| c.id == t.id && c.agent == t.agent && c.cwd == t.cwd);
                     if t.cwd != self.checkout().to_string_lossy() || self.session.root != self.checkout()
-                        || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
+                        || !here && !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
                     {
                         self.open_checkout(t.cwd.clone().into(), Some(t.id.clone()));
                         return;

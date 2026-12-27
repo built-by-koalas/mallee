@@ -38,6 +38,7 @@ export interface Chosen {
   effort: string;
   /** Missing: a copy of its own. "": the folder itself. Else the copy of that name. */
   where?: string;
+  missingWorktree?: string;
 }
 
 /** What `add` answered counts as a project until `places` has it too: that list is read anew only every few seconds.
@@ -71,7 +72,7 @@ const hereOf = (told: Places, host: string | undefined): Machine | undefined => 
 
 /** The one an address names: by its id, as for one that was just added, or by its name. Two can have one name. */
 const called = (projects: Machine["projects"], name: string | undefined): Machine["projects"][number] | undefined =>
-  projects.find((p) => p.id === name) ?? projects.find((p) => p.name === name);
+  projects.find((p) => p.id === name) ?? (projects.filter((p) => p.name === name).length === 1 ? projects.find((p) => p.name === name) : undefined);
 
 /** Whether a start nobody knows of was in the project this address names, or it names none. */
 export function repeats(told: Places, host: string | undefined, name: string | undefined, project: string | undefined): boolean {
@@ -102,7 +103,7 @@ export function places(told: Places, host: string | undefined, name: string | un
   });
   // (where it isn't known whether somebody is signed in, it can be tried: after one that surely is, before one that surely isn't)
   const usable = agents.filter((a) => a.signed_in !== false);
-  const project = picked.project === KOALA ? undefined : projects.find((p) => p.id === picked.project) ?? called(projects, name) ?? (name === undefined ? projects[0] : undefined);
+  const project = picked.project === KOALA ? undefined : picked.project !== undefined ? projects.find((p) => p.id === picked.project) : called(projects, name) ?? (name === undefined ? projects[0] : undefined);
   // (one asked for that isn't there is none: the words must not go to work in another folder)
   // The agent that was started last in this project, by the person: a helper's was somebody else's choice.
   const last = rows.filter((r) => r.project === project?.name && r.parent === undefined && !r.koala).toSorted((a, b) => b.active - a.active)[0];
@@ -120,11 +121,14 @@ export function places(told: Places, host: string | undefined, name: string | un
   // (agy wants one named with a model, else the start is refused: the thread's own, else the model's usual)
   const usual = agent?.name === "agy" && model !== "" ? (its?.effort ?? agent.efforts[0] ?? "") : "";
   const effort = agent?.efforts.includes(asked) ? asked : usual;
+  const worktree = picked.worktree || undefined;
+  const listedWorktree = project?.worktrees.find((w) => worktree !== undefined && w.name === worktree);
   return {
     machine: here?.name ?? "", projects, agents, missing: (here?.agents ?? []).filter((a) => !a.installed).map((a) => a.name),
     ...(project && { project }), ...(agent && { agent }), ...(wanted && !agent && { gone: wanted }),
     model, effort,
-    ...(picked.worktree && project?.worktrees.some((w) => w.name === picked.worktree) ? { where: picked.worktree } : picked.own === false && { where: "" }),
+    ...(listedWorktree ? { where: listedWorktree.name } : picked.own === false && { where: "" }),
+    ...(worktree && !listedWorktree && { missingWorktree: worktree }),
   };
 }
 

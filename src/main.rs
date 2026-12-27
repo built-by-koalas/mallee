@@ -9175,12 +9175,20 @@ fn run() -> Result<(), String> {
     if let Some(id) = &args.thread {
         app.frame.selected_koala = app.opened_in.is_some();
         let roots = [app.session.root.to_string_lossy().into_owned()];
-        match readers::find(args.agent.as_deref(), &roots, id) {
-            Some(c) => {
+        let thread = match readers::find(args.agent.as_deref(), &roots, id) {
+            Some(c) => Ok(Some((c, None))),
+            None => mallee::wired::live_thread(args.agent.as_deref(), &roots[0], id)
+                .map(|found| found.map(|(c, pane)| (c, Some(pane)))),
+        };
+        match thread {
+            Ok(Some((c, pane))) => {
                 let conv = c.clone();
                 // never an empty chat that takes the words meant for it
                 match in_hand::free(c) {
-                    Ok(h) => app.session.take_up(h, false),
+                    Ok(h) => match pane {
+                        Some(pane) => app.session.take_up_live(h, &pane),
+                        None => app.session.take_up(h, false),
+                    },
                     Err(e) => app.session.note = e,
                 }
                 // (another that asked at the same moment may have it)
@@ -9208,7 +9216,8 @@ fn run() -> Result<(), String> {
                     }
                 }
             }
-            None => app.session.note = "That thread is no longer in this checkout".into(),
+            Ok(None) => app.session.note = "That thread is no longer in this checkout".into(),
+            Err(e) => app.session.note = e,
         }
     } else if let Ok(Some(h)) = last {
         let conv = h.conv.clone();

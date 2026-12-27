@@ -68,7 +68,10 @@ export function useStory(open:Open,ask:Link["ask"],enabled:boolean,up:boolean) {
     return ()=>{window.removeEventListener("mallee-run-started",started);done=true;clearTimeout(timer);refresh.current=()=>{}};
   },[id,up,open.state?.folder_gone]);
   useEffect(()=>refresh.current(),[open.entries,open.state?.busy,open.state?.asks]);
-  return {loading:!!source && !open.entries?.length && up && !error && page?.id!==id && !open.state?.folder_gone,page:page?.id===id?page?.data:undefined,error,earlier:()=>refresh.current(true)};
+  const saved = page?.id === id ? page?.data : undefined;
+  // A live protocol conversation can have replies before the saved transcript exists.
+  const shown = saved && (!open.entries?.length || saved.items.length > 0) ? saved : undefined;
+  return {loading:!!source && !open.entries?.length && up && !error && page?.id!==id && !open.state?.folder_gone,page:shown,error,earlier:()=>refresh.current(true)};
 }
 
 function Detail({part}:{part:StoryPart}) {

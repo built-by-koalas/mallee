@@ -324,6 +324,7 @@ impl App {
                     d.key = Some(format!("{n:016x}"));
                 }
                 let message = Begin {
+                    scoped: false,
                     key: d.key.clone().unwrap_or_default(),
                     project: d.project.clone(),
                     place: place.place.clone(),

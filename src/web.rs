@@ -163,7 +163,7 @@ struct Asked {
 }
 
 /// A person's words that an agent has to be started for: whether it was told them comes later. No thread: a new one's.
-struct Rest { key: String, text: String, thread: Option<String> }
+struct Rest { key: String, text: String, thread: Option<String>, draft_box: String }
 
 /// A line of the child's: an answer, or an event.
 #[derive(Deserialize)]
@@ -866,7 +866,12 @@ impl Server {
 
     fn receive_file(&self, thread:String, name:String, window:String, len:u64, body:impl FnOnce(&mut std::fs::File)->std::io::Result<()>) -> Result<added::Added,Value> {
         // a thread that isn't there yet has only its box. Any other is the one this window has, and its agent can read what lies here
-        if thread != "new" {
+        if let Some(project) = thread.strip_prefix("new:").filter(|project| std::path::Path::new(project).is_absolute()) {
+            if !self.streams.lock().unwrap().contains_key(&window) { return Err(lost()); }
+            if let Err(why) = crate::api::Backend::everywhere().and_then(|backend| backend.places(project)) {
+                return Err(refused(&why, "changed"));
+            }
+        } else if thread != "new" {
             let Some(stream) = self.streams.lock().unwrap().get(&window).cloned() else { return Err(lost()) };
             let its = stream.thread.lock().unwrap().clone();
             if !its.is_some_and(|its| self.same(&its, &thread)) { return Err(refused("That thread isn't open here any more.", "gone")); }
@@ -1069,6 +1074,7 @@ impl Server {
         let (method, p) = (ask.method.as_str(), &ask.params);
         let prepared;
         let mut begin = None;
+        let mut draft_box = "new".to_owned();
         let (method,p) = if method == "begin" {
             let new = match serde_json::from_value::<crate::api::composer::Begin>(p.clone()) {
                 Ok(new) if new.key == key => new,
@@ -1080,7 +1086,8 @@ impl Server {
                 Ok(params) => params,
                 Err(e) => return refused(&e, "not_started"),
             };
-            if let Err(no) = self.words.pictures("new", &new.pictures) {return no}
+            if new.scoped { draft_box = format!("new:{}", new.project); }
+            if let Err(no) = self.words.pictures(&draft_box, &new.pictures) { return no; }
             begin = Some(new);
             ("start", &prepared)
         } else { (method,p) };
@@ -1297,9 +1304,10 @@ impl Server {
         let remote = thread.strip_prefix('@').and_then(|s| s.split_once('/')).is_some_and(|(name, _)|
             machine == name && (method == "answer" || method == "say" && !files && !waited && params["with"].is_null()));
         if !remote && (method == "start" || !params["target"].is_null()) && machine != host {
-            return refused("That is on another machine. Use Mallee in a terminal for it. Nothing was sent.", "unsupported");
+            let there = machine.as_str().filter(|name| !name.is_empty()).unwrap_or("the other machine");
+            return refused(&format!("Use Mallee’s terminal on {there} for this action. Nothing was sent."), "unsupported");
         }
-        let rest = |thread: Option<&str>| Some(Rest { key: key.into(), text: p["text"].as_str().unwrap_or("").into(), thread: thread.map(Into::into) });
+        let rest = |thread: Option<&str>| Some(Rest { key: key.into(), text: p["text"].as_str().unwrap_or("").into(), thread: thread.map(Into::into), draft_box: draft_box.clone() });
         match method {
             "open" => {
                 if p["take"] == true { self.let_go(thread, &stream); }
@@ -1336,13 +1344,13 @@ impl Server {
                 // out of the box before it begins, and the new thread's before this is answered (`hear`)
                 let text = p["text"].as_str().unwrap_or("");
                 if text.trim().is_empty() && !files { return refused("There are no words. Nothing was started.", "not_started"); }
-                match self.words.leaves("new", p, key, text, &ask.stream, &|_| Ok(())) {
+                match self.words.leaves(&draft_box, p, key, text, &ask.stream, &|_| Ok(())) {
                     Err(no) => return no,
                     // asked again, it goes on where it was and gives the thread that began: as long as that is known (`start::once`)
                     Ok(Some(unsure)) if !crate::config_file("phone-starts").join(key).exists() => return unsure,
                     Ok(_) => {}
                 }
-                params["text"] = match self.words.typed("new", key, text) {
+                params["text"] = match self.words.typed(&draft_box, key, text) {
                     Ok(typed) => json!(typed),
                     // its words are the new thread's by now: it is only told which one that is, and nothing is typed again
                     Err(_) if crate::start::began(&crate::config_file("phone-starts"), key) => json!(text),
@@ -1356,7 +1364,7 @@ impl Server {
                 }
                 // it says `maybe` where one can have begun
                 if told.get("error").is_some() && told.get("code").is_none() { told["code"] = json!("not_started"); }
-                let _ = self.words.heard("new", key, &told, true);
+                let _ = self.words.heard(&draft_box, key, &told, true);
                 told
             }
             // a message that waited, with nobody there who pressed anything: only to the agent that was looked at, at rest
@@ -1857,7 +1865,7 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
                 if let Some(rest) = asked.rest.filter(|_| done) {
                     let new = rest.thread.is_none();
                     if let Some(thread) = rest.thread.or_else(|| answer["result"]["thread"].as_str().map(Into::into)) {
-                        if new { let _ = words.began(&thread, &rest.key, &rest.text); }
+                        if new { let _ = words.began(&rest.draft_box, &thread, &rest.key, &rest.text); }
                         rests.insert(thread, rest.key);
                     }
                 }
@@ -2001,7 +2009,7 @@ mod tests {
         let server = server(dir.path());
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         let stream = Stream { finder: Default::default(), layout_seen: Default::default(), notices: Default::default(), stdin: Mutex::new(child.stdin.take()), asked: Mutex::default(), next: AtomicU64::new(1), host: OnceLock::new(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
-        let rests = |id: u64, key: &str, thread: Option<&str>| { stream.asked.lock().unwrap().insert(id, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: Some(Rest { key: key.into(), text: "Plan the shop".into(), thread: thread.map(Into::into) }) }); };
+        let rests = |id: u64, key: &str, thread: Option<&str>| { stream.asked.lock().unwrap().insert(id, Asked { answer: mpsc::channel().0, opened: None, acts: true, rest: Some(Rest { key: key.into(), text: "Plan the shop".into(), thread: thread.map(Into::into), draft_box: "new".into() }) }); };
         let all = |thread: &str, key: &str| server.words.leaves(thread, &json!({}), key, "Plan the shop", "", &|_| Ok(())).unwrap();
         all("new", "start-one");
         rests(1, "start-one", None);
