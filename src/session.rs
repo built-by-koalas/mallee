@@ -693,7 +693,8 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
 // says last, just above its prompt (between the last two rules), is that it was interrupted.
 pub(crate) fn claude_interrupted(screen: &str) -> bool {
     let mut rules = 0;
-    let mut lines = screen.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    // Claude can draw a side panel with a vertical divider even on otherwise empty rows.
+    let mut lines = screen.lines().rev().map(|line| line.trim().trim_end_matches('│').trim_end()).filter(|l| !l.is_empty());
     for _ in 0..14 {
         let Some(line) = lines.next() else { return false };
         if line.starts_with('─') {
@@ -5712,6 +5713,9 @@ mod tests {
         let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");
         assert!(!claude_interrupted(&working));
         let rejected = format!("⏺ Write(notes.txt)\n  ⎿  Rejected write to notes.txt\n      1 hello\n      2 world\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on · ← 4 agents\n");
+        let split = format!("● Write(notes.txt)     │\n ⎿  Rejected write to notes.txt   │\n  1 hello    │\n      │\n{rule}\n❯ \n{rule}\n -- INSERT -- ⏸ manual mode on");
+        assert!(stopped_short("claude", &split));
+        assert!(!stopped_short("claude", &split.replace("1 hello", "✻ Thinking…")));
         assert!(stopped_short("claude", &rejected));
         assert!(stopped_short("claude", &rejected.replace('⏺', "●")));
         assert!(!stopped_short("claude", &rejected.replace("Write(notes.txt)", "Write(other.txt)")));
