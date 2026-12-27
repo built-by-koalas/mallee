@@ -348,6 +348,10 @@ fn turns(messages: &[Value]) -> Vec<Turn> {
                         _ => {}
                     }
                 }
+                if let Some(message) = m["error"]["message"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    ctx.push(Turn { kind: "said".into(), at: at.clone(), status: "failed".into(),
+                        text: format!("OpenCode failed · {message}"), ..Default::default() });
+                }
                 if ctx.turns.len() > before && let Some(u) = used(m) {
                     ctx.turns.last_mut().unwrap().usage = Some(Box::new(u));
                 }
@@ -586,6 +590,19 @@ mod tests {
         for state in [json!({"status": "running", "input": input}), json!({"status": "error", "input": input, "error": "dismissed"})] {
             assert!(read(state).iter().all(|t| t.kind == "question" && t.answer.is_empty()));
         }
+    }
+
+    #[test]
+    fn shows_one_provider_failure_even_without_assistant_text() {
+        let error = serde_json::json!({"type":"provider.quota","message":"Allowance reached"});
+        let out = turns(&[
+            serde_json::json!({"type":"user","text":"Hello"}),
+            serde_json::json!({"type":"assistant","content":[],"error":error}),
+            serde_json::json!({"type":"idle","error":error}),
+        ]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1].status, "failed");
+        assert!(out[1].text.contains("Allowance reached"));
     }
 
     #[test]

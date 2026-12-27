@@ -119,7 +119,7 @@ fn check_phone_prompt(agent: &str, screen: &str) -> Result<(), String> {
     match empty_box(agent, screen, true) {
         Some(true) => Ok(()),
         None if !clipped(agent, screen) => Err(unread_box(agent)),
-        _ => Err("Finish or clear the draft in Terminal before sending.".into()),
+        _ => Err(format!("Check {agent}’s own terminal (Ctrl+\\), not the Mallee composer. Its input may contain a draft or menu. Nothing was sent.")),
     }
 }
 
@@ -996,7 +996,7 @@ pub(crate) mod tests {
         for under in [&[task][..], &[task, "  ● [15:02:40] npm test -- --watch running"]] {
             let (empty, typed) = (screen(">           ", under), screen("> Water the beds", under));
             assert_eq!(check(&empty), Ok(()));
-            assert!(check(&typed).unwrap_err().starts_with("Finish or clear the draft"));
+            assert!(check(&typed).unwrap_err().contains("agy’s own terminal"));
             assert!(after_paste("agy", &empty, &typed, "Water the beds", false).is_some());
             // a draft with such a rule in it, or whose first rows are out of sight, is never taken for an empty box
             assert!(check(&screen(&format!("> private\n{rule}\n>"), under)).is_err());

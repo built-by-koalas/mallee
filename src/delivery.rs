@@ -181,8 +181,10 @@ pub fn start(new: Start, typed: &std::cell::Cell<bool>) -> (Option<String>, Resu
     };
     let result = (|| {
         new.call.goes(&id)?;
-        if sub::observe(&p).0 == State::Waiting {
-            return Err(format!("{} asks something first. Answer it, then send your message.", p.agent));
+        if let (State::Waiting, question) = sub::observe(&p) {
+            let prompt = question.map(|q| q.asks.text).filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Startup question".into());
+            return Err(format!("{}: {prompt} · Nothing was sent. Open {} in Terminal in {} to review the question before retrying.", p.agent, p.agent, p.cwd));
         }
         s.target.lock().unwrap().recipient = Some(Arc::new(p));
         typed.set(true);
