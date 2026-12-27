@@ -9280,7 +9280,7 @@ fn run() -> Result<(), String> {
         hosted::watch(socket.clone(), app.session.root.clone());
     }
     if let Some(e) = layout_error { app.session.note = e; }
-    if app.left { let _ = app.read_stack(); }
+    if app.left && !app.layout.new_layout { let _ = app.read_stack(); }
     app.sync_watch();
     // clicks and the wheel come to mallee (shift and drag still selects text in most terminals)
     let _ = ratatui::crossterm::execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture, ratatui::crossterm::event::EnableBracketedPaste, ratatui::crossterm::event::EnableFocusChange);

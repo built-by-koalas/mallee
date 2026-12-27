@@ -74,6 +74,10 @@ struct Snapshot {
 
 pub fn open(app: &mut App, project: &str) -> Option<Box<dyn Page>> {
     app.read_trees(project);
+    // The new sidebar does not display stack ancestry. Pay for it only on this page.
+    if app.layout.new_layout && project == app.sidebar_root() && app.stack.is_empty() {
+        let _ = app.read_stack();
+    }
     let _ = app.refresh_machines.try_send(());
     Some(Box::new(WorktreesPage {
         project: project.to_owned(),
