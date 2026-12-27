@@ -994,10 +994,18 @@ fn a_run_stops_even_when_its_worktree_is_gone() {
     let lab = Lab::new("");
     let id = lab.start();
     let run = lab.asked(&id, "plan", "approve");
+    let streams = lab.dir.join("cache/mallee/streams");
+    for (pane, owner) in [("w-ours01", id.as_str()), ("w-other1", "other")] {
+        let path = streams.join(pane);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("labels.json"), serde_json::json!({"mallee_factory":owner}).to_string()).unwrap();
+    }
     std::fs::remove_dir_all(run["worktree"].as_str().unwrap()).unwrap();
     lab.json(&["factory", "stop", &id]);
     let run = lab.until(&id, "stop", |r| r["state"]["kind"] == "stopped");
     assert!(run["state"]["why"].as_str().unwrap().contains("is gone"));
+    assert!(streams.join("w-ours01/labels.closed").exists());
+    assert!(streams.join("w-other1/labels.json").exists());
     assert_eq!(lab.alive(&id), [""; 0]);
 }
 

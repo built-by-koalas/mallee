@@ -1093,6 +1093,12 @@ fn put_down(run: &str) -> Vec<String> { end_panes(run, |_| true) }
 /// Ends the panes of the run's mark that `which` takes, with all they started, and sees that they ended. What did not, in words.
 // ponytail: found by parent, so a program that detached before this look, its parent gone, is not. cgroups would see it on Linux.
 fn end_panes(run: &str, which: impl Fn(&str) -> bool) -> Vec<String> {
+    // Protocol workers have no terminal. Stop them through their owning driver.
+    for id in crate::wired::all() {
+        if !run.is_empty() && which(&id) && mux::tagged(&id, "factory") == run {
+            crate::wired::close(&id);
+        }
+    }
     let mine = || mux::factory_panes(run).map(|mut all| { all.retain(|(_, id, _)| which(id)); all });
     let mut left = vec![];
     // Again, for what an agent was opening as it was ended.
