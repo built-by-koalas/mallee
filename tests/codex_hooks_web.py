@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='mallee-native-',dir='/tmp',ignore_clean
         d.mkdir(parents=True)
     shutil.copyfile(source_home/'auth.json',codex/'auth.json')
     (codex/'auth.json').chmod(0o600)
-    (codex/'config.toml').write_text('model_reasoning_effort = "low"\n')
+    (codex/'config.toml').write_text('model_reasoning_effort = "low"\nsandbox_mode = "read-only"\napproval_policy = "on-request"\n')
     def hook(command):
         (codex/'hooks.json').write_text(json.dumps({'hooks':{'SessionStart':[{'hooks':[{'type':'command','command':command}]}]}}))
     hook('printf MALLEE_HOOK_BEFORE')
@@ -102,6 +102,19 @@ await box.press("Enter");
 await page.locator("main").getByText("MALLEE-WEB-REOPENED",{exact:true}).waitFor({timeout:80000});
 assert.equal(page.url(),address);
 console.log("Follow-up delivered after reopening in Chrome");
+await box.fill("Use apply_patch once to add a new file web-proof.txt containing just WEBPROOF. No shell or other tools. Reply only FILE-CREATED after success.");
+await box.press("Enter");
+const card=page.locator(".q-options");
+await card.waitFor({timeout:80000});
+await page.waitForTimeout(1800);
+const question=await page.locator("main").innerText();
+assert.match(question,/Allow it to change files\?[\s\S]*add [^\n]*web-proof\.txt[\s\S]*WEBPROOF/);
+const yes=card.locator(".q-option").first();
+assert.match(await yes.innerText(),/^\s*(1\s*)?Yes\s*$/);
+await yes.click();
+await page.getByText("Send answer",{exact:true}).click({timeout:5000});
+await page.locator("main").getByText("FILE-CREATED",{exact:true}).waitFor({timeout:75000});
+console.log("Chrome approved a Codex file change once");
 const stop=require("node:child_process").spawnSync(process.env.MALLEE_SMOKE_BIN,["web","stop"],{timeout:10000,encoding:"utf8"});
 assert.equal(stop.status,0,stop.stderr);
 assert.match(stop.stdout,/is stopped/);
@@ -112,6 +125,7 @@ console.log("Chrome approved the exact changed hook after review, started real C
 '''
         subprocess.run(['node','-e',test],env={**env,'SMOKE_URL':url,'HOOK_FILE':str(codex/'hooks.json'),'CODEX_CONFIG':str(codex/'config.toml')},check=True,timeout=285)
         assert (project/'hook-proof').read_text()=='MALLEE_HOOK_AFTER', 'The approved hook did not run'
+        assert (project/'web-proof.txt').read_text().strip()=='WEBPROOF'
         streams=root/'cache/mallee/streams'
         records=[p for p in streams.glob('w-*/wire') if p.read_text()=='codex']
         assert len(records)==1, "Codex was not managed by exactly one app-server stream"
@@ -169,6 +183,14 @@ console.log("Chrome approved the exact changed hook after review, started real C
         assert len(list(streams.glob('w-*/wire')))==2
         assert not (root/'private.sock').exists(), 'An agent started a tmux server'
         print('TUI displayed the real Codex response automatically')
+        display('send-keys','-t','ui','-l','Use apply_patch once to create a file tui-proof.txt containing TUIPROOF. No other tools. If refused, stop and reply with only the uppercase form of declined.')
+        display('send-keys','-t','ui','Enter')
+        question=expect('Allow it to change files?',80)
+        assert 'tui-proof.txt' in question and 'TUIPROOF' in question and 'No' in question,question
+        display('send-keys','-t','ui','3','Enter')
+        expect('DECLINED',60)
+        assert not (project/'tui-proof.txt').exists()
+        print('TUI refused a Codex file change')
     finally:
         (codex/'auth.json').unlink(missing_ok=True)
         run('web','stop',capture_output=True)
