@@ -700,11 +700,6 @@ def thread_part(home, repo, box, phone, panes):
     assert not (home / f"chat-home-{panes['done'][1:]}.keys").exists()
     # its connection goes: the list stays, and it is said
     (home.parent / "box-away").touch()
-    for pid in subprocess.run(["pgrep", "-f", f"^{box}/.local/bin/mallee connect|^mallee connect --koala --sessions$"], capture_output=True, text=True).stdout.split():
-        # another run's may end as it is looked at
-        try: ours = f"HOME={box}".encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
-        except OSError: continue
-        if ours: os.kill(int(pid), 15)
     away = phone.home(lambda h: machine(h, "box")["state"] == "offline")
     assert row(away, "run make water") or row(away, "Water the beds"), "it keeps what it had"
     assert "error" in phone.ask("say", text="anyone there?", **there)
@@ -1128,6 +1123,26 @@ def queued_part(home, repo, phone):
 
 def exercise(root):
     home, repo, box = prepare(root)
+    peer_mallee = box / ".local/bin/mallee"
+    peer_mallee.rename(peer_mallee.with_name("fixture-mallee"))
+    peer_mallee.write_text('''#!/usr/bin/env python3
+import os, subprocess, sys, time
+from pathlib import Path
+
+home = Path.home()
+exe = str(home / ".local/bin/fixture-mallee")
+args = [exe, *sys.argv[1:]]
+if sys.argv[1:] != ["connect", "--koala", "--sessions"]:
+    os.execv(exe, args)
+peer = subprocess.Popen(args)
+while peer.poll() is None:
+    if (home.parent / "box-away").exists():
+        peer.terminate()
+        break
+    time.sleep(.05)
+sys.exit(peer.wait())
+''')
+    peer_mallee.chmod(0o700)
     phone, panes = home_part(home, repo, box)
     start_part(home, repo, box, phone)
     thread_part(home, repo, box, phone, panes)
