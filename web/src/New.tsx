@@ -4,7 +4,7 @@ import type { ComponentChildren, VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Added, Attach, pasted, useDrop } from "./Added.tsx";
 import { Field, NEW_LINE } from "./Composer.tsx";
-import { NEW, type Desk, type Start } from "./desk.ts";
+import { NEW, newDraft, type Desk, type Start } from "./desk.ts";
 import { Icon, Koala, Logo } from "./Marks.tsx";
 import type { Link } from "./link.ts";
 import { bothIn, inProject, KOALA, lost, places, repeats, type Where } from "./places.ts";
@@ -44,32 +44,36 @@ export function New(props: { provider?: string; project: string | undefined; /**
     return () => void (on = false);
   }, [up, looks]);
 
-  const box = desk.box(NEW);
-  const { begin } = desk;
-  const starting = begin.at === "starting";
-  // A start nobody knows of is pressed again as it was, but only here: in another project it is another one.
-  const undecided = desk.undecided && whereOf(desk.undecided);
-  const again = typeof told === "object" && undecided !== undefined && (undecided.project === KOALA || repeats(told, host, props.project, undecided.project));
-  /** With these words the next press is the same start. */
-  // The start page has no field for a branch, and what isn't seen is never sent: a start that had one is another one there.
-  const held = home ? "" : branch;
-  const same = (text: string): boolean => again && !(home && desk.undecided?.branch) && desk.undecided?.text === text && !desk.box(NEW).files?.length && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
   const shown = useRef<{ project: string | undefined; agent: string }>(undefined);
-  const at = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, { ...(again && undecided), ...chosen }, shown.current, props.agents) : undefined;
+  const first = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, chosen, shown.current, props.agents) : undefined;
+  const project = first?.project?.id;
+  const draftBox = frame && !home && project && (props.project || chosen.project) ? newDraft(project) : NEW;
+  const box = desk.box(draftBox);
+  const begin = desk.beginAt(draftBox);
+  const starting = begin.at === "starting";
+  const heldStart = desk.undecidedAt(draftBox);
+  const undecided = heldStart && whereOf(heldStart);
+  const again = typeof told === "object" && undecided !== undefined && (undecided.project === KOALA || repeats(told, host, props.project, undecided.project));
+  const held = home ? "" : branch;
+  const same = (text: string): boolean => again && !(home && heldStart?.branch) && heldStart?.text === text && !box.files?.length && (Object.keys(chosen).length === 0 || JSON.stringify(chosen) === JSON.stringify(undecided));
+  const at = again && typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, {...undecided,...chosen}, shown.current, props.agents) : first;
   if (at?.agent) shown.current = { project: at.project?.id, agent: at.agent.name };
   const koala = chosen.project === KOALA || (again && undecided.project === KOALA && chosen.project === undefined);
+  const needsProject = frame && props.project !== undefined && !project && !koala;
   const added = (box.files?.length ?? 0) > 0;
-  const [options,setOptions]=useState<Places>();
-  const project=koala?undefined:at?.project?.id;
+  const [options, setOptions] = useState<{project: string; data: Places}>();
+  useEffect(() => {
+    if (up && draftBox !== NEW) void desk.load(draftBox);
+  }, [up, desk, draftBox]);
   useEffect(()=>{
     setOptions(undefined);
     if(!frame||!up||!project)return;
     let current=true;
     void ask("places",{project}).then(reply=>{
       if(!current)return;
-      if("error" in reply){desk.refuse(NEW,reply.error);return}
+      if("error" in reply){desk.refuse(draftBox,reply.error);return}
       const {choices,last}=reply.result;
-      setOptions(reply.result);
+      setOptions({project, data:reply.result});
       if(again||beside)return;
       const place=last?.place??choices?.find(c=>!c.blocked)?.place;
       if(place)choose(prev=>({...prev,own:place!=="folder",worktree:typeof place==="object"?place.worktree:"",
@@ -77,31 +81,34 @@ export function New(props: { provider?: string; project: string | undefined; /**
     });
     return ()=>{current=false};
   },[frame,up,project,looks]);
-  const where = at?.where===undefined?"own":at.where===""?"folder":`copy:${at.where}`;
-  const names = options?.choices?.map(({place,name,blocked,explanation})=>({
+  const where = at?.missingWorktree ? "missing" : at?.where===undefined?"own":at.where===""?"folder":`copy:${at.where}`;
+  const names = (options?.project === project ? options?.data.choices : undefined)?.map(({place,name,blocked,explanation})=>({
     value:typeof place==="string"?place:`copy:${place.worktree}`,name,blocked,explanation}));
   const selected = names?.find(n=>n.value===where);
-  const available = !frame||koala||!!selected&&!selected.blocked;
+  const available = !at?.missingWorktree && (!frame||koala||!!selected&&!selected.blocked);
   const ready = available && up && !starting && !box.adding && (box.text.trim() !== "" || added) && (koala || at?.project !== undefined) && at?.agent !== undefined;
   // (as in a thread's box: nothing unless mallee says that this agent takes files)
   const adds = props.agents?.find((a) => a.name === at?.agent?.name)?.adds;
   const take = (files: File[]): void => {
-    if (files.length === 0 || starting) return;
-    if (!up) desk.refuse(NEW, "Not connected yet. Nothing was added.");
-    else if (adds === true) void desk.add(NEW, files);
-    else desk.refuse(NEW, adds ?? "Files can't be added to a new thread yet.");
+    if (files.length === 0 || starting || needsProject) return;
+    if (!up) desk.refuse(draftBox, "Not connected yet. Nothing was added.");
+    else if (adds === true) void desk.add(draftBox, files);
+    else desk.refuse(draftBox, adds ?? "Files can't be added to a new thread yet.");
   };
   const boxRef=useRef<HTMLDivElement>(null);
   useDrop(take,boxRef);
   const start = (): void => {
     // (what stands there now: Enter can come before the last key was drawn)
-    const { text, files } = desk.box(NEW);
-    if (!available || !up || desk.begin.at === "starting" || (text.trim() === "" && !files?.length) || !(koala || at?.project) || !at?.agent) return;
-    const params: Start = { machine: at.machine, ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), ...(at.where === undefined && held.trim() !== "" && { branch: held.trim() }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
+    const { text, files } = desk.box(draftBox);
+    if (!available || !up || desk.beginAt(draftBox).at === "starting" || (text.trim() === "" && !files?.length) || !(koala || at?.project) || !at?.agent) return;
+    const params: Start = { machine: at.machine, ...(draftBox !== NEW && { draftBox }), ...(!koala && at.project && { project: at.project.id, ...(at.where !== undefined && { worktree: at.where }), ...(at.where === undefined && held.trim() !== "" && { branch: held.trim() }) }), agent: at.agent.name, model: at.model, effort: at.effort, text };
     // One nobody knows of goes again word for word, whatever the lists say by now, unless something else was picked or written.
-    const { undecided: was } = desk;
+    const was = heldStart;
     if (was && same(text) && (was.branch ?? "") === (params.branch ?? "")) return props.onStart(was);
-    choose(whereOf(params)); // the list may bring another agent meanwhile: pressed again it has to be the same start
+    choose(prev => {
+      const { project: _project, ...rest } = whereOf(params);
+      return { ...prev, ...rest };
+    }); // keep the draft address until delivery
     if(frame && params.agent === "codex" && params.machine === host && params.project){
       setReview(params);
       return;
@@ -121,6 +128,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
     : at && at.projects.length === 0 ? "There is no project on this computer yet."
     : at && at.agents.length === 0 ? "There is no agent on this computer yet."
     : at && !at.project && !koala ? `${name ?? "This project"} is not in mallee’s list of projects.`
+    : at?.missingWorktree ? `The worktree ${at.missingWorktree} is no longer listed. Choose another destination.`
     : at?.gone ? `${at.gone} can’t be started on this computer any more. Choose another agent.`
     : undefined;
 
@@ -135,14 +143,14 @@ export function New(props: { provider?: string; project: string | undefined; /**
           {!frame&&<h2>{prompt}</h2>}
           {!up&&frame&&<p class="note" role="status">{disconnected}</p>}
           <div ref={boxRef} class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
-            <Added files={box.files} onRemove={(id) => void desk.unadd(NEW, id)} />
+            <Added files={box.files} onRemove={(id) => void desk.unadd(draftBox, id)} />
             <span class="line-sign" aria-hidden="true"><Icon of="right" /></span>
-            <Field text={box.text} rows={frame?1:2} label="What should be done" hint={frame?prompt:"For example: show how many are left on each product"} still={starting} focus={!home} onType={(text) => desk.type(NEW, text)} onEnter={start} />
+            <Field text={box.text} rows={frame?1:2} label="What should be done" hint={frame?prompt:"For example: show how many are left on each product"} still={starting || needsProject} focus={!home} onType={(text) => desk.type(draftBox, text)} onEnter={start} />
             <div class="under">
               <div class="picks" aria-busy={at === undefined}>
                 {at && (
                   <>
-                    <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
+                    <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, at.projects.filter(other=>other.name===p.name).length>1 ? `${p.name} · ${p.id}` : p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
                     <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={[...(at.agent ? [] : [["", "Choose an agent"] as [string, string]]), ...at.agents.map((a): [string, string] => [a.name, a.signed_in === false ? `${a.name} (needs a sign-in)` : a.name]), ...at.missing.map((name): [string, string, string] => [name, name, "not on this computer yet"])]} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
                     {at.agent && at.agent.models.length > 0 && (
                       <span class="pick">
@@ -158,9 +166,9 @@ export function New(props: { provider?: string; project: string | undefined; /**
                     )}
                     {at.agent && at.agent.efforts.length > 0 && <Pick label="Effort" sign={<Icon of="effort" />} own={at.agent.name} value={at.effort} of={[["", "effort"], ...at.agent.efforts.map((e): [string, string] => [e, e])]} still={starting} onPick={(effort) => pick({ effort })} />}
                     {frame&&!koala&&<Pick label="Where it works" title={selected?.explanation} sign={<Icon of="files"/>}
-                      value={where} of={names?.map(o=>[o.value,o.name,o.blocked??undefined])??[["own","Reading places…"]]}
+                      value={where} of={names ? [...(at.missingWorktree ? [["missing",at.missingWorktree,"no longer listed"] as [string,string,string]] : []), ...names.map((o):[string,string,string|undefined]=>[o.value,o.name,o.blocked??undefined])] : [["own","Reading places…"]]}
                       still={starting||!names} onPick={to=>pick({own:to!=="folder",worktree:to.startsWith("copy:")?to.slice(5):""})}/>}
-                    {!frame && !koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
+                    {!frame && !koala && <Pick label="Where it works" sign={<Icon of="files" />} value={at.missingWorktree ? "missing" : at.where === undefined ? "own" : at.where === "" ? "folder" : at.where === copy ? "copy" : `copy:${at.where}`} of={[...(at.missingWorktree ? [["missing",at.missingWorktree,"no longer listed"] as [string,string,string]] : []), ["own", "In its own copy"], ["folder", "In the folder itself"], ...(copy === undefined ? [] : [["copy", `In the copy “${copy}”`] as [string, string]]), ...(at.project?.worktrees ?? []).filter((w) => w.name !== "" && w.name !== copy).map((w): [string, string] => [`copy:${w.name}`, `In the copy “${w.name}”`])]} still={starting} onPick={(to) => pick({ own: to !== "folder", worktree: to === "copy" ? (copy ?? "") : to.startsWith("copy:") ? to.slice(5) : "" })} />}
                     {!frame && !koala && !home && at.where === undefined && <label class="branch">New branch <input type="text" value={branch} readOnly={starting} placeholder="named after your words" autocapitalize="off" autocomplete="off" spellcheck={false} onInput={(e) => setBranch(e.currentTarget.value)} /></label>}
                   </>
                 )}
@@ -174,8 +182,8 @@ export function New(props: { provider?: string; project: string | undefined; /**
           {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); setMine(model); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
           {review?.project&&<HookReview ask={ask} scope={{machine:review.machine,project:review.project,...(review.worktree!==undefined&&{worktree:review.worktree})}}
             close={()=>setReview(undefined)} start={()=>{setReview(undefined);props.onStart(review)}}/>}
-          {frame && !koala && at?.project && <p class="note">{at.agent?.name} · {at.project.name} · {at.where===undefined?"New worktree":at.project.worktrees.find(w=>w.name===at.where)?.branch||at.where||"Main checkout"} · {at.project.id}
-            {box.text && " · Shared new-thread draft. Check the destination before sending."}</p>}
+          {frame && !koala && at?.project && <p class="note">{at.machine} · {at.agent?.name} · {at.project.name} · {at.where===undefined?`New worktree in ${at.project.id}`:selected?.explanation ?? at.project.id}
+            {draftBox === NEW && box.text && " · Shared new-thread draft. Check the destination before sending."}</p>}
           {frame && starting && at?.agent && <Opening text={`Starting ${at.agent.name}…`}/>}
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
           {dropped !== undefined && <p class="note bad" role="alert">{dropped}</p>}
@@ -183,8 +191,8 @@ export function New(props: { provider?: string; project: string | undefined; /**
           {box.sent.map((s) => (
             <p key={s.key} class="note bad" role="status">
               “{s.text.length > 200 ? `${s.text.slice(0, 200)}…` : s.text}” {s.at === "failed" ? <>did not start. {s.error}</> : <>may have begun already. Look for it in the list first.</>}{" "}
-              {desk.own(s.key) && desk.undecided && <button class="plain" disabled={!up} onClick={() => desk.undecided && props.onStart(desk.undecided)}>Ask for it again: it begins only once</button>}{" "}
-              <button class="plain" onClick={() => desk.back(NEW, s.key)}>Put it back in the box</button>
+              {desk.own(s.key) && heldStart && <button class="plain" disabled={!up} onClick={() => props.onStart(heldStart)}>Ask for it again: it begins only once</button>}{" "}
+              <button class="plain" onClick={() => desk.back(draftBox, s.key)}>Put it back in the box</button>
             </p>
           ))}
           {again && <p class="note bad" role="alert">{begin.at === "maybe" && begin.error} Nobody knows yet whether it began. {same(box.text) ? "Press Start again: mallee begins the same one only once." : "Start now begins another one."}</p>}
@@ -195,7 +203,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
           {!frame && !home && box.text === "" && !starting && (
             <div class="ideas">
               <p>Not sure how to begin?</p>
-              {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(NEW, idea, false)}>{idea}</button>)}
+              {IDEAS.map((idea) => <button key={idea} onClick={() => desk.type(draftBox, idea, false)}>{idea}</button>)}
             </div>
           )}
           {props.under}

@@ -370,7 +370,7 @@ impl Words {
     pub fn leaves(&self, thread: &str, p: &Value, key: &str, text: &str, stream: &str, may: May) -> Result<Option<Value>, Value> {
         self.change_if(thread, may, |k, now| {
             if k.doubtful(key) { return Ok(Some(super::maybe())); }
-            if k.never.iter().any(|n| n == key) { return Err(super::refused(GIVEN_BACK, if thread == "new" { "not_started" } else { "changed" })); }
+            if k.never.iter().any(|n| n == key) { return Err(super::refused(GIVEN_BACK, if thread == "new" || thread.starts_with("new:/") { "not_started" } else { "changed" })); }
             // once from each place, whoever says it, also while nobody knows whether that arrived
             let with = p.get("with").and_then(|c| Choice::deserialize(c).ok());
             let goes_on = p["goes_on"].as_str().map(|at| (at.to_owned(), key.to_owned()));
@@ -422,8 +422,8 @@ impl Words {
     }
 
     /// It is there now, and its first words are its own.
-    pub fn began(&self, thread: &str, key: &str, text: &str) -> Result<(), Value> {
-        let files = read(&self.file("new")).ok().and_then(|k| k.sent.into_iter().find(|s| s.key == key)).map(|s| s.files).unwrap_or_default();
+    pub fn began(&self, draft_box: &str, thread: &str, key: &str, text: &str) -> Result<(), Value> {
+        let files = read(&self.file(draft_box)).ok().and_then(|k| k.sent.into_iter().find(|s| s.key == key)).map(|s| s.files).unwrap_or_default();
         self.change(thread, |k| {
             // (told again, the page can have taken them out)
             if !k.used(key) {
@@ -433,7 +433,7 @@ impl Words {
             }
             Ok(())
         })?;
-        self.change("new", |k| { k.sent.retain(|s| s.key != key); Ok(()) })
+        self.change(draft_box, |k| { k.sent.retain(|s| s.key != key); Ok(()) })
     }
 
     /// The first that waits, to be sent now. From here on it is held, until `settle` hears what came of it.
@@ -876,11 +876,21 @@ mod tests {
 
         let plan = put("new").unwrap();
         page.words.leaves("new", &json!({"files": [plan.id]}), "start-one", "Plan the shop", "", ANY).unwrap();
-        page.words.began("claude:c3", "start-one", "Plan the shop").unwrap();
+        page.words.began("new", "claude:c3", "start-one", "Plan the shop").unwrap();
         assert_eq!(page.words.typed("claude:c3", "start-one", "Plan the shop").unwrap().lines().count(), 3);
         page.words.moved("claude:c3", "claude:c4").unwrap();
         assert_eq!(page.words.typed("claude:c4", "start-one", "Plan the shop").unwrap().lines().count(), 3);
         assert_eq!(page.words.typed("new", "start-one", "Plan the shop").unwrap_err()["code"], "changed", "never without its file, unsaid");
+
+        let source = "new:/srv/shop";
+        let other = put("new:/srv/other").unwrap();
+        let plan = put(source).unwrap();
+        page.words.leaves(source, &json!({"files": [plan.id]}), "start-scoped", "Plan the shop", "", ANY).unwrap();
+        page.words.began(source, "claude:scoped", "start-scoped", "Plan the shop").unwrap();
+        let thread = read(&page.words.file("claude:scoped")).unwrap();
+        assert!(thread.file(&plan.id).is_some());
+        assert!(thread.file(&other.id).is_none());
+        assert!(read(&page.words.file("new:/srv/other")).unwrap().file(&other.id).is_some());
 
         // long ago: what a box, or words that are still kept, name stays; and all of it where some words can't be read
         let old = |file: &Added| std::fs::File::open(page.words.added.dir.join(format!("{}.pdf", file.id))).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(90 * 86_400)).unwrap();
@@ -1308,7 +1318,7 @@ mod tests {
         assert_eq!((start(&page), page.kept("sent")), (Ok(GO), json!([one])));
         // what another window writes for its own new thread stays
         page.ask("c", "draft", "", json!({"text": "Another"})).unwrap();
-        page.words.began("claude:c3", "start-one", "Plan the shop").unwrap();
+        page.words.began("new", "claude:c3", "start-one", "Plan the shop").unwrap();
         assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Another"), json!([])));
         let sent = |page: &Page| page.words.asked("kept", &json!({"thread": "claude:c3"}), "", "", ANY).unwrap().unwrap()["sent"].clone();
         assert_eq!(sent(&page), json!([one]));
@@ -1317,7 +1327,7 @@ mod tests {
         // taken out, it doesn't come again
         page.words.asked("draft", &json!({"thread": "claude:c3", "text": "", "done": ["start-one"]}), "", "", ANY).unwrap().unwrap();
         assert_eq!(start(&page), Ok(super::super::maybe()));
-        page.words.began("claude:c3", "start-one", "Plan the shop").unwrap();
+        page.words.began("new", "claude:c3", "start-one", "Plan the shop").unwrap();
         assert_eq!((sent(&page), page.kept("sent")), (json!([]), json!([])));
         assert_eq!(page.ask("b", "kept", "", json!({"mine": ["start-late"]})).unwrap()["never"], json!(["start-late"]));
         assert_eq!(page.ask("a", "say", "start-late", json!({"text": "Late"})).unwrap_err()["code"], "not_started");

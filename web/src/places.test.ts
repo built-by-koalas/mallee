@@ -42,6 +42,8 @@ test("a model the agent hasn't is its own, and the work is in a copy unless pick
   const copies = told(["shop", "garden"]);
   copies.machines[0]!.projects[0]!.worktrees = [{ name: "", branch: "main" }, { name: "till", branch: "till" }];
   const where = (project: string, more: object) => places(copies, "macbook", project, [], more).where;
+  assert.equal(places(copies, "macbook", "shop", [], { worktree: "gone" }).missingWorktree, "gone");
+  assert.equal(places(copies, "macbook", "shop", [], { worktree: "till" }).missingWorktree, undefined);
   copies.machines[0]!.projects[1]!.worktrees = [{ name: "till", branch: "till" }];
   assert.equal(where("garden", inProject({ own: true, worktree: "till" }, "id-garden")), undefined, "a copy of the same name there is another one");
   copies.machines[0]!.projects[1]!.worktrees = [];

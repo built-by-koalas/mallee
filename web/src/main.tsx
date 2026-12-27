@@ -183,10 +183,11 @@ class Page implements Does {
   };
 
   start = (params: Start, began?: (thread:string)=>void): void => {
+    const route = this.route;
     void this.desk.starts(params).then((thread) => {
       if(thread!==undefined)began?.(thread);
       // Somebody who went elsewhere meanwhile stays there: it stands in the list.
-      if (thread !== undefined && this.route.at === "new") this.go({ at: "thread", thread });
+      if (thread !== undefined && this.route === route && route.at === "new") this.go({ at: "thread", thread });
     });
   };
 

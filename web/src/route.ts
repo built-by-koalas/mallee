@@ -5,7 +5,7 @@ export type Route =
   | { at: "list"; project?: string; design?: string }
   | { at: "thread"; thread: ThreadId }
   | { at: "changes"; thread: ThreadId; file?: string; line?:number }
-  | { at: "new"; project?: string }
+  | { at: "new"; project?: string; machine?: string }
   /** `thread`: the one whose question is open there */
   | { at: "inbox"; thread?: ThreadId }
   | { at: "build"; thread?: ThreadId }
@@ -29,7 +29,7 @@ export function route(path: string): Route {
       if(name&&design)return {at:"list",project:name,design};
       return name === undefined ? { at: "list" } : { at: "list", project: name };
     case "new":
-      return name === undefined ? { at: "new" } : { at: "new", project: name };
+      return name === undefined ? { at: "new" } : { at: "new", project: name, ...(second && {machine:decoded(second) ?? second}) };
     case "build":
       return name ? { at: "build", thread:name } : { at:"build" };
     case "inbox":
@@ -60,7 +60,7 @@ export function href(to: Route): string {
     case "inbox":
       return to.thread === undefined ? "/inbox" : `/inbox/${encodeURIComponent(to.thread)}`;
     case "new":
-      return to.project === undefined ? "/new" : `/new/${encodeURIComponent(to.project)}`;
+      return to.project === undefined ? "/new" : `/new/${encodeURIComponent(to.project)}${to.machine ? "/" + encodeURIComponent(to.machine) : ""}`;
     default:
       return `/${to.at}`;
   }

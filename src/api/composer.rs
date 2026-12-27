@@ -61,7 +61,7 @@ impl Backend {
             Place {
                 place: WorkPlace::Folder,
                 name: "In the folder itself".into(),
-                explanation: "Changes show up in the folder right away.".into(),
+                explanation: format!("{project} · Changes apply here immediately."),
                 blocked: None,
             },
         ];
@@ -271,6 +271,8 @@ impl Say {
 #[serde(deny_unknown_fields)]
 pub struct Begin {
     pub key: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scoped: bool,
     pub project: String,
     pub place: WorkPlace,
     pub agent: String,

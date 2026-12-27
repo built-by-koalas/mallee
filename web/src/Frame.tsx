@@ -178,7 +178,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const row=rows.find(r=>r.address===requested);
   const key=row?.thread;
   const unlisted=(route.at==="thread"||route.at==="changes")&&!key&&world.open?.thread===route.thread;
-  const project=route.at==="new"||route.at==="list"?route.project:undefined;
+  const remoteNew=route.at==="new"&&route.machine!==undefined;
+  const project=(route.at==="new"&&!remoteNew)||route.at==="list"?route.project:undefined;
   const checkout=(route.at==="new"||route.at==="list"&&route.design)&&project?.startsWith("/")?project:rows.find(r=>project && (r.name===project||r.project===project))?.project ?? key?.cwd ??
     state?.checkout ?? rows.find(r=>r.thread?.cwd===local.get("frame-checkout"))?.thread?.cwd ??
     rows.find(r=>r.project)?.project ?? "koala";
@@ -295,7 +296,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const standalonePage=route.at==="usage"||route.at==="apps"||route.at==="inbox"||route.at==="machines";
   const routeReady=loaded||standalonePage||route.at==="new"&&(!route.project||route.project.startsWith("/"));
   const [drawnRoute,routeDrawn]=useState<Route>();
-  const routeOpening=(standalonePage||route.at==="new")&&drawnRoute!==route;
+  const routeOpening=(standalonePage||route.at==="new"&&!remoteNew)&&drawnRoute!==route;
   const routeProblem=routeError||(!routeReady?projectError:"");
   useEffect(()=>{
     routeFailed("");
@@ -304,6 +305,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     if(shownRoute.current===route&&hasEdits())return;
     shownRoute.current=route;
     if(route.at==="new"){
+      if(remoteNew){focusRight(false);return}
       const draft=offered.current;
       change(checkout,{action:"open",tab:{...draft,kind:"begin",id:draft?.id??draftId,project:route.project??null}},()=>{
         if(offered.current===draft)offered.current=undefined;
@@ -376,7 +378,17 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   function choose(tab:PaneTab){
     zoomIn(false);
     choosePage(false);
-    const id=owner(tab,rows)?.address;
+    const row=owner(tab,rows);
+    if(tab.kind==="thread" && tab.cwd.startsWith("@")){
+      if(row?.remote?.address && !row.remote.offline){
+        does.go({at:"thread",thread:row.remote.address});
+      }else{
+        const machine=row?.machine ?? tab.cwd.slice(1).split("/",1)[0];
+        fail(`Couldn’t open the remote thread. Check Machines or open it in Mallee’s terminal on ${machine}.`);
+      }
+      return;
+    }
+    const id=row?.address;
     if(id){
       if(tab.kind==="thread" && tab.cwd===checkout && panes?.left.panes.length===2 && (active?.kind==="chooser" || panes.left.panes[1]?.tabs.some(t=>owner(t,rows)?.address===id))){
         change(checkout,{action:"open",tab});focusRight(false);return;
@@ -639,7 +651,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
             zoomIn(false);focusRight(false);
             requestAnimationFrame(()=>root.current?.querySelector<HTMLTextAreaElement>("main .frame-pane[data-current=true] .dock textarea")?.focus());
           }}/>
-      : page==="inbox"?<Waiting list={news.waiting} rows={rows} error={news.error} open={choose}/>
+      : page==="inbox"?<Waiting list={news.waiting} rows={rows} error={news.error} open={choose} up={up} missing={world.machines?.filter(m=>m.away!==undefined).map(m=>m.name)??[]}/>
       : page==="apps"?<AppList ask={ask} checkout={checkout} open={choose}/>
       : current?.kind==="page"&&typeof current.page==="object"?<AppBoard editor={editor}/>
       : current?.kind==="run"? <RunGraph key={current.run} run={current.run}/>
@@ -706,7 +718,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   return <div ref={root} data-new-layout="" data-doc-mobile={phoneDoc||undefined} data-only={focus||undefined} data-single={single} data-focus={right?"right":"left"}>
     {visible && <Projects rows={catalog} problem={projectError} retry={()=>{projectFailed("");refreshProjects.current()}} waiting={news.waiting?.length??0} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
       select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
-    <main data-unlisted={unlisted} hidden={!showLeft&&!phoneDoc&&!routeOpening||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
+    <main data-unlisted={unlisted} hidden={!remoteNew&&!showLeft&&!phoneDoc&&!routeOpening||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
       onKeyDownCapture={e=>{
         if(focus!=="review"||!(e.target instanceof HTMLTextAreaElement)||!e.target.closest(".dock")||e.target.value||!files.length)return;
         if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;
@@ -714,14 +726,14 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
         void reviewFile(files,(fileIndex+files.length+(e.key==="ArrowDown"?1:-1))%files.length);
       }}
       style={!unlisted&&drawing.across!==undefined&&!zoom&&!focus?{flex:"0 0 "+drawing.across+"px"}:{}} data-split={panes?.left.split}>
-      {unlisted && (world.open?.refused || (loaded && world.open?.state)) ? content("unlisted")
+      {remoteNew ? content("remote-new") : unlisted && (world.open?.refused || (loaded && world.open?.state)) ? content("unlisted")
         : unlisted && !panes ? <Opening text="Opening the thread…"/> : (panes||!routeOpening)&&sections(false)}
     </main>
     {picking&&<FocusMenu choices={choices} choose={mode=>void chooseFocus(mode)} cancel={()=>pick(false)}/>}
     {focus==="review"&&(wide>720||showFiles)&&<div class="focus-files" role="group" aria-label="Changed files">
       {files.map((file,i)=><button key={file.name} title={file.name} aria-current={i===fileIndex} onClick={()=>void reviewFile(files,i)}>{file.name}</button>)}
     </div>}
-    {opened&&<aside hidden={!showRight||narrow&&visible} class="main" aria-label={title(current,rows)} data-split={panes?.right.split}>
+    {opened&&!remoteNew&&<aside hidden={!showRight||narrow&&visible} class="main" aria-label={title(current,rows)} data-split={panes?.right.split}>
       {sections(true)}
     </aside>}
     {finder&&<Offers key={checkout} side="left" ask={ask} checkout={checkout} thread={at.thread} open={openOffer} cancel={()=>find(false)}/>}

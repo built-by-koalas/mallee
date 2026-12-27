@@ -183,18 +183,21 @@ interface Remembered {
   chose: Record<ThreadId, Chosen>;
   forked: Record<ThreadId, Forked>;
   notes: Record<ThreadId, Note[]>;
-  start?: { key: string; params: Start };
+  start?: StartPress;
+  starts?: Record<ThreadId, StartPress>;
   gives: Record<string, string[]>;
 }
 
 export const NEW = "new";
+export const newDraft = (project: string): ThreadId => `new:${project}`;
 const BIG = 20 << 20;
 const COMPACT = "/compact";
 interface Forked { key: string; asked: string }
 const LOOK = "Nobody knows whether the helper started. Look for it in the list first.";
 /** The thread a new conversation begins beside: its place, agent and model are what the page for new threads shows first. */
 export interface Beside extends Choice { thread: ThreadId; project: string; worktree: string }
-export type Start = Calls["start"]["params"];
+export type Start = Calls["start"]["params"] & { draftBox?: ThreadId };
+type StartPress = { key: string; params: Start };
 export type Begin = { at: "idle" | "starting" } | { at: "failed" | "maybe"; error: string };
 const EMPTY: Kept = { text: "", sent: [], queue: [], worked: false, taking: [], takes: [], stays: [], done: [], asked: [], stale: false };
 const UNREAD = "Mallee can’t read what is kept for this thread now. Nothing was sent.";
@@ -340,9 +343,13 @@ export class Desk {
   private anyway = new Set<string>();
   private loading = new Map<ThreadId, Promise<void>>();
   /** The last start, until it is known that it began. */
-  private start: { key: string; params: Start } | undefined;
+  private startPresses = new Map<ThreadId, StartPress>();
   /** The thread being started, or why it was not. */
-  begin: Begin = { at: "idle" };
+  private beginnings = new Map<ThreadId, Begin>();
+  beginAt(thread: ThreadId): Begin {
+    return this.beginnings.get(thread) ?? { at: "idle" };
+  }
+  get begin(): Begin { return this.beginAt(NEW); }
   private readonly ask: Link["ask"];
   /** `now`: a box was changed by this and not by the person. Shown in the same moment, no key can fall between: a field
    *  gives all that it shows, and would undo it. */
@@ -362,7 +369,7 @@ export class Desk {
     this.ask = ask;
     this.changed = changed;
     this.memory = memory;
-    const { notes, typed, chose, forked, start, gives } = this.remembered();
+    const { notes, typed, chose, forked, start, starts, gives } = this.remembered();
     this.gives = gives;
     this.chose = chose;
     this.forked = forked;
@@ -370,13 +377,19 @@ export class Desk {
     this.typed = typed;
     this.prior = typed;
     this.former = new Set(Object.values(notes).flat().map((n) => n.key));
-    this.start = start;
-    if (this.start) this.begin = { at: "maybe", error: "" };
+    for (const [box, press] of Object.entries({ ...(start && { [NEW]: start }), ...starts })) {
+      this.startPresses.set(box, press);
+      this.beginnings.set(box, { at: "maybe", error: "" });
+    }
   }
 
   /** The start of which nobody knows whether it was done: only the very same is done once. */
   get undecided(): Start | undefined {
-    return this.begin.at === "maybe" ? this.start?.params : undefined;
+    return this.undecidedAt(NEW);
+  }
+
+  undecidedAt(thread: ThreadId): Start | undefined {
+    return this.beginAt(thread).at === "maybe" ? this.startPresses.get(thread)?.params : undefined;
   }
 
   box(thread: ThreadId): Box {
@@ -438,13 +451,13 @@ export class Desk {
   // --- What outlasts this window
 
   private remember(): void {
-    this.memory.write(JSON.stringify({ notes: this.notes, typed: this.typed, chose: this.chose, forked: this.forked, gives: this.gives, ...(this.start && this.begin.at !== "failed" && { start: this.start }) } satisfies Remembered));
+    this.memory.write(JSON.stringify({ notes: this.notes, typed: this.typed, chose: this.chose, forked: this.forked, gives: this.gives, starts: Object.fromEntries([...this.startPresses].filter(([box]) => this.beginAt(box).at !== "failed")) } satisfies Remembered));
   }
 
   private remembered(): Remembered {
     try {
-      const { notes = {}, typed = {}, chose = {}, forked = {}, start, gives = {} } = JSON.parse(this.memory.read() ?? "{}") as Partial<Remembered>;
-      return { notes, typed, chose, forked, gives, ...(start && { start }) };
+      const { notes = {}, typed = {}, chose = {}, forked = {}, start, starts, gives = {} } = JSON.parse(this.memory.read() ?? "{}") as Partial<Remembered>;
+      return { notes, typed, chose, forked, gives, ...(start && { start }), ...(starts && { starts }) };
     } catch {
       return { notes: {}, typed: {}, chose: {}, forked: {}, gives: {} };
     }
@@ -488,8 +501,9 @@ export class Desk {
     if (this.at(thread) !== thread) return; // (named meanwhile, it is read under that name)
     const before = this.kept(thread).saved;
     const former = (this.notes[thread] ?? []).filter((n) => this.former.has(n.key));
-    const { n, start } = this;
-    const mine = [...former.map((f) => f.key), ...(thread === NEW && start && this.begin.at === "maybe" ? [start.key] : [])];
+    const { n } = this;
+    const start = this.startPresses.get(thread);
+    const mine = [...former.map((f) => f.key), ...(start && this.beginAt(thread).at === "maybe" ? [start.key] : [])];
     const told = await this.ask("kept", { thread, ...(mine.length > 0 && { mine }) });
     // Something was written meanwhile: what was read can be older than that.
     if (n !== this.n || this.saving.has(thread) || this.at(thread) !== thread) return this.loads(thread, named);
@@ -550,12 +564,13 @@ export class Desk {
     this.forget(former.filter((n) => !doubt.includes(n)).map((n) => n.key));
     // (a start that nobody knows of can have begun: then it is in no draft, and mallee has no more word of it here)
     const its = this.kept(thread);
-    if (start && this.start === start && none(start.key)) {
+    if (start && this.startPresses.get(thread) === start && none(start.key)) {
       // It surely didn't: the next press is another one.
-      [this.start, this.begin] = [undefined, { at: "idle" }];
+      this.startPresses.delete(thread);
+      this.beginnings.delete(thread);
       this.remember();
-    } else if (thread === NEW && start && this.begin.at === "maybe" && its.text !== start.params.text && !its.sent.some((s) => s.key === start.key)) {
-      this.set(NEW, { sent: [...its.sent, { key: start.key, text: start.params.text, at: "maybe", through: 0 }] });
+    } else if (start && this.beginAt(thread).at === "maybe" && its.text !== start.params.text && !its.sent.some((s) => s.key === start.key)) {
+      this.set(thread, { sent: [...its.sent, { key: start.key, text: start.params.text, at: "maybe", through: 0 }] });
     }
     this.tells(thread, told.result);
     this.save(thread, 0);
@@ -920,7 +935,8 @@ export class Desk {
       if (!this.mine.has(thread)) continue;
       const { text, back, done: had } = this.all(thread, box);
       const left = this.unanswered(thread);
-      if (thread === NEW && this.start && this.begin.at === "starting") left.push({ key: this.start.key, text: this.start.params.text });
+      const start = this.startPresses.get(thread);
+      if (start && this.beginAt(thread).at === "starting") left.push({ key: start.key, text: start.params.text });
       const ids = [...back.keys()];
       const done = [...had, ...this.replaced(box, left)];
       if (left.length === 0 && text === (box.saved ?? "") && box.asked.length === 0 && done.length === 0 && ids.length === 0) continue;
@@ -936,7 +952,7 @@ export class Desk {
    *  it is asked back once more. (One whose `queue` has none yet is named in `left`, and nowhere else.) */
   private all(thread: ThreadId, box: Kept): { text: string; back: Map<string, string>; done: string[] } {
     const prior = box.saved === undefined ? this.prior[thread] : undefined;
-    const own = thread === NEW && this.begin.at === "starting" && box.text === this.start?.params.text ? "" : this.unsent(box);
+    const own = this.beginAt(thread).at === "starting" && box.text === this.startPresses.get(thread)?.params.text ? "" : this.unsent(box);
     const back = new Map([...(prior?.over ?? []), ...box.asked].flatMap(({ ids = [], back = [] }) => ids.map((id, i) => [id, back[i] ?? ""] as const)));
     for (const w of box.queue) if (box.taking.includes(w.id) && !this.out.has(w.id)) back.set(w.id, w.text);
     return { text: words(prior?.text ?? "", own, ...back.values()), back, done: [...(prior?.done ?? []), ...box.done] };
@@ -1154,7 +1170,7 @@ export class Desk {
     // (on their way as this window was loaded again: only the note has them)
     const former = (this.notes[at] ?? []).filter((n) => n.from === undefined && !sent.some((s) => s.key === n.key) && !queue.some((w) => w.id === n.key));
     // (a start keeps its words in the box, and can have begun)
-    const start = at === NEW && this.begin.at !== "failed" ? this.start : undefined;
+    const start = this.beginAt(at).at !== "failed" ? this.startPresses.get(at) : undefined;
     const begun = start && !sent.some((s) => s.key === start.key) && !has(words(noted, text), start.params.text) ? [start.params.text] : [];
     return {
       text: words(...former.filter((n) => !has(noted, n.text)).map((n) => n.text), ...begun, noted, ...left.map((s) => s.text), ...queue.map((w) => w.text), text),
@@ -1164,7 +1180,7 @@ export class Desk {
 
   /** Threads with words that mallee isn't known to have: gone with this window. */
   unsaved(): ThreadId[] {
-    return [...new Set([...Object.keys(this.typed), ...Object.keys(this.notes), ...(this.start ? [NEW] : [])])];
+    return [...new Set([...Object.keys(this.typed), ...Object.keys(this.notes), ...this.startPresses.keys()])];
   }
 
   private goes(thread: ThreadId, key: string): Pick<Kept, "goes"> {
@@ -1524,57 +1540,64 @@ export class Desk {
 
   /** Whether this is the key of the start of which nobody knows. */
   own(key: string): boolean {
-    return this.start?.key === key;
+    return [...this.startPresses.values()].some((press) => press.key === key);
   }
 
   /** Begins a thread. Pressed again it is the same start until it began: mallee goes on with it where it failed, and gives
    *  the thread where it had begun after all. */
   async starts(params: Start): Promise<ThreadId | undefined> {
-    if (this.begin.at === "starting" || this.kept(NEW).adding) return undefined;
+    const box = params.draftBox ?? NEW;
+    if (this.beginAt(box).at === "starting" || this.kept(box).adding) return undefined;
+    if (params.draftBox && !(await this.ready(box))) {
+      this.refuse(box, UNREAD);
+      return undefined;
+    }
+    if (this.beginAt(box).at === "starting") return undefined;
     // What is in the box goes with the words. One that is asked for again names its own.
-    const held = params.files ? [] : (this.kept(NEW).files ?? []);
+    const held = params.files ? [] : (this.kept(box).files ?? []);
     const whole = held.length > 0 ? { ...params, files: held.map((f) => f.id) } : params;
-    const start = this.start && JSON.stringify(this.start.params) === JSON.stringify(whole) ? this.start : { key: crypto.randomUUID(), params: whole };
-    const { done } = this.kept(NEW);
-    if (this.start && this.start !== start) this.set(NEW, { done: [...done, this.start.key] });
-    this.start = start;
-    this.begin = { at: "starting" };
+    const previous = this.startPresses.get(box);
+    const start = previous && JSON.stringify(previous.params) === JSON.stringify(whole) ? previous : { key: crypto.randomUUID(), params: whole };
+    const { done } = this.kept(box);
+    if (previous && previous !== start) this.set(box, { done: [...done, previous.key] });
+    this.startPresses.set(box, start);
+    this.beginnings.set(box, { at: "starting" });
     this.remember();
     this.changed(true);
-    this.takes(NEW, held);
-    await this.write(NEW); // (mallee takes them out of the draft as it begins)
+    this.takes(box, held);
+    await this.write(box); // (mallee takes them out of the draft as it begins)
     const {project,worktree,agent,model,effort,text,files} = start.params;
     const told = this.newLayout && project && !start.params.branch
-      ? await this.ask("begin", {key:start.key,project,agent,model,effort,text,...(files && {pictures:files}),
+      ? await this.ask("begin", {key:start.key,project,...(params.draftBox && {scoped:true}),agent,model,effort,text,...(files && {pictures:files}),
         place:worktree===undefined?"own":worktree===""?"folder":{worktree}}, start.key)
       : await this.ask("start", { ...start.params, n: ++this.n }, start.key);
     if ("error" in told) {
       // (surely not begun, they are the box's again; else mallee says whose they are)
-      if (told.code !== "maybe") this.returns(NEW, start.key, held);
-      await this.unflies(NEW, held);
-      this.begin = { at: told.code === "maybe" ? "maybe" : "failed", error: told.error };
+      if (told.code !== "maybe") this.returns(box, start.key, held);
+      await this.unflies(box, held);
+      this.beginnings.set(box, { at: told.code === "maybe" ? "maybe" : "failed", error: told.error });
       this.remember();
       this.changed(false);
       return undefined;
     }
-    this.start = undefined;
-    this.begin = { at: "idle" };
+    this.startPresses.delete(box);
+    this.beginnings.delete(box);
     // (asked for again, it named none: they are with its words)
-    this.began(told.result.thread, params.text, start.key, held.length > 0 ? held : this.kept(NEW).sent.find((s) => s.key === start.key)?.files);
-    await this.unflies(NEW, held);
+    this.began(box, told.result.thread, params.text, start.key, held.length > 0 ? held : this.kept(box).sent.find((s) => s.key === start.key)?.files);
+    await this.unflies(box, held);
     return told.result.thread;
   }
 
   /** A thread began with these words: mallee keeps them as sent, until its first turn is there. */
-  private began(thread: ThreadId, text: string, key: string, files: readonly Added[] = []): void {
+  private began(source: ThreadId, thread: ThreadId, text: string, key: string, files: readonly Added[] = []): void {
     // (with no words its files alone say which turn is theirs)
     const sent: Sent = { key, text, at: "sent", through: 0, ...(files.length > 0 && { files: [...files] }) };
     this.mine.add(thread);
     this.set(thread, { sent: [sent] });
-    const box = this.kept(NEW);
-    this.set(NEW, { sent: box.sent.filter((s) => s.key !== key) });
-    if (box.text === text) this.type(NEW, "", false);
-    this.save(NEW, 0);
+    const box = this.kept(source);
+    this.set(source, { sent: box.sent.filter((s) => s.key !== key) });
+    if (box.text === text) this.type(source, "", false);
+    this.save(source, 0);
     setTimeout(() => this.mark(sent.key, { late: true }), LATE * 5);
   }
 
