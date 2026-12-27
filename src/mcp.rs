@@ -252,6 +252,8 @@ mod tests {
         assert_eq!(usage("worktree_new"), "worktree_new branch [from]");
         assert_eq!(usage("machine_list"), "machine_list");
         assert_eq!(usage("machine_projects"), "machine_projects machine");
+        let sub_start = usage("sub_start");
+        assert!(sub_start.contains("[mode]") && sub_start.contains("[worktree]"), "{sub_start}");
         assert_eq!(usage("machine_pass"), "machine_pass from_machine from_checkout helper to_machine to_checkout destination [note]");
     }
 

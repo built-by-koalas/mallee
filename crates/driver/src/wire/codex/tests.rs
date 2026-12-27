@@ -333,6 +333,25 @@ fn an_unsent_final_answer_keeps_the_previous_fields() {
 }
 
 #[test]
+fn edits_keep_the_human_reviewer_through_followups() {
+    let (_run, mut s) = run("edits", "first", &[]);
+    s.mode = "edits".into();
+    Codex.start(&s).unwrap();
+    rests(&s.dir);
+    assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("edits"));
+    Codex.tell(&s.dir, "next", &[]).unwrap();
+    rests(&s.dir);
+    let lines = read(&s.dir.join("in.jsonl"), 0).0;
+    let turns: Vec<_> = lines.iter().filter(|v| v["method"] == "turn/start").collect();
+    assert_eq!(turns.len(), 2);
+    for turn in turns {
+        assert_eq!(turn["params"]["sandboxPolicy"]["type"], "workspaceWrite");
+        assert_eq!(turn["params"]["approvalsReviewer"], "user");
+        assert_eq!(turn["params"]["approvalPolicy"], "on-request");
+    }
+}
+
+#[test]
 fn returning_to_the_opening_settings_beats_an_older_local_mode() {
     let (_run, mut s) = run("back-to-ask", "hello", &[]);
     s.mode = "ask".into();

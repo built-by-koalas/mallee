@@ -2041,7 +2041,6 @@ pub(crate) fn start(root: &str, rest: &[String], group: Option<names::Preparing>
     if agent == "codex" && terminal && !machine.is_empty() {
         return Err("Remote Codex uses app-server over SSH. Omit --terminal to start it.".into());
     }
-    if agent == "codex" && mode == "edits" { mode = "ask".into(); }
     if wired && agent != "claude" && mode.is_empty() { mode = "ask".into(); }
     let headless = headless || wired;
     crate::trace("sub args");

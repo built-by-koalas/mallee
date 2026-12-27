@@ -41,9 +41,9 @@ const TOOLS: &[Tool] = &[
     Tool { name: "sub_list", help: "List helpers here with IDs, task, status and current questions.", required: &[], optional: &[] },
     Tool {
         name: "sub_start",
-        help: "Start a fresh named helper in this checkout. Choose a unique name. Check sub_list after uncertain delivery.",
+        help: "Start a fresh named helper in this checkout. For Codex only, set mode to edits to allow workspace writes with human approval for escalations. Default ask is read-only. Choose a unique name. Check sub_list after uncertain delivery.",
         required: &["agent", "name", "task"],
-        optional: &["model", "effort", "worktree"],
+        optional: &["model", "effort", "worktree", "mode"],
     },
     Tool {
         name: "sub_wait",
@@ -186,6 +186,10 @@ fn command(name: &str, args: &Value) -> Result<Vec<String>, String> {
             let agent = get("agent");
             if !crate::agents::AGENTS.contains(&agent.as_str()) {
                 return Err("Choose one installed agent".into());
+            }
+            if let Some(mode) = fields.get("mode")
+                && (agent != "codex" || !matches!(mode.as_str(), Some("ask" | "edits"))) {
+                return Err("Only Codex supports mode here. Choose ask or edits.".into());
             }
             out.extend([agent, "--name".into(), get("name")]);
             out.push(get("task"));
@@ -408,6 +412,19 @@ mod tests {
         assert!(command("worktree_remove", &json!({"tree":"topic"})).is_err());
         assert_eq!(command("worktree_remove", &json!({"tree":"topic","stamp":"abc"})).unwrap(), ["worktree","remove",".","topic","--confirm","abc"]);
         assert!(command("stack_new", &json!({"branch":"--insert"})).is_err());
+    }
+
+    #[test]
+    fn codex_edits_require_explicit_selection() {
+        let mut args = json!({"agent":"codex","name":"dev","task":"fix"});
+        assert_eq!(command("sub_start", &args).unwrap(), ["sub","start","codex","--name","dev","fix"]);
+        args["mode"] = json!("edits");
+        assert!(command("sub_start", &args).unwrap().ends_with(&["--mode".into(),"edits".into()]));
+        args["mode"] = json!("auto");
+        assert!(command("sub_start", &args).is_err());
+        args["agent"] = json!("claude");
+        args["mode"] = json!("edits");
+        assert!(command("sub_start", &args).is_err());
     }
 
     #[test]

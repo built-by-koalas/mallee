@@ -354,7 +354,7 @@ impl Wire for Codex {
         if kept.is_empty() && held(&seen.opened, "sandbox") == now {
             return Ok(kept);
         }
-        ["ask", "auto"].into_iter().find(|m| held(&mode_of(m, true), "sandboxPolicy") == now).map(String::from)
+        ["ask", "edits", "auto"].into_iter().find(|m| held(&mode_of(m, true), "sandboxPolicy") == now).map(String::from)
             .ok_or_else(|| "codex now works in a mode mallee has no word for, so it isn't opened elsewhere".into())
     }
 
@@ -474,7 +474,7 @@ fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
 
 /// `mode` as `mode_of` holds it, where `Wire::mode` reads it.
 fn keep_mode(dir: &Path, mode: &str) -> Result<(), String> {
-    let held = match mode { "" => "", "auto" => "auto", "plan" => "plan", _ => "ask" };
+    let held = match mode { "" => "", "edits" => "edits", "auto" => "auto", "plan" => "plan", _ => "ask" };
     std::fs::write(dir.join("mode"), held).map_err(|e| e.to_string())
 }
 
@@ -483,17 +483,18 @@ fn kept_settings(dir: &Path) -> Map<String, Value> {
 }
 
 /// mallee's mode word as codex's own (commands::mode_flags): "" its config's, auto its reviewer,
-/// any other asks the person and may not write. `turn`: turn/start names the sandbox another way.
+/// edits allows workspace writes with the person reviewing escalations. `turn`: turn/start names the sandbox another way.
 fn mode_of(mode: &str, turn: bool) -> Value {
     if mode.is_empty() {
         return json!({});
     }
     let auto = mode == "auto";
+    let write = auto || mode == "edits";
     let mut v = json!({"approvalPolicy": "on-request", "approvalsReviewer": if auto { "auto_review" } else { "user" }});
     if turn {
-        v["sandboxPolicy"] = json!({"type": if auto { "workspaceWrite" } else { "readOnly" }});
+        v["sandboxPolicy"] = json!({"type": if write { "workspaceWrite" } else { "readOnly" }});
     } else {
-        v["sandbox"] = json!(if auto { "workspace-write" } else { "read-only" });
+        v["sandbox"] = json!(if write { "workspace-write" } else { "read-only" });
     }
     v
 }
