@@ -707,7 +707,7 @@ pub(crate) fn claude_interrupted(screen: &str) -> bool {
                 row = next;
             }
             let Some(path) = row.strip_prefix('⎿').and_then(|s| s.trim_start().strip_prefix("Rejected write to ")) else { return false };
-            return !path.is_empty() && lines.next().is_some_and(|call| call == format!("⏺ Write({path})"));
+            return !path.is_empty() && lines.next().is_some_and(|call| call.strip_prefix(['⏺', '●']).is_some_and(|text| text == format!(" Write({path})")));
         }
     }
     false
@@ -5713,6 +5713,7 @@ mod tests {
         assert!(!claude_interrupted(&working));
         let rejected = format!("⏺ Write(notes.txt)\n  ⎿  Rejected write to notes.txt\n      1 hello\n      2 world\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on · ← 4 agents\n");
         assert!(stopped_short("claude", &rejected));
+        assert!(stopped_short("claude", &rejected.replace('⏺', "●")));
         assert!(!stopped_short("claude", &rejected.replace("Write(notes.txt)", "Write(other.txt)")));
         assert!(!stopped_short("claude", &rejected.replace("2 world", "✻ Thinking…")));
     }
