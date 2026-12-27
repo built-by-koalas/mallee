@@ -1623,14 +1623,21 @@ mod tests {
             }
             for agent in super::AGENTS {
                 let argv = crate::agents::argv(agent, "", "", &[]);
-                super::open(&here, &here, agent, &argv, Who::now()).unwrap();
+                let opened = super::open(&here, &here, agent, &argv, Who::now());
+                if *agent == "codex" {
+                    assert_eq!(opened.unwrap_err(), "Start Codex through app-server.");
+                    continue;
+                }
+                opened.unwrap();
             }
             let began = std::time::Instant::now();
             let got = |agent: &str| std::fs::read_to_string(format!("{here}/began-{agent}")).unwrap_or_default();
-            while (super::AGENTS.iter().any(|a| !std::path::Path::new(&format!("{here}/began-{a}")).exists()) || !got("grok").contains("shop 39")) && began.elapsed() < std::time::Duration::from_secs(10) {
+            // Codex memory travels as developerInstructions (sub::tests::wired_start_keeps_memory_for_codex_and_hookless_agents).
+            let terminal = || super::AGENTS.iter().copied().filter(|a| *a != "codex");
+            while (terminal().any(|a| !std::path::Path::new(&format!("{here}/began-{a}")).exists()) || !got("grok").contains("shop 39")) && began.elapsed() < std::time::Duration::from_secs(10) {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            let missing: Vec<_> = super::AGENTS.iter().filter(|a| !std::path::Path::new(&format!("{here}/began-{a}")).exists()).collect();
+            let missing: Vec<_> = terminal().filter(|a| !std::path::Path::new(&format!("{here}/began-{a}")).exists()).collect();
             let grok = got("grok");
             let _ = tmux::run(&["kill-server"]);
             assert!(missing.is_empty(), "{missing:?}");
@@ -2360,6 +2367,7 @@ mod tests {
             ("src/asks.rs", 1),
             ("src/browser.rs", 1),
             ("src/compose.rs", 1),
+            ("src/frame/around.rs", 1), // read the surrounding terminal's notification setting
             ("src/hosted.rs", 4),
             ("src/in_hand.rs", 3),
             ("src/jobs.rs", 1),
@@ -2369,7 +2377,7 @@ mod tests {
             ("src/models.rs", 1),
             ("src/mux.rs", 1),
             ("src/plan_comments.rs", 1),
-            ("src/popups.rs", 3),
+            ("src/popups.rs", 4), // includes attaching to the private popup socket
             ("src/review.rs", 1),
             ("src/serve.rs", 2),
             ("src/sidebar.rs", 2),
@@ -2377,7 +2385,7 @@ mod tests {
             ("src/sub/back.rs", 1),
             ("src/subs.rs", 1),
             // Workspace server and PTY client both pass an explicit private socket.
-            ("src/terminal.rs", 2),
+            ("src/terminal.rs", 3),
             ("src/terminal_link.rs", 1),
             ("src/tmux.rs", 2),
         ].map(|(path, n)| (path.to_string(), n)).into();
