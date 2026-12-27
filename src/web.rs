@@ -1292,8 +1292,11 @@ impl Server {
         let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
         let host = stream.host.get().map_or("", String::as_str);
         let machine = if method == "start" { &params["machine"] } else { &params["target"]["machine"] };
-        // Remote answers are checked against this stream's live card, then again by its owner.
-        if !(method == "answer" && thread.starts_with('@')) && (method == "start" || !params["target"].is_null()) && machine != host {
+        // Only the live thread on the named host can accept plain text or an answer.
+        // The owner checks the conversation, pane and process again before delivery.
+        let remote = thread.strip_prefix('@').and_then(|s| s.split_once('/')).is_some_and(|(name, _)|
+            machine == name && (method == "answer" || method == "say" && !files && !waited && params["with"].is_null()));
+        if !remote && (method == "start" || !params["target"].is_null()) && machine != host {
             return refused("That is on another machine. Use Mallee in a terminal for it. Nothing was sent.", "unsupported");
         }
         let rest = |thread: Option<&str>| Some(Rest { key: key.into(), text: p["text"].as_str().unwrap_or("").into(), thread: thread.map(Into::into) });

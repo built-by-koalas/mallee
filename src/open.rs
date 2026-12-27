@@ -1240,8 +1240,10 @@ impl Home {
         if let Some(thread) = params["thread"].as_str() {
             params["thread"] = json!(thread.strip_prefix(&link.id("")).ok_or(Refusal::Gone)?);
         }
+        if (method == "answer" || method == "say" && !params["target"].is_null()) && params["target"]["machine"] != link.name {
+            return Err(Refusal::Gone);
+        }
         if method == "answer" {
-            if params["target"]["machine"] != link.name { return Err(Refusal::Gone); }
             if let Some(machine) = params.get_mut("question").and_then(|q| q.get_mut("machine")) {
                 if *machine != link.name { return Err(Refusal::Changed); }
                 *machine = json!(link.calls);
@@ -1880,6 +1882,14 @@ mod tests {
         assert!(box_.try_recv().is_err() && attic.try_recv().is_err());
         assert!(ask(&mut home, &mut s, 4, "answer", json!({"thread": "@box/claude:c", "target": state[0]["target"], "n": [1]})).is_empty());
         assert_eq!(next(&box_), json!({"id": 4, "method": "answer", "params": {"thread": "claude:c", "target": target, "n": [1]}}));
+        let mut message = json!({"thread":"@box/claude:c","target":state[0]["target"],"text":"follow up"});
+        message["target"]["machine"] = json!("attic");
+        assert_eq!(ask(&mut home, &mut s, 43, "say", message.clone())[0]["code"], "gone");
+        assert!(box_.try_recv().is_err() && attic.try_recv().is_err());
+        message["target"]["machine"] = json!("box");
+        assert!(ask(&mut home, &mut s, 44, "say", message).is_empty());
+        assert_eq!(next(&box_), json!({"id":44,"method":"say","params":{"thread":"claude:c","target":target,"text":"follow up"}}));
+        said(&mut home, &mut s, "box", json!({"id":44,"result":true}));
         let mut answer = json!({"thread":"@box/claude:c","target":state[0]["target"],"question":{"machine":"attic"},"n":[1]});
         assert_eq!(ask(&mut home, &mut s, 41, "answer", answer.clone())[0]["code"], "changed");
         answer["question"]["machine"] = json!("box");
