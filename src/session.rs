@@ -1872,7 +1872,7 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &st
                 if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) }
             })?;
         if t.agent == "claude" && line == "/model" {
-            pick_claude(t, model, by.is_some())?;
+            pick_claude(t, model)?;
         }
     }
     thread::sleep(Duration::from_millis(300));
@@ -1897,7 +1897,7 @@ fn claude_picker(screen: &str, model: &str) -> Option<(usize, usize)> {
     Some((cursor?, target?))
 }
 
-fn pick_claude(t: &Target, model: &str, confirm: bool) -> Result<(), NotSwitched> {
+fn pick_claude(t: &Target, model: &str) -> Result<(), NotSwitched> {
     let press = |key| t.check_input().and_then(|_| mux::keys(&t.pane, &[key])).map_err(NotSwitched::Maybe);
     let mut previous = None;
     let mut picked = false;
@@ -1915,7 +1915,8 @@ fn pick_claude(t: &Target, model: &str, confirm: bool) -> Result<(), NotSwitched
                 std::cmp::Ordering::Equal => { press("s")?; picked = true; }
             }
         } else if let Some(a) = asks::on_screen("claude", &screen) {
-            if !confirm || agreed || !asks_to_switch(&a, model) { break; }
+            if !asks_to_switch(&a, model) { break; }
+            if agreed { continue; }
             press("1")?;
             agreed = true;
         } else if let Some((_, last)) = screen.rsplit_once("❯ /model") {
@@ -5361,6 +5362,16 @@ fn still_unsent(said: String, refused: Option<&(String, Instant)>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_confirms_only_the_selected_session_model() {
+        let screen = "──────────\n  Switch model?\n  Your next response will be slower and use more tokens\n\n  This conversation is cached for the current model. Switching to Haiku 5.5 means the full history gets re-read.\n\n  ❯ 1. Yes, switch to Haiku 5.5\n    2. No, go back\n\n  enter to confirm · esc to cancel";
+        let mut a = super::asks::on_screen("claude", screen).unwrap();
+        assert!(super::asks_to_switch(&a, "haiku"));
+        assert!(!super::asks_to_switch(&a, "opus"));
+        a.text = "Trust this folder?".into();
+        assert!(!super::asks_to_switch(&a, "haiku"));
+    }
+
     #[test]
     fn claude_picker_requires_the_session_key_and_a_unique_model() {
         use super::claude_picker;
