@@ -51,6 +51,24 @@ fn stream(name: &str) -> (Run, PathBuf, std::fs::File) {
 }
 
 #[test]
+fn async_choice_reopens_once_and_starts_one_follow_up() {
+    let (_guard, s) = run("async-fruit", "fruit", &[]);
+    Codex.start(&s).unwrap();
+    let q = asked(&s.dir);
+    assert_eq!(Codex.state(&s.dir), Some(State::Waiting));
+    assert_eq!(q.asks.options, ["Pear", "Plum"]);
+    assert!(!q.permission && !q.custom);
+    assert!(Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Words("other")).is_err());
+    assert!(Codex.answer_as(&s.dir, "stale", &q.asks, Answer::Choice(0)).is_err());
+    Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(1)).unwrap();
+    assert!(Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(0)).is_err());
+    rests(&s.dir);
+    SEEN.lock().unwrap().remove(&s.dir);
+    assert!(Codex.pending(&s.dir).is_none());
+    assert_eq!(Seen::of(&s.dir).said, "done: Plum");
+}
+
+#[test]
 fn only_this_threads_requests_can_be_shown_or_answered() {
     let (_run, dir, mut out) = stream("foreign");
     let other = json!({"id":17,"method":COMMAND,"params":{"threadId":"other","turnId":"b1","itemId":"c","command":"pwd","cwd":"/work"}});

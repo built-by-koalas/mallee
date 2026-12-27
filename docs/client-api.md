@@ -265,6 +265,10 @@ The owning Mallee instance rechecks the target and pending request. A disconnect
 
 Use `state.asks` for requests including commands, edits, access grants, folder trust and questions. Show the scope of each choice. For a clipped file edit with a complete `change`, show its full path and contents before offering `once`. Return the entire unchanged question including `change`. For other incomplete permissions offer only `deny` when supplied. Plan approval requires its reviewed version. Codex startup hooks use their own local review flow. See [the two-host test](../tests/remote_approval.py).
 
+When Claude delays the transcript, a new managed Claude session in New layout can also identify a visible edit or a single question from its permission hook. The server matches the session, working directory, request and tool-specific details. The observer never answers. Custom launch settings or missing hooks can leave only the terminal able to approve.
+
+Codex can send a single choice question in the final message of a completed turn. Answer through the same `answer` method using a listed choice. The server sends the selected label as the next user turn, so do not follow it with a second send. A new turn retires that question. This is separate from Codex’s blocking input requests.
+
 ### Claude folder trust
 
 A managed local Claude session can ask for trust before it has a transcript. Connect the desk, wait for `home`, open the returned thread with `desk.request` method `open`, and read `desk.next` until the matching `state` has `asks`. Show the exact folder, warning and options. Require a complete question with a request ID and an explicit choice and confirmation.

@@ -161,9 +161,10 @@ impl Wire for Codex {
         let seen = Seen::of(dir);
         let open = seen.requests(dir).ok()?;
         // (what a dead one asked can't be answered)
-        if open.is_empty() || !alive(dir) {
-            return None;
+        if open.is_empty() {
+            return seen.follow_up().filter(|_| alive(dir)).cloned();
         }
+        if !alive(dir) { return None; }
         if open.iter().any(|r| !known(r)) {
             refuse_unknown(dir);
         }
@@ -179,7 +180,20 @@ impl Wire for Codex {
     fn answer_as(&self, dir: &Path, request_id: &str, expected: &Asks, answer: Answer<'_>) -> Result<String, super::Unanswered> {
         let mut f = lock(dir)?;
         let seen = Seen::of(dir);
-        let r = seen.requests(dir)?.iter().find(|r| known(r)).filter(|_| alive(dir)).ok_or(super::Unanswered::Gone)?;
+        let open = seen.requests(dir)?;
+        if !alive(dir) { return Err(super::Unanswered::Gone); }
+        if let Some(q) = seen.follow_up() {
+            if request_id != q.id || *expected != q.asks { return Err(super::Unanswered::Changed); }
+            let Answer::Choice(_) = answer else { return Err("Choose a listed answer.".into()) };
+            let text = answer.text(expected)?;
+            // Async questions end the turn. There is no RPC to resolve.
+            let mut params = turn_settings(dir, &seen.opened);
+            params["threadId"] = json!(seen.thread);
+            params["input"] = json!([{"type":"text","text":text}]);
+            write(&mut f, &json!({"id": id("turn"), "method":"turn/start", "params":params}))?;
+            return Ok(text.into());
+        }
+        let r = open.iter().find(|r| known(r)).ok_or(super::Unanswered::Gone)?;
         let mut answers = answers(dir, r)?;
         let now = request(r, &seen, &answers);
         if now.id != request_id { return Err(super::Unanswered::Gone); }
@@ -239,7 +253,7 @@ impl Wire for Codex {
             refuse_unknown(dir);
         }
         let waiting = open.iter().find(|r| known(r));
-        let busy = seen.turn.is_some() || seen.starting || waiting.is_some();
+        let busy = seen.turn.is_some() || seen.starting || waiting.is_some() || seen.follow_up().is_some();
         // only then is a look at the process worth one (it is a program run)
         Some(if busy && !alive(dir) {
             let log = std::fs::read_to_string(dir.join("err.log")).unwrap_or_default();
@@ -250,6 +264,8 @@ impl Wire for Codex {
                 Ok(_) => State::Waiting,
                 Err(why) => State::Failed(why.into()),
             }
+        } else if seen.follow_up().is_some() {
+            State::Waiting
         } else if busy {
             State::Working
         } else if let Some(why) = seen.failed {
@@ -538,6 +554,7 @@ struct Seen {
     failed: Option<String>,
     /// what it said in its last turn
     said: String,
+    follow_up: Option<Request>,
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
     count: u64,
@@ -619,9 +636,13 @@ impl Seen {
         true
     }
 
+    fn follow_up(&self) -> Option<&Request> {
+        self.follow_up.as_ref().filter(|_| self.open.is_empty() && self.turn.is_none() && !self.starting)
+    }
+
     /// Under the send lock this must include every earlier reply, even after a short read.
     fn requests(&self, dir: &Path) -> Result<&[Value], &'static str> {
-        if !self.open.is_empty() && (!self.receipts_ok || self.told == 0 ||
+        if (!self.open.is_empty() || self.follow_up.is_some()) && (!self.receipts_ok || self.told == 0 ||
             !std::fs::metadata(dir.join("in.jsonl")).is_ok_and(|m| m.len() == self.told)) {
             return Err("Could not read all earlier replies. Check the thread before answering.");
         }
@@ -668,11 +689,13 @@ impl Seen {
                 self.turn = params["turn"]["id"].as_str().map(String::from);
                 self.failed = None;
                 self.said.clear();
+                self.follow_up = None;
             }
             (Some("turn/completed"), None) if ours => {
                 let turn = params["turn"]["id"].as_str().unwrap_or("").to_string();
                 self.close(|r| r["params"]["turnId"] == turn.as_str());
                 if self.turn.as_deref() == Some(&turn) {
+                    self.follow_up = async_choice(&params["turn"]);
                     self.turn = None;
                 }
                 self.done.push(turn);
@@ -702,6 +725,22 @@ impl Seen {
             _ => {}
         }
     }
+}
+
+/// Only a completed, single-choice assistant question. Never turn a tool or plan into a message.
+fn async_choice(turn: &Value) -> Option<Request> {
+    let item = turn["items"].as_array()?.last()?;
+    if turn["status"] != "completed" || item["type"] != "agentMessage" || item["delivery"] != "async"
+        || item["phase"] != "final_answer" { return None; }
+    let [q] = item["questions"].as_array()?.as_slice() else { return None };
+    if q.as_object()?.len() != 2 || q["title"].as_str()?.trim().is_empty() { return None; }
+    let labels = q["options"].as_array()?;
+    if labels.is_empty() || labels.iter().any(|l| l.as_str().is_none_or(|s| s.trim().is_empty())) { return None; }
+    let options: Vec<_> = labels.iter().map(|label| json!({"label":label})).collect();
+    let mut ask = question(&json!({"question":q["title"], "options":options}));
+    if ask.deny.is_some() || ask.asks.options.iter().zip(labels).any(|(shown, raw)| raw != shown) { return None; }
+    ask.id = format!("async:{}:{}", turn["id"].as_str()?, item["id"].as_str()?);
+    Some(ask)
 }
 
 fn change_key(params: &Value, item: &Value) -> Option<(String, String)> {
