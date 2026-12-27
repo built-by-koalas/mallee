@@ -11,6 +11,11 @@ struct Tool {
 
 const SETUP: &[&str] = &["agent", "model", "effort", "branch", "range"];
 const TOOLS: &[Tool] = &[
+    Tool { name: "sub_close", help: "Save an idle helper and its worktree before closing. Use sub_closed to recover it.", required: &["helper"], optional: &[] },
+    Tool { name: "sub_closed", help: "List saved helpers for this checkout with exact conversation IDs.", required: &[], optional: &[] },
+    Tool { name: "sub_resume", help: "Resume an exact saved conversation here without sending a task.", required: &["session"], optional: &[] },
+    Tool { name: "sub_rename", help: "Give a live helper a new name.", required: &["helper", "name"], optional: &[] },
+    Tool { name: "sub_recover", help: "Inspect a blocked helper, or relay an approved handoff using the inspected ID and agent:model.", required: &["helper"], optional: &["to", "checked"] },
     Tool { name: "project_list", help: "List recently opened folders on this machine.", required: &[], optional: &[] },
     Tool { name: "worktree_list", help: "List this repository's worktrees, branches and active agents.", required: &[], optional: &[] },
     Tool { name: "worktree_new", help: "Create a sibling checkout from an optional base. Returns the path.", required: &["branch"], optional: &["from"] },
@@ -180,7 +185,9 @@ fn command(name: &str, args: &Value) -> Result<Vec<String>, String> {
         "sub_ask" => out.extend([helper("helper")?, get("text")]),
         "sub_answer" => out.extend([helper("helper")?, "--ask".into(), get("question"), get("answer")]),
         "sub_wait" => out.extend([helper("helper")?, "--timeout".into(), "10".into()]),
-        "sub_read" | "sub_stop" | "sub_interrupt" => out.push(helper("helper")?),
+        "sub_rename" => out.extend([helper("helper")?, get("name")]),
+        "sub_recover" if fields.contains_key("to") != fields.contains_key("checked") => return Err("Use to and checked together".into()),
+        "sub_recover" | "sub_close" | "sub_read" | "sub_stop" | "sub_interrupt" => out.push(helper("helper")?),
         "factory_preview" | "factory_start" => {
             out.extend([get("workflow"), "--goal".into(), get("goal")]);
             if action == "start" {
@@ -232,6 +239,10 @@ pub(super) fn call(name: &str, args: &Value, machines: bool) -> Result<String, S
             validate(name, &local)?;
             return remote(host, Some(path), name, &local);
         }
+    }
+    if matches!(name, "sub_closed" | "sub_resume") {
+        validate(name, args)?;
+        return crate::sub::close::managed(args["session"].as_str());
     }
     let argv = command(name, args)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -302,6 +313,12 @@ mkdir -p "$TMUX_TMPDIR"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_needs_an_exact_session_or_checked_handoff() {
+        assert!(validate("sub_resume", &json!({"helper":"x"})).is_err());
+        assert!(command("sub_recover", &json!({"helper":"x","to":"codex:any"})).unwrap_err().contains("together"));
+    }
 
     #[test]
     fn worktree_commands_are_scoped_and_removal_needs_a_preview() {

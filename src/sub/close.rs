@@ -213,3 +213,28 @@ pub(crate) fn start(c: &Closed, who: halt::Who) -> Result<String, String> {
     let (is, how) = if waits { (crate::session::UNKNOWN.trim_start_matches("it "), ": answer it in its terminal") } else { ("resumed", "") };
     Ok(format!("{called} {is}{under}{how}. Nothing was sent to it.{unsent}"))
 }
+
+/// Management never selects a top-level conversation or a similarly named helper in another checkout.
+pub(crate) fn managed(session: Option<&str>) -> Result<String, String> {
+    let root = super::root()?;
+    let lead = if halt::by_agent() {
+        let own = super::me();
+        let panes = mux::try_all_panes()?;
+        let pane = panes.iter().find(|p| p.id == own).ok_or("Cannot identify the lead")?;
+        let id = crate::koala::Target::of(pane).conv;
+        if id.is_empty() { return Err("Cannot identify the lead session".into()); }
+        Some(id)
+    } else { None };
+    let all: Vec<_> = closed().into_iter()
+        .filter(|c| !c.name.is_empty() && c.root == root && lead.as_ref().is_none_or(|id| c.lead == *id))
+        .collect();
+    if let Some(id) = session {
+        let c = all.iter().find(|c| c.conv == id).ok_or("No such saved helper here. Check sub_closed.")?;
+        if !file(id).exists() { return Err("Already resumed".into()); }
+        return start(c, halt::Who::of_command());
+    }
+    let rows: Vec<_> = all.iter().map(|c| serde_json::json!({
+        "session":c.conv,"name":c.name,"agent":c.agent,"model":c.model,"folder":c.cwd,"branch":c.branch,"task":c.task
+    })).collect();
+    Ok(serde_json::json!(rows).to_string())
+}
