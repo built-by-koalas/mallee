@@ -50,7 +50,7 @@ fn observe(key: Route, started: Instant, guard: Guard) {
             hosts::repo_command(
                 &key.name,
                 &key.dir,
-                &format!("{guard}; mallee worktrees --json ."),
+                &format!("{guard}; mallee worktrees --json . --inbox"),
             )
         });
     let mut m = match request {

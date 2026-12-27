@@ -402,7 +402,7 @@ impl Backend {
                                 detail.thread
                             },
                         });
-                        row.state = Some(if detail.asks.is_some() || detail.sign_in {
+                        row.state = Some(if !tree.unreachable && m.answers == Some(true) && (detail.asks.is_some() || detail.sign_in) {
                             let thread = row.thread.as_ref().unwrap();
                             let title = detail.asks.as_ref().map_or_else(|| "Sign in".into(), |q| q.text.clone());
                             waiting.push(Waiting {

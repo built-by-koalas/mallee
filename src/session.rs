@@ -247,6 +247,17 @@ pub struct InboxPreview {
 
 impl InboxPreview {
     pub fn read(win: &mut crate::places::Window) {
+        if crate::wired::is(&win.pane) {
+            // Protocol agents have no terminal screen. Open their thread to answer the live request.
+            let d = crate::wired::detail(&win.pane);
+            win.working = d.working;
+            win.inbox = Some(Self {
+                thread: mux::in_conversation(&win.pane, &win.agent),
+                question: d.asks.map(|a| a.text),
+                ..Default::default()
+            });
+            return;
+        }
         let screen = mux::capture(&win.pane);
         if screen.trim().is_empty() { return; }
         let d = detail_of(&win.agent, &screen);
@@ -5379,6 +5390,9 @@ mod tests {
         std::fs::write(dir.join("wire"), "acp").unwrap();
         std::fs::write(dir.join("session"), "shop").unwrap();
         std::fs::write(dir.join("session.json"), options("a").to_string()).unwrap();
+        let mut window = crate::places::Window { pane: pane.clone(), agent: "grok".into(), ..Default::default() };
+        super::InboxPreview::read(&mut window);
+        assert!(window.inbox.is_some(), "protocol threads have no screen to capture");
         let t = super::Target { pane, epoch: 1, ..Default::default() };
         let (target, (tx, rx)) = (std::sync::Arc::new(std::sync::Mutex::new(t.clone())), std::sync::mpsc::channel());
         let (held, its) = (target.clone(), t.clone());
