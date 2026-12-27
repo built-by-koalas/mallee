@@ -592,15 +592,40 @@ pub(super) fn patch(p: &str, at: &str) -> Turn {
     t
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndexRow<'a> {
+    id: &'a str,
+    thread_name: &'a str,
+    #[serde(default, rename = "updated_at")]
+    _updated_at: &'a str,
+}
+
+// Preserve escapes, last-key wins and full validation of unfamiliar fields.
+fn add_name_from_value(out: &mut HashMap<String, String>, line: &str) {
+    let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+    if let (Some(id), Some(n)) = (v["id"].as_str(), v["thread_name"].as_str().filter(|n| !n.trim().is_empty())) {
+        out.insert(id.to_string(), crate::one_line(n));
+    }
+}
+
+fn add_name(out: &mut HashMap<String, String>, line: &str) {
+    // Serde also accepts positional arrays for structs. The index only accepts objects.
+    if !line.trim_start().starts_with('{') { return }
+    let Ok(row) = serde_json::from_str::<IndexRow<'_>>(line) else {
+        return add_name_from_value(out, line);
+    };
+    if !row.thread_name.trim().is_empty() {
+        out.insert(row.id.to_owned(), crate::one_line(row.thread_name));
+    }
+}
+
 /// The names codex gave its threads (session_index.jsonl, a line a naming, the last one holds), by id.
 fn names() -> HashMap<String, String> {
     let mut out = HashMap::new();
     for (_, h) in crate::homes("codex") {
-        for l in std::fs::read_to_string(h.join("session_index.jsonl")).unwrap_or_default().lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { continue };
-            if let (Some(id), Some(n)) = (v["id"].as_str(), v["thread_name"].as_str().filter(|n| !n.trim().is_empty())) {
-                out.insert(id.to_string(), crate::one_line(n));
-            }
+        for line in std::fs::read_to_string(h.join("session_index.jsonl")).unwrap_or_default().lines() {
+            add_name(&mut out, line);
         }
     }
     out
@@ -708,6 +733,73 @@ pub fn resume(c: &Conversation) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn last_valid_nonblank_title_across_indexes_wins() {
+        let mut names = HashMap::new();
+        for index in [r#"{"id":"a","thread_name":"old","updated_at":"today"}
+            {"id":"d","thread_name":"plain"}
+            {"id":"b","thread_name":"first","thread_name":"second"}
+            {"id":"c","thread_name":"third","extra":[1]}"#,
+            r#"{"id":"\u0061","thread_name":"New\n\"title\""}
+            {"id":"a","thread_name":" \t"}
+            {"id":"a","thread_name":42}
+            ["a","wrong"]
+            {"id":"a","thread_name":"wrong","extra":"\uD800"}
+            {"id":"a","thread_name":"unfinished"#] {
+            for line in index.lines() { add_name(&mut names, line); }
+        }
+        assert_eq!(names.len(), 4);
+        assert_eq!(names["a"], "New \"title\"");
+        assert_eq!(names["b"], "second");
+        assert_eq!(names["c"], "third");
+        assert_eq!(names["d"], "plain");
+    }
+
+    #[test]
+    #[ignore = "manual release-mode comparison"]
+    fn populated_codex_listing() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("codex-titles-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let index = dir.join("session_index.jsonl");
+        let mut file = std::io::BufWriter::new(std::fs::File::create(&index).unwrap());
+        let mut paths = Vec::new();
+        for i in 0..30_000 {
+            writeln!(file, r#"{{"id":"{i}","thread_name":"Title {i}","updated_at":"2026-01-01T00:00:00Z"}}"#).unwrap();
+            if i < 500 {
+                let path = dir.join(format!("rollout-2026-01-01T00-00-00-{i}.jsonl"));
+                let meta = json!({"type":"session_meta","payload":{"cwd":format!("/p{}", i % 25)}});
+                let msg = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"hello"}]}});
+                std::fs::write(&path, format!("{meta}\n{msg}\n")).unwrap();
+                paths.push(path);
+            }
+        }
+        file.flush().unwrap();
+        drop(file);
+        let run = |add: fn(&mut HashMap<String, String>, &str)| {
+            for i in 0..25 {
+                let rows = list_files(&[format!("/p{i}")], paths.clone(), || {
+                    let mut names = HashMap::new();
+                    for line in std::fs::read_to_string(&index).unwrap().lines() { add(&mut names, line); }
+                    names
+                });
+                assert_eq!(rows.len(), 20);
+                for row in rows { assert_eq!(row.asked, format!("Title {}", row.id)); }
+            }
+        };
+        run(add_name_from_value);
+        run(add_name);
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            run(add_name_from_value);
+            let before = start.elapsed();
+            let start = std::time::Instant::now();
+            run(add_name);
+            eprintln!("25 listings before {before:?}, after {:?}", start.elapsed());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn unrelated_and_child_rollouts_skip_the_name_indexes() {
         let dir = std::env::temp_dir().join(format!("codex-list-{}", std::process::id()));
