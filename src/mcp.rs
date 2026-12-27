@@ -161,7 +161,7 @@ fn respond(line: &str, manage: bool, machines: bool) -> Option<Value> {
         }
         "tools/call" => {
             let name = p["name"].as_str().unwrap_or("");
-            let result = if manage && ((machines && name.starts_with("machine_")) || name.starts_with("sub_") || name.starts_with("factory_")) {
+            let result = if manage && ((machines && name.starts_with("machine_")) || manage::known(name)) {
                 manage::call(name, p.get("arguments").unwrap_or(&json!({})), machines)
             } else { call(name, &p["arguments"]) };
             let (text, failed) = match result {
@@ -169,7 +169,7 @@ fn respond(line: &str, manage: bool, machines: bool) -> Option<Value> {
                 Err(e) => (e, true),
             };
             let mut content = vec![json!({"type":"text","text":text})];
-            if machines && !failed && (name.starts_with("factory_") || name.starts_with("sub_"))
+            if machines && !failed && manage::known(name)
                 && let (Some(host), Some(path)) = (p["arguments"]["machine"].as_str(), p["arguments"]["checkout"].as_str())
             {
                 let route = format!("Remote Mallee on {host} in {path} returned this result. ‘local’ and ‘this computer’ in it mean {host}. Repeat machine and checkout on every call.");
@@ -180,6 +180,25 @@ fn respond(line: &str, manage: bool, machines: bool) -> Option<Value> {
         m => a["error"] = json!({"code": -32601, "message": format!("mallee has no {m}")}),
     }
     Some(a)
+}
+
+/// One management action from the CLI. Same scope, validation and receipts as MCP.
+pub fn cli(args: &[String]) -> Result<(), String> {
+    if args.is_empty() || args == ["--help"] {
+        println!("mallee manage <action> [JSON or - for stdin]");
+        for tool in manage::tools(true) {
+            println!("{} {}  {}", tool["name"].as_str().unwrap(), tool["inputSchema"]["required"], tool["description"].as_str().unwrap());
+        }
+        return Ok(());
+    }
+    let input = match args {
+        [_] => json!({}),
+        [_, s] if s == "-" => serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?,
+        [_, s] => serde_json::from_str(s).map_err(|e| e.to_string())?,
+        _ => return Err("Usage: mallee manage <action> [JSON or - for stdin]".into()),
+    };
+    println!("{}", manage::call(&args[0], &input, true)?);
+    Ok(())
 }
 
 /// mallee mcp: the server, on stdin and stdout, until stdin ends.

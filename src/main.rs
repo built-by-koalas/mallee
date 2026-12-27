@@ -8902,6 +8902,9 @@ fn run() -> Result<(), String> {
     if all.first().is_some_and(|a| a == "storage") {
         return mallee::storage::run(&all[1..]);
     }
+    if all.first().is_some_and(|a| a == "manage") {
+        return mcp::cli(&all[1..]);
+    }
     if all.first().is_some_and(|a| a == "sub") {
         return sub::run(&all[1..]);
     }

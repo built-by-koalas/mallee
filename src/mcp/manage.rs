@@ -11,6 +11,17 @@ struct Tool {
 
 const SETUP: &[&str] = &["agent", "model", "effort", "branch", "range"];
 const TOOLS: &[Tool] = &[
+    Tool { name: "project_list", help: "List recently opened folders on this machine.", required: &[], optional: &[] },
+    Tool { name: "worktree_list", help: "List this repository's worktrees, branches and active agents.", required: &[], optional: &[] },
+    Tool { name: "worktree_new", help: "Create a sibling checkout from an optional base. Returns the path.", required: &["branch"], optional: &["from"] },
+    Tool { name: "worktree_rename", help: "Rename the display label of a worktree in this repository.", required: &["tree", "label"], optional: &[] },
+    Tool { name: "worktree_preview", help: "Preview removal and inspect changes, active sessions and stamp.", required: &["tree"], optional: &[] },
+    Tool { name: "worktree_remove", help: "Only after explicit user approval of this preview. Keep the branch and refuse ignored files.", required: &["tree", "stamp"], optional: &[] },
+    Tool { name: "stack_show", help: "List layers from the current branch.", required: &[], optional: &[] },
+    Tool { name: "stack_new", help: "Add a child layer in a separate worktree.", required: &["branch"], optional: &[] },
+    Tool { name: "stack_go", help: "Switch this checkout to a stack branch. Ask first.", required: &["branch"], optional: &[] },
+    Tool { name: "stack_restack", help: "Rebase layers onto parents after user approval. Stop on conflicts.", required: &[], optional: &[] },
+    Tool { name: "stack_forget", help: "Forget a layer while retaining its branch.", required: &["branch"], optional: &[] },
     Tool { name: "sub_list", help: "List helpers here with IDs, task, status and current questions.", required: &[], optional: &[] },
     Tool {
         name: "sub_start",
@@ -87,6 +98,10 @@ const TOOLS: &[Tool] = &[
     Tool { name: "factory_stop", help: "Stop this run, retaining its work.", required: &["run"], optional: &[] },
 ];
 
+pub(super) fn known(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.name == name)
+}
+
 pub(super) fn tools(machines: bool) -> impl Iterator<Item = Value> {
     const DISCOVERY: &[Tool] = &[
         Tool { name: "machine_list", help: "List configured remote machine names without connecting.", required: &[], optional: &[] },
@@ -134,6 +149,18 @@ fn command(name: &str, args: &Value) -> Result<Vec<String>, String> {
     let get = |key: &str| fields[key].as_str().unwrap().to_owned();
     let helper = |key: &str| crate::sub::managed_id(&get(key));
     match name {
+        "project_list" => return Ok(vec!["projects".into(), "--json".into()]),
+        "worktree_list" => return Ok(vec!["worktrees".into(), "--json".into()]),
+        "worktree_new" | "stack_go" | "stack_forget" => out.push(get("branch")),
+        "worktree_rename" => {
+            let tree = mallee_branches::Repo::open(std::path::Path::new("."))?.resolve(&get("tree"))?;
+            out.extend([tree.path.to_string_lossy().into_owned(), get("label")]);
+        }
+        "worktree_preview" => out.extend([".".into(), get("tree"), "--json".into()]),
+        "worktree_remove" => out.extend([".".into(), get("tree"), "--confirm".into(), get("stamp")]),
+        "stack_show" => out.push("--json".into()),
+        "stack_new" => out.extend([get("branch"), "--worktree".into()]),
+        "stack_restack" => {}
         "sub_start" => {
             let agent = get("agent");
             if !crate::agents::AGENTS.contains(&agent.as_str()) {
@@ -275,6 +302,14 @@ mkdir -p "$TMUX_TMPDIR"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_commands_are_scoped_and_removal_needs_a_preview() {
+        assert_eq!(command("worktree_new", &json!({"branch":"topic","from":"main"})).unwrap(), ["worktree","new","topic","--from","main"]);
+        assert!(command("worktree_remove", &json!({"tree":"topic"})).is_err());
+        assert_eq!(command("worktree_remove", &json!({"tree":"topic","stamp":"abc"})).unwrap(), ["worktree","remove",".","topic","--confirm","abc"]);
+        assert!(command("stack_new", &json!({"branch":"--insert"})).is_err());
+    }
 
     #[test]
     fn named_actions_only_and_no_extra_cli_flags() {
