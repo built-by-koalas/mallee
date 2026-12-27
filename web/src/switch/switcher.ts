@@ -23,7 +23,7 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
     });
     return () => { current = false; };
   }, [remote, thread, ask]);
-  const list = remote ? peer?.name === remote ? peer.agents.filter(a => a.name === state?.agent) : [] : told;
+  const list = remote ? peer?.name === remote ? state?.target ? peer.agents : peer.agents.filter(a => a.name === state?.agent) : [] : told;
   const agents = offered(list ?? []);
   if (!state || !row || row.parent !== undefined || agents.length === 0) return undefined;
   const { target } = state;

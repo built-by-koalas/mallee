@@ -196,7 +196,9 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
   const back = switcher?.above ? switcher.onBack : stands.onBack;
   // (another agent takes over at rest alone, and what waits is for the one before)
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
-  const may = up && (!remoteOwner || (!box.files?.length && !box.chosen)) && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
+  const remoteBlock = !remoteOwner ? undefined : box.files?.length ? `Use Mallee on ${remoteOwner} to send files.`
+    : box.chosen && !other ? "Check the active agent and switch models before sending." : undefined;
+  const may = up && !remoteBlock && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
   const docs=useContext(Documents);
   const selection=docs?.selected;
   const about=useContext(EditorContext)??selection?.about;
@@ -224,7 +226,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
     : desk.newLayout ? `Message ${told}, or type / to run an app` : `Message ${told}…`;
   const says =
     !up ? desk.newLayout?undefined:"Not connected. Your words are kept."
-    : remoteOwner && (box.files?.length || box.chosen) ? `Send plain text here. Use Mallee on ${remoteOwner} for files or model changes.`
+    : remoteBlock ? remoteBlock
     : !typed ? undefined
     : two ? "Kept here until you’ve chosen which agent stays."
     : going ? "Kept here until it has switched."

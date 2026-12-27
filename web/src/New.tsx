@@ -40,19 +40,25 @@ export function New(props: { remote?: string; provider?: string; project: string
   const [branch, setBranch] = useState(desk.undecided?.branch ?? "");
   useEffect(() => {
     let on = true;
-    if (up) void ask("places", {}).then(t => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = (left: number) => void ask("places", {}).then(t => {
       if (!on) return;
       if ("error" in t) return setTold(t.error);
       if (!props.remote) return setTold(t.result);
       const peer = t.result.machines.slice(1).find(m => m.name === props.remote);
+      if (peer?.state === "connecting" && left > 0) {
+        timer = setTimeout(() => read(left - 1), 750);
+        return;
+      }
       const root = peer?.projects.find(p => `@${peer.name}/${p.id}` === props.project);
       if (!peer || peer.state !== "ok" || !root || !props.project) {
         return setTold(`Could not confirm this project on ${props.remote}. Check the connection and try again.`);
       }
       setTold({machines:[{...peer,projects:[{...root,id:props.project}]}]});
     });
-    return () => void (on = false);
-  }, [up, looks]);
+    if (up) read(10);
+    return () => { on = false; clearTimeout(timer); };
+  }, [up, looks, props.remote, props.project]);
 
   const shown = useRef<{ project: string | undefined; agent: string }>(undefined);
   const first = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, chosen, shown.current, props.agents) : undefined;

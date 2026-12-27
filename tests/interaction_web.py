@@ -1,7 +1,7 @@
 """Chrome and the TUI against two disposable Mallee homes and provider stand-ins.
 
 Run with PW pointing to playwright-core, and pass the Mallee executable.
-Run again with TEST_HANDOFF=1 for the Codex to Claude switch.
+Run with TEST_HANDOFF=1 or TEST_HANDOFF=remote for local or remote Codex to Claude.
 """
 import json
 import os
@@ -59,7 +59,13 @@ const submit = async (p, keyboard = false) => {
     const page = await context.newPage();
     await page.goto(target);
     if (process.env.TEST_HANDOFF) {
-      await page.goto(address("/t/codex%3Ath-1"));
+      const far = process.env.TEST_HANDOFF === "remote";
+      if (far) {
+        await page.goto(address("/machines"));
+        await page.getByRole("button", {name:/box.*garden.*thread/}).click();
+        await page.getByRole("button", {name:"garden + New thread",exact:true}).waitFor();
+      }
+      await page.goto(address("/t/" + encodeURIComponent((far ? "@box/" : "") + "codex:th-1")));
       await page.getByText("done: garden source",{exact:true}).last().waitFor();
       await page.keyboard.press("Control+p");
       const panel = page.getByRole("dialog",{name:"Switch"});
@@ -71,7 +77,7 @@ const submit = async (p, keyboard = false) => {
       const sent = page.waitForResponse(r => r.request().postData()?.includes('"method":"say"'),{timeout:60000});
       await draft.press("Enter");
       const reply = await (await sent).json();
-      assert.match(reply.result?.thread ?? "", /^claude:/, JSON.stringify(reply));
+      assert.match(reply.result?.thread ?? "", far ? /^@box\/claude:/ : /^claude:/, JSON.stringify(reply));
       await page.getByText("Reply to garden handoff",{exact:true}).last().waitFor();
       return;
     }
@@ -214,20 +220,21 @@ with tempfile.TemporaryDirectory(prefix="mi-", dir="/tmp") as temp:
     try:
         if os.environ.get("TEST_HANDOFF"):
             # Codex normally saves its own transcript, read when the next agent takes over.
-            sessions = home/".codex/sessions/2026/01/01"
+            owner, folder = (peer, remote) if os.environ["TEST_HANDOFF"] == "remote" else (home, project)
+            sessions = owner/".codex/sessions/2026/01/01"
             sessions.mkdir(parents=True)
-            rows = [dict(type="session_meta", payload=dict(cwd=str(project), id="th-1"))]
+            rows = [dict(type="session_meta", payload=dict(cwd=str(folder), id="th-1"))]
             for role, text in [("user","garden source"), ("assistant","done: garden source")]:
                 rows.append(dict(type="response_item", payload=dict(type="message", role=role, content=[dict(text=text)])))
             (sessions/"rollout-2026-01-01T00-00-00-th-1.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
-            (home/".claude/.credentials.json").write_text("{}")
-            run("sub", "start", "codex", "--name", "garden", "garden source")
+            (owner/".claude/.credentials.json").write_text("{}")
+            run("sub", "start", "codex", "--name", "garden", "garden source", owner=owner, cwd=folder)
             url = re.search(r"http://127\.0\.0\.1:[0-9]+/\S+", run("web", "--no-open").stdout).group()
             subprocess.run(["node","-e",BROWSER], env={**env, "MALLEE_TEST_URL":url}, timeout=100, check=True)
-            [started] = (home/"started").read_text().splitlines()
+            [started] = (owner/"started").read_text().splitlines()
             args = json.loads(started)[2]
             assert args[args.index("--model")+1] == "haiku", args
-            assert next(home.glob("chat-*.input")).read_text().splitlines().count("garden handoff") == 1
+            assert next(owner.glob("chat-*.input")).read_text().splitlines().count("garden handoff") == 1
             print("PASS Chrome handed a live protocol Codex thread to Claude Haiku once")
             raise SystemExit(0)
 
