@@ -440,6 +440,9 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   }
   function select(r:SideRow){
     if(narrow)show(false);
+    if(r.remote?.address && !r.remote.offline){
+      does.go({at:"thread",thread:r.remote.address});return;
+    }
     if(r.kind==="new")does.go({at:"new",project:r.project});
     else if(r.kind==="thread"&&r.thread)choose({kind:"thread",...r.thread});
     else if(r.kind==="run")choose({kind:"run",run:r.id.slice(4)});

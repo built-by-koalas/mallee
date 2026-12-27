@@ -1044,6 +1044,18 @@ pub(crate) fn run_for(args: &[String], person: bool) -> Result<String, String> {
             match (verb.as_str(), args) {
                 ("inbox-open", []) => {
                     use std::os::unix::process::CommandExt;
+                    // Protocol agents have no terminal to attach. Reopen their exact live conversation.
+                    if crate::wired::is(id) {
+                        let thread = mux::tagged(id, "session");
+                        let key = crate::api::ThreadKey { agent: win.agent.clone(), cwd: w.path.clone(), id: thread };
+                        if key.id.is_empty() || !crate::wired::running_thread(&key) {
+                            return Err("The thread changed. Refresh the inbox.".into());
+                        }
+                        let error = std::process::Command::new(crate::executable().map_err(|e| e.to_string())?)
+                            .current_dir(&w.path).env("MALLEE_START", "here")
+                            .args([&win.agent, "--here", "--thread", &key.id]).exec();
+                        return Err(error.to_string());
+                    }
                     Err(format!("tmux: {}", tmux::agent_screen(id, false)?.exec()))
                 }
                 ("inbox-answer", [expected, n]) => {

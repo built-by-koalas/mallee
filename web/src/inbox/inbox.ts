@@ -50,8 +50,10 @@ export function answerable(shown: readonly Row[], rows: readonly Row[], host: st
   return !first || shown.some((r) => r.thread === first.thread) ? [...shown] : [first, ...shown.slice(0, -1)];
 }
 
-/** Its question can be answered in the inbox. A helper's is its lead's, and one on another computer has its own page there. */
-export const opensHere = (row: Row, host: string | undefined): boolean => row.state === "asks" && row.parent === undefined && row.machine === host;
+/** Only the owning host can validate an answer to a forwarded question. */
+export const opensHere = (row: Row, host: string | undefined): boolean =>
+  row.state === "asks" && row.parent === undefined && host !== undefined &&
+  (row.machine === host || (row.live && row.thread.startsWith(`@${row.machine}/`)));
 
 /** What opens once `thread` was answered: the one after it, else the first of the others. */
 export function nextHere(waiting: readonly Row[], thread: string, host: string | undefined): Row | undefined {

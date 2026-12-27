@@ -80,6 +80,10 @@ test("muted threads only appear in Inbox for a question", () => {
 
 test("after an answer the next question opens that can be answered here, and never the same one", () => {
   const asks = (thread: string, more: Partial<Row> = {}): Row => row(thread, { state: "asks", ...more });
+  const remote = asks("@box/claude:abc", { machine:"box", live:true });
+  assert.equal(opensHere(remote,"laptop"),true);
+  assert.equal(opensHere({...remote, machine:"lab"},"laptop"),false);
+  assert.equal(opensHere({...remote, live:false},"laptop"),false);
   const all = [asks("a"), asks("helper", { parent: "a" }), asks("far", { machine: "box" }), asks("b"), asks("c")];
   assert.deepEqual(all.filter((r) => opensHere(r, "laptop")).map((r) => r.thread), ["a", "b", "c"]);
   assert.equal(nextHere(all, "a", "laptop")?.thread, "b");

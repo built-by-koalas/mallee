@@ -39,6 +39,8 @@ pub enum Kind {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemotePane {
+    #[serde(default)]
+    pub address: Option<String>,
     pub target: String,
     pub pane: String,
     pub offline: bool,
@@ -385,6 +387,7 @@ impl Backend {
                         );
                         row.machine = Some(m.name.clone());
                         row.remote = Some(RemotePane {
+                            address: (!detail.thread.is_empty()).then(|| format!("@{}/{}:{}", m.name, w.agent, detail.thread)),
                             target: format!("{}@{}", tree.name, m.name),
                             pane: w.pane.clone(),
                             offline: tree.unreachable || m.answers != Some(true),

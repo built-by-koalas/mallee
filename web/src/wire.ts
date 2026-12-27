@@ -89,6 +89,7 @@ export type SideRow = {
   kind: "heading" | "project" | "worktree" | "more" | "thread" | "run" | "design" | "note" | "new";
   depth: number; id: string; name: string; note: string; project: string; count: number;
   agent: string | null; machine: string | null; thread: ThreadKey | null;
+  remote?: {address?:string|null;offline:boolean;target:string;pane:string};
   hidden:boolean; address:string|null; pinned: boolean; folded: boolean; state: SideState | null;
 };
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
