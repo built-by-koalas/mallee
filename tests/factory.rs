@@ -786,6 +786,36 @@ fn the_time_limit_halts_the_agent_and_asks() {
 }
 
 #[test]
+fn a_saved_review_routine_requires_the_confirmed_base() {
+    let lab = Lab::new("");
+    std::fs::write(lab.repo.join("value"), "other\n").unwrap();
+    let what = ["review_only", "--goal", "Look at it", "--agent", "claude"];
+    let preview = [&["factory", "preview"][..], &what].concat();
+    let seen = lab.json(&preview);
+    let stamp = seen["stamp"].as_str().unwrap();
+    let save = [&["routine", "save", "inspect", "factory"][..], &what, &["--confirm"]].concat();
+    let wrong = lab.refused(&[&save[..], &["000000000000"]].concat());
+    assert!(wrong.contains("preview"), "{wrong}");
+    let saved = lab.try_mallee(&[&save[..], &[stamp]].concat());
+    assert!(saved.status.success(), "{saved:?}");
+
+    let run = ["routine", "run", "inspect"];
+    let started = lab.try_mallee(&run);
+    assert!(started.status.success(), "{started:?}");
+    let id = String::from_utf8(started.stdout).unwrap();
+    let reviewed = lab.until(id.trim(), "review", |r| r["state"]["kind"] == "finished");
+    assert_eq!(reviewed["state"]["ends"], "Reviewed");
+    assert_eq!(lab.launched("review"), 1);
+
+    // Move HEAD while keeping the changes under review identical.
+    git(&lab.repo, &["commit", "--allow-empty", "-qm", "new base"]);
+    assert_ne!(lab.json(&preview)["stamp"], stamp);
+    let stale = lab.refused(&run);
+    assert!(stale.contains("preview"), "{stale}");
+    assert_eq!(lab.launched("review"), 1);
+}
+
+#[test]
 fn a_review_alone_ends_with_what_it_found() {
     let lab = Lab::new("");
     std::fs::write(lab.repo.join("value"), "other\n").unwrap();

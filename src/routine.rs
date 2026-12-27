@@ -20,6 +20,8 @@ enum Action {
     List { #[arg(long)] json: bool },
     /// Inspect a definition and its latest launch
     Show { name: String },
+    /// Start now, leaving all approval decisions to the user
+    Run { name: String },
     /// Forget a definition without stopping an existing run
     Remove { name: String },
 }
@@ -69,6 +71,7 @@ impl Job {
 #[derive(Serialize, Deserialize)]
 struct Routine {
     work: Work,
+    last: Option<Launch>,
 }
 
 type Saved = BTreeMap<String,Routine>;
@@ -100,10 +103,11 @@ pub fn run(args: &[String]) -> Result<(),String> {
                 return Err("Use a short name with letters, numbers, underscores or hyphens".into());
             }
             if saved.contains_key(&name) { return Err(format!("{name} already exists")); }
-            saved.insert(name.clone(), Routine {work: job.checked(&cwd)?});
+            saved.insert(name.clone(), Routine {work: job.checked(&cwd)?,last: None});
             store(&path,&saved)?;
             println!("Saved {name} in {} (manual only)",cwd.display());
         }
+        Action::Run {name} => launch(&cwd,&path,&mut saved,&name)?,
         Action::Show {name} => {
             let item = saved.get(&name).ok_or_else(||format!("No routine {name} here"))?;
             println!("{}",serde_json::to_string_pretty(item).map_err(|e|e.to_string())?);
@@ -122,4 +126,59 @@ pub fn run(args: &[String]) -> Result<(),String> {
         }
     }
     Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag="status",rename_all="snake_case")]
+enum Launch {
+    Starting,
+    Task { helper: String },
+    Factory { run: String },
+    Failed { error: String },
+}
+
+fn busy(cwd: &Path, last: &Option<Launch>) -> Result<bool,String> {
+    use mallee::{mux, sub};
+    match last {
+        Some(Launch::Starting) => Err("Previous launch interrupted. Inspect its delivery before removing and saving again".into()),
+        Some(Launch::Factory { run }) => Ok(!factory::show(cwd,run)?.state.over()),
+        Some(Launch::Task { helper }) => {
+            if let Some(e) = mux::shut_out() { return Err(e); }
+            Ok(mux::panes(&sub::root()?).iter().any(|p| p.name==*helper &&
+                matches!(sub::state(p),sub::State::Working|sub::State::Waiting)))
+        }
+        _ => Ok(false),
+    }
+}
+
+fn dispatch(cwd: &Path, work: &Work) -> Result<Launch,String> {
+    match work {
+        Work::Factory {preview} => {
+            let run = factory::start(cwd,preview)?;
+            println!("{}",run.id);
+            Ok(Launch::Factory {run:run.id})
+        }
+        Work::Task {agent,model,effort,prompt} => {
+            let helper = format!("r{:x}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_micros());
+            let mut args = vec!["start".into(),agent.clone(),"--name".into(),helper.clone(),"--mode".into(),"ask".into(),"--independent".into()];
+            if let Some(m) = model { args.extend(["--model".into(),m.clone()]); }
+            if let Some(e) = effort { args.extend(["--effort".into(),e.clone()]); }
+            args.push(prompt.clone());
+            mallee::sub::run(&args)?;
+            Ok(Launch::Task {helper})
+        }
+    }
+}
+
+fn launch(cwd: &Path, path: &Path, saved: &mut Saved, name: &str) -> Result<(),String> {
+    let item = saved.get_mut(name).ok_or_else(||format!("No routine {name} here"))?;
+    if busy(cwd,&item.last)? { return Err(format!("{name} is still running or waiting for an answer")); }
+    // A crash between spawning the worker and recording its ID must not cause an automatic retry.
+    item.last = Some(Launch::Starting);
+    store(path,saved)?;
+    let result = dispatch(cwd,&saved[name].work);
+    let failure = result.as_ref().err().cloned();
+    saved.get_mut(name).unwrap().last = Some(result.unwrap_or_else(|error|Launch::Failed {error}));
+    store(path,saved)?;
+    failure.map_or(Ok(()),Err)
 }
