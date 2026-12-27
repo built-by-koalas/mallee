@@ -187,6 +187,7 @@ console.log("Chrome approved the exact changed hook after review, started real C
         display('send-keys','-t','ui','Enter')
         question=expect('Allow it to change files?',80)
         assert 'tui-proof.txt' in question and 'TUIPROOF' in question and 'No' in question,question
+        time.sleep(1)  # The terminal rejects keys during the first 700 ms.
         display('send-keys','-t','ui','3','Enter')
         expect('DECLINED',60)
         assert not (project/'tui-proof.txt').exists()
