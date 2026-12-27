@@ -1056,7 +1056,8 @@ fn item(i: &Value, done: bool) -> Vec<Event> {
         _ => return vec![],
     };
     let status = match i["status"].as_str() {
-        Some("failed" | "declined") => Status::Failed,
+        Some("declined") => Status::Declined,
+        Some("failed") => Status::Failed,
         Some("inProgress") => Status::Running,
         _ if done => Status::Done,
         _ => Status::Running,

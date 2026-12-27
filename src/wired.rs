@@ -400,7 +400,7 @@ fn drawn(Step { id, title, status, command, .. }: &Step, turns: usize, ended: bo
     let done = status == Status::Done;
     if command.is_empty() && title.is_empty() || !done && asking == Some(id.as_str()) { return None; }
     // never done, and refused, or its turn over before anything let it begin: it is not said to have run
-    let (words, how) = if !done && said == Some(false) {
+    let (words, how) = if status == Status::Declined || !done && said == Some(false) {
         ("You refused ", "rejected")
     } else if command.is_empty() {
         ("", match status { Status::Done => "ok", Status::Failed => "error", _ if ended => "interrupted", _ => "running" })

@@ -242,6 +242,10 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
             ctx.command_output(id, results.as_deref().or(body).unwrap_or(&output), &at);
             if output.starts_with("aborted by user") {
                 ctx.outcome(id, "interrupted");
+            } else if output.starts_with("Script failed\n") && output.ends_with("\nScript error:\npatch rejected by user")
+                && ctx.calls.get(id).is_some_and(|&i| ctx.turns[i].name == "apply_patch")
+            {
+                ctx.outcome(id, "rejected");
             } else if let Some(failed) = status(&output, exit) {
                 ctx.result(id, failed);
             } else if ctx.calls.get(id).is_some_and(|&i| ctx.turns[i].name == "request_user_input") {
@@ -781,6 +785,17 @@ mod tests {
         for text in [r#"{"other":true}"#, "not JSON"] {
             assert_eq!(output(&json!(text)), (text.to_string(), None));
         }
+    }
+
+    #[test]
+    fn a_declined_patch_is_not_a_failed_write() {
+        let mut ctx = Ctx::default();
+        ctx.call("c", Turn { name:"apply_patch".into(), ..Default::default() });
+        line(&json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c","output":[
+            {"type":"input_text","text":"Script failed\nWall time 2.3 seconds\nOutput:\n"},
+            {"type":"input_text","text":"Script error:\npatch rejected by user"}
+        ]}}), &mut ctx);
+        assert_eq!(ctx.turns[0].status, "rejected");
     }
 
     #[test]
