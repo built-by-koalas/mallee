@@ -20,13 +20,13 @@ const IDEAS = ["Explain to me what is in this folder", "Find something that does
 
 const whereOf = (s: Start): Where => ({ project: s.project ?? KOALA, agent: s.agent, model: s.model, effort: s.effort, own: s.worktree !== "", ...(s.worktree && { worktree: s.worktree }) });
 
-export function New(props: { provider?: string; project: string | undefined; /** none yet: what fits best can't be told */ rows: readonly Row[] | undefined; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
+export function New(props: { remote?: string; provider?: string; project: string | undefined; /** none yet: what fits best can't be told */ rows: readonly Row[] | undefined; /** with what can't be used, and why */ agents: readonly Agent[] | undefined; host: string | undefined; ask: Link["ask"]; up: boolean; desk: Desk; onStart: (params: Start) => void; /** this is the start page: the box first, and under it what this holds */ under?: ComponentChildren; /** on the start page: what stands over all of it */ over?: ComponentChildren }) {
   const frame = props.desk.newLayout;
   const home = props.under !== undefined;
   const { ask, up, desk, host } = props;
   const [told, setTold] = useState<Places | string>();
   // From another thread: where that one works, and with its agent and model.
-  const [beside] = useState(() => desk.startsBeside);
+  const [beside] = useState(() => props.remote ? undefined : desk.startsBeside);
   desk.startsBeside = undefined;
   const [chosen, choose] = useState<Partial<Where>>(props.provider ? {agent:props.provider} : beside ? { agent: beside.agent, model: beside.model, effort: beside.effort, own: beside.worktree !== "", worktree: beside.worktree } : {});
   const [looks, look] = useState(0);
@@ -40,14 +40,24 @@ export function New(props: { provider?: string; project: string | undefined; /**
   const [branch, setBranch] = useState(desk.undecided?.branch ?? "");
   useEffect(() => {
     let on = true;
-    if (up) void ask("places", {}).then((t) => on && setTold("error" in t ? t.error : t.result));
+    if (up) void ask("places", {}).then(t => {
+      if (!on) return;
+      if ("error" in t) return setTold(t.error);
+      if (!props.remote) return setTold(t.result);
+      const peer = t.result.machines.slice(1).find(m => m.name === props.remote);
+      const root = peer?.projects.find(p => `@${peer.name}/${p.id}` === props.project);
+      if (!peer || peer.state !== "ok" || !root || !props.project) {
+        return setTold(`Could not confirm this project on ${props.remote}. Check the connection and try again.`);
+      }
+      setTold({machines:[{...peer,projects:[{...root,id:props.project}]}]});
+    });
     return () => void (on = false);
   }, [up, looks]);
 
   const shown = useRef<{ project: string | undefined; agent: string }>(undefined);
   const first = typeof told === "object" && props.rows ? places(told, host, props.project, props.rows, chosen, shown.current, props.agents) : undefined;
   const project = first?.project?.id;
-  const draftBox = frame && !home && project && (props.project || chosen.project) ? newDraft(project) : NEW;
+  const draftBox = props.remote && props.project ? newDraft(props.project) : frame && !home && project && (props.project || chosen.project) ? newDraft(project) : NEW;
   const box = desk.box(draftBox);
   const begin = desk.beginAt(draftBox);
   const starting = begin.at === "starting";
@@ -68,6 +78,15 @@ export function New(props: { provider?: string; project: string | undefined; /**
   useEffect(()=>{
     setOptions(undefined);
     if(!frame||!up||!project)return;
+    if (props.remote && typeof told === "object") {
+      const choices: Places["choices"] = first?.project?.worktrees.map(({name,branch}) => ({
+        place: name ? {worktree:name} : "folder", name: name || "In the folder itself",
+        explanation: `${branch} · ${project}`, blocked:null
+      })) ?? [];
+      setOptions({project,data:{machines:told.machines,choices}});
+      if (!again) choose(prev => ({...prev,own:false,worktree:""}));
+      return;
+    }
     let current=true;
     void ask("places",{project}).then(reply=>{
       if(!current)return;
@@ -140,6 +159,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
         <div class={home ? "column first at-home" : "column first"}>
           {!home && !frame && <Koala thinks={starting} />}
           {props.over}
+          {props.remote && !told && <Opening text={`Reading ${props.remote}…`}/>}
           {!frame&&<h2>{prompt}</h2>}
           {!up&&frame&&<p class="note" role="status">{disconnected}</p>}
           <div ref={boxRef} class="box" onPaste={(e) => { const files = pasted(e.clipboardData); if (files.length === 0) return; e.preventDefault(); take(files); }}>
@@ -150,7 +170,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
               <div class="picks" aria-busy={at === undefined}>
                 {at && (
                   <>
-                    <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, at.projects.filter(other=>other.name===p.name).length>1 ? `${p.name} · ${p.id}` : p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />
+                    {!props.remote && <Pick label="Project" sign={<Icon of="folder" />} value={koala ? KOALA : at.project?.id ?? ""} of={[...(at.project || koala ? [] : [["", "Choose a project"] as [string, string]]), ...at.projects.map((p): [string, string] => [p.id, at.projects.filter(other=>other.name===p.name).length>1 ? `${p.name} · ${p.id}` : p.name]), [KOALA, "New koala: no project"] as [string, string]]} still={starting} onPick={(project) => choose(inProject(chosen, project))} />}
                     <Pick label="Agent" sign={at.agent && <Logo agent={at.agent.name} />} value={at.agent?.name ?? ""} of={[...(at.agent ? [] : [["", "Choose an agent"] as [string, string]]), ...at.agents.map((a): [string, string] => [a.name, a.signed_in === false ? `${a.name} (needs a sign-in)` : a.name]), ...at.missing.map((name): [string, string, string] => [name, name, "not on this computer yet"])]} still={starting} onPick={(agent) => choose({ ...(chosen.project !== undefined && { project: chosen.project }), ...(chosen.own !== undefined && { own: chosen.own }), ...(chosen.worktree !== undefined && { worktree: chosen.worktree }), agent })} />
                     {at.agent && at.agent.models.length > 0 && (
                       <span class="pick">
@@ -196,7 +216,7 @@ export function New(props: { provider?: string; project: string | undefined; /**
             </p>
           ))}
           {again && <p class="note bad" role="alert">{begin.at === "maybe" && begin.error} Nobody knows yet whether it began. {same(box.text) ? "Press Start again: mallee begins the same one only once." : "Start now begins another one."}</p>}
-          {none !== undefined && <p class="note bad" role="alert">{none} {typeof told === "object" && <button onClick={() => look(looks + 1)}>Look again</button>}</p>}
+          {none !== undefined && <p class="note bad" role="alert">{none} {(props.remote || typeof told === "object") && <button onClick={() => look(looks + 1)}>Look again</button>}</p>}
           <div role="status">{both !== undefined && <p class="note bad">{both}</p>}</div>
           {!frame && (!home || at?.where === "") && at?.project && <p class="note">{at.where === undefined ? "Your files stay as they are until you take the changes over." : `Changes show up in ${at.where || name} right away.`}</p>}
           {beside && <p class="note">The old thread stays in the list, with {beside.agent} in it. The new one knows nothing of it.</p>}

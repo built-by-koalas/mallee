@@ -71,8 +71,11 @@ const submit = async (p, keyboard = false) => {
     assert.equal(page.url(), address(remote));
     await page.getByRole("heading", {name:"New thread on box",exact:true}).waitFor();
     await page.getByText(process.env.REMOTE_PROJECT,{exact:true}).waitFor();
-    assert.equal(await box(page).count(), 0);
-    assert.equal(await page.getByRole("button",{name:"Start",exact:true}).count(),0);
+    await page.getByLabel("Where it works").getByText("In the folder itself").waitFor({state:"attached"});
+    assert.equal(await box(page).inputValue(), "");
+    await save(page, "Remote project draft");
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('textarea[aria-label="What should be done"]')?.value === "Remote project draft");
 
     const compact = await context.newPage({viewport:{width:390,height:844}});
     await compact.setViewportSize({width:390,height:844});
