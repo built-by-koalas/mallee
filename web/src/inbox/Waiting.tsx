@@ -5,7 +5,7 @@ export function Waiting({list,error,rows,open,up,missing}:{list:InboxWaiting[]|u
   return <div class="around-sheet">
     <h2>Waiting on you {list&&list.length>0&&<small>{list.length}</small>}</h2>
     {!up && <p role="status">Disconnected. Reconnect to check for current questions.</p>}
-    {up && missing.length > 0 && <p role="status">Questions could not be checked on {missing.join(", ")}. See Machines for the connection status.</p>}
+    {up && missing.length > 0 && <p role="status">Questions are unavailable on {missing.join(", ")}. See Machines for the connection status.</p>}
     {error?<p role="alert">{error}</p>:!list?up&&<p role="status">Loading questions…</p>:!list.length?
       up&&<div class="around-empty"><strong>{missing.length ? "No questions from connected machines" : "Nothing waits on you"}</strong><p>Questions from your agents show up here.</p></div>:
       list.map(q=>{

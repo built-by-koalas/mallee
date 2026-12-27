@@ -651,7 +651,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
             zoomIn(false);focusRight(false);
             requestAnimationFrame(()=>root.current?.querySelector<HTMLTextAreaElement>("main .frame-pane[data-current=true] .dock textarea")?.focus());
           }}/>
-      : page==="inbox"?<Waiting list={news.waiting} rows={rows} error={news.error} open={choose} up={up} missing={world.machines?.filter(m=>m.away!==undefined).map(m=>m.name)??[]}/>
+      : page==="inbox"?<Waiting list={news.waiting} rows={rows} error={news.error} open={choose} up={up} missing={world.machines?.filter(m=>m.state!==undefined&&m.state!=="ok").map(m=>m.name)??[]}/>
       : page==="apps"?<AppList ask={ask} checkout={checkout} open={choose}/>
       : current?.kind==="page"&&typeof current.page==="object"?<AppBoard editor={editor}/>
       : current?.kind==="run"? <RunGraph key={current.run} run={current.run}/>

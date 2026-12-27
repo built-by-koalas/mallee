@@ -373,7 +373,7 @@ export type FromServer =
    *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
    *  hidden in the terminal, helpers not counted. Missing: none. One that asks, itself or a helper,
    *  is in the list for as long as it does and not in `away`; a hidden one is back as it replies too */
-  | { event: "home"; host: string; threads: Row[]; machines?: { name: string; more?: number; away?: number }[]; /** the stops of all agents that stand, whole each time. Missing: none */ stopped?: Halt[]; changes?: true; gone?: ThreadId[] }
+  | { event: "home"; host: string; threads: Row[]; machines?: { name: string; state?: "ok" | "connecting" | "offline" | "old"; more?: number; away?: number }[]; /** the stops of all agents that stand, whole each time. Missing: none */ stopped?: Halt[]; changes?: true; gone?: ThreadId[] }
   /** all of them, and again when one was installed, signed in or out */
   | { event: "agents"; agents: Agent[] }
   /** `open` or `home` was done, here in the stream: all from here on is of this thread (missing: of none), all before it

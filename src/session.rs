@@ -2224,6 +2224,14 @@ impl Session {
     /// A conversation taken up: joined where its agent runs, else started again on it; or, `hand_to_mine`,
     /// handed to the agent in hand, started with what is said next.
     pub fn take_up(&mut self, h: ConversationHead, hand_to_mine: bool) {
+        self.take_up_at(h, hand_to_mine, None);
+    }
+
+    pub fn take_up_live(&mut self, h: ConversationHead, pane: &str) {
+        self.take_up_at(h, false, Some(pane));
+    }
+
+    fn take_up_at(&mut self, h: ConversationHead, hand_to_mine: bool, live: Option<&str>) {
         self.withheld_context = None;
         // (for this one alone, also where it isn't taken up)
         let wakes_on = self.wakes_on.take();
@@ -2263,7 +2271,9 @@ impl Session {
         let selected = h.pane;
         let h = head(h.conv, &panes);
         if panes.iter().filter(|p| matches_conversation(p, &h.conv)).any(|p| {
-            p.id != h.pane || (selected.is_empty() && !recoverable(p, &h.conv))
+            let exact_stream = live == Some(p.id.as_str()) && !p.helper() && p.factory.is_empty()
+                && p.alive == Some(true) && Path::new(&p.stream) == crate::wired::dir(&p.id);
+            p.id != h.pane || (selected.is_empty() && !exact_stream && !recoverable(p, &h.conv))
                 || (!selected.is_empty() && p.id != selected)
         }) {
             let two = panes.iter().filter(|p| matches_conversation(p, &h.conv)).count() > 1;
@@ -2271,6 +2281,9 @@ impl Session {
                 else { "The active agent is ambiguous or changed. Select the live thread again." }.into();
         }
         let runs = !h.pane.is_empty() && mux::alive(&h.pane);
+        if live.is_some_and(|pane| pane != h.pane || !runs) {
+            return self.note = "The live agent changed or disconnected before its transcript was saved.".into();
+        }
         // (started from elsewhere since: what was said is for the chosen model, not for whatever that one is on)
         if wakes_on.is_some() && runs { return self.note = "Its agent runs by now. Look at its model, then send this again.".into(); }
         // said before the thread on screen is cleared for it
