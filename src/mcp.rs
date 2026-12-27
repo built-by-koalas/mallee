@@ -168,7 +168,14 @@ fn respond(line: &str, manage: bool, machines: bool) -> Option<Value> {
                 Ok(t) => (t, false),
                 Err(e) => (e, true),
             };
-            a["result"] = json!({"content": [{"type": "text", "text": text}], "isError": failed});
+            let mut content = vec![json!({"type":"text","text":text})];
+            if machines && !failed && (name.starts_with("factory_") || name.starts_with("sub_"))
+                && let (Some(host), Some(path)) = (p["arguments"]["machine"].as_str(), p["arguments"]["checkout"].as_str())
+            {
+                let route = format!("Remote Mallee on {host} in {path} returned this result. ‘local’ and ‘this computer’ in it mean {host}. Repeat machine and checkout on every call.");
+                content.push(json!({"type":"text","text":route}));
+            }
+            a["result"] = json!({"content":content,"isError":failed});
         }
         m => a["error"] = json!({"code": -32601, "message": format!("mallee has no {m}")}),
     }

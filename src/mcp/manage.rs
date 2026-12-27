@@ -106,7 +106,7 @@ pub(super) fn tools(machines: bool) -> impl Iterator<Item = Value> {
     })
 }
 
-fn command(name: &str, args: &Value) -> Result<Vec<String>, String> {
+fn validate(name: &str, args: &Value) -> Result<&'static Tool, String> {
     let t = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| format!("Unknown management tool {name}"))?;
     let fields = args.as_object().ok_or("Expected an object of arguments")?;
     for key in t.required {
@@ -123,6 +123,12 @@ fn command(name: &str, args: &Value) -> Result<Vec<String>, String> {
             return Err(format!("Invalid {key}"));
         }
     }
+    Ok(t)
+}
+
+fn command(name: &str, args: &Value) -> Result<Vec<String>, String> {
+    let t = validate(name, args)?;
+    let fields = args.as_object().ok_or("Expected an object of arguments")?;
     let (group, action) = t.name.split_once('_').unwrap();
     let mut out = vec![group.to_owned(), action.to_owned()];
     let get = |key: &str| fields[key].as_str().unwrap().to_owned();
@@ -195,7 +201,8 @@ pub(super) fn call(name: &str, args: &Value, machines: bool) -> Result<String, S
                 return remote(host, None, name, &local);
             }
             let path = path.as_ref().and_then(Value::as_str).ok_or("Specify the remote checkout")?;
-            command(name, &local)?;
+            // Only the destination can resolve helper IDs against the correct checkout.
+            validate(name, &local)?;
             return remote(host, Some(path), name, &local);
         }
     }
