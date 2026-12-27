@@ -788,6 +788,14 @@ pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str, fresh: bool)
 }
 
 /// IDs and names work from any checkout, including koala's own folder.
+/// Bind a management request to a helper in this checkout, never a global name or factory worker.
+pub(crate) fn managed_id(key: &str) -> Result<String, String> {
+    let mine = subs(&mux::try_all_panes()?, &root()?, false);
+    let helper = names::resolve(&mine, key)?;
+    if of_a_run(helper)? { return Err("Use the factory run to manage this worker.".into()); }
+    Ok(id_of(&helper.id))
+}
+
 fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
 }
