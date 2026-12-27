@@ -163,7 +163,10 @@ def got(line):
                 held = {"approvalPolicy": "never", "approvalsReviewer": "user", "sandbox": {"type": "dangerFullAccess"}}
             send({"id": i, "result": dict(held, thread={"id": "th-2" if method == "thread/fork" else THREAD}, model="shop-1", reasoningEffort="low", asked=m)})
     elif method == "model/list":
-        send({"id": i, "result": {"data": [{"id": "shop-1", "model": "shop-1", "displayName": "Shop 1", "description": "", "hidden": False, "inputModalities": ["text"] if os.environ.get("STAND_IN") == "blind" else ["text", "image"], "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""}, {"reasoningEffort": "high", "description": ""}]}]}})
+        models = [{"id": "shop-1", "model": "shop-1", "displayName": "Shop 1", "description": "", "hidden": False, "inputModalities": ["text"] if os.environ.get("STAND_IN") == "blind" else ["text", "image"], "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""}, {"reasoningEffort": "high", "description": ""}]}]
+        if os.environ.get("STAND_IN") == "models":
+            models.append(dict(models[0], id="shop-2", model="shop-2", displayName="Shop 2"))
+        send({"id": i, "result": {"data": models}})
     elif method == "account/rateLimits/read":
         send({"id": i, "result": {"rateLimits": {"primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 2000000000}}}})
     elif method == "turn/start":

@@ -142,6 +142,12 @@ const submit = async (p, keyboard = false) => {
     await page.getByText("done: Pear",{exact:true}).waitFor();
     const follow = page.getByRole("textbox",{name:"Message to codex",exact:true});
     await follow.fill("remote-follow-up");
+    await page.keyboard.press("Control+p");
+    const panel = page.getByRole("dialog",{name:"Switch"});
+    await panel.getByRole("radio",{name:"Shop 2",exact:true}).check();
+    await panel.getByRole("button",{name:"Switch",exact:true}).click();
+    await page.getByText(/codex is on shop-2/).waitFor();
+    assert.equal(await follow.inputValue(),"remote-follow-up");
     await follow.press("Enter");
     await page.getByText("done: remote-follow-up",{exact:true}).waitFor();
     console.log("PASS Chrome remote question and follow-up reached the owning simulated SSH host");
@@ -183,12 +189,16 @@ with tempfile.TemporaryDirectory(prefix="mi-", dir="/tmp") as temp:
         stand_in = Path(__file__).resolve().parents[1]/"crates/driver/src/wire/codex/stand_in.py"
         shutil.copyfile(stand_in, h/"bin/codex")
         (h/"bin/codex").chmod(0o700)
+        if h == peer:
+            (h/".codex").mkdir(exist_ok=True)
+            (h/".codex/models_cache.json").write_text(json.dumps({"models":[
+                dict(slug=f"shop-{n}", display_name=f"Shop {n}", visibility="list", priority=n) for n in (1,2)]}))
     config = home/"config/mallee"
     (config/"projects").write_text(f"{project}\n{second}\n")
     (config/"runtimes.json").write_text('[{"name":"box","ssh":"box"},{"name":"away","ssh":"away"}]')
     (config/"machine-roots.json").write_text(json.dumps({str(project):{"box":str(remote)}}))
     (peer/"config/mallee/projects").write_text(str(remote)+"\n")
-    env = {**os.environ, **tui.environment(home)}
+    env = {**os.environ, **tui.environment(home), "STAND_IN":"models"}
     for inherited in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_CACHE_HOME"):
         env.pop(inherited, None)
 
@@ -238,6 +248,9 @@ with tempfile.TemporaryDirectory(prefix="mi-", dir="/tmp") as temp:
                 print("Fixture start messages", owner.name, turns, flush=True)
             else:
                 assert turns == ["fruit-item", picked] + (["ask"] if owner == home else ["remote-follow-up"]), turns
+                if owner == peer:
+                    sent = [r["params"] for r in events if r.get("method") == "turn/start"]
+                    assert sent[-1]["model"] == "shop-2", sent
                 if owner == home:
                     replies = [r["result"]["answers"] for r in events if r.get("id") == 9 and "result" in r]
                     assert replies == [{"a":{"answers":["Apple"]},"b":{"answers":["Fixture write-in"]}}], replies

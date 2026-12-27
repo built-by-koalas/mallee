@@ -669,7 +669,7 @@ fn nothing_was_sent(told: &Value) -> bool {
     matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "asks" | "failed" | "cut" | "rule" | "limit" | "not_offered" | "never_asks" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
 }
 
-fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
+pub(crate) fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
 
 impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
@@ -1299,10 +1299,13 @@ impl Server {
         let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
         let host = stream.host.get().map_or("", String::as_str);
         let machine = if method == "start" { &params["machine"] } else { &params["target"]["machine"] };
-        // Only the live thread on the named host can accept plain text, an answer or a stop.
+        // Only the live thread on the named host can accept plain text, an answer, a model choice or a stop.
         // The owner checks the conversation, pane and process again before delivery.
         let remote = thread.strip_prefix('@').and_then(|s| s.split_once('/')).is_some_and(|(name, _)|
-            machine == name && (matches!(method, "answer" | "interrupt") || method == "say" && !files && !waited && params["with"].is_null()));
+            machine == name && (matches!(method, "answer" | "interrupt" | "switch") || method == "say" && !files && !waited && params["with"].is_null()));
+        if method == "switch" && thread.starts_with('@') && (!remote || machine == host || !crate::api::side::enabled()) {
+            return refused("Check the selected machine and thread before switching models.", "gone");
+        }
         let remote_start = begin.as_ref().is_some_and(|b| b.project.starts_with('@'));
         if !remote && !remote_start && (method == "start" || !params["target"].is_null()) && machine != host {
             let there = machine.as_str().filter(|name| !name.is_empty()).unwrap_or("the other machine");
@@ -1405,6 +1408,16 @@ impl Server {
                 // (not written down, nobody knows: never the other way round)
                 let _ = self.words.heard(thread, key, &told, rests);
                 told
+            }
+            "switch" if remote => {
+                params["key"] = json!(key);
+                // A peer must apply its own switch. Never execute a peer's pane descriptor locally.
+                let told = stream.ask(method, params, None, true);
+                if told["error"] == "no koala method switch_live" {
+                    return refused("Update Mallee on the remote machine to switch models.", "unsupported");
+                }
+                let accepted = told["result"]["id"] == key && matches!(told["result"]["at"].as_str(), Some("now" | "waits"));
+                if accepted || told["code"].is_string() && told["error"].is_string() { told } else { maybe() }
             }
             "switch" => {
                 let told = stream.ask(method, params, None, false);

@@ -220,6 +220,7 @@ pub struct Home {
     marks: bool,
     /// asked by `mallee web` on this machine, which says so as it starts it: what only the browser may do. No phone can
     pub(crate) web: bool,
+    pub(crate) peer_models: bool,
     pub(crate) new_layout: bool,
     last: Value,
     /// told only what changed since the last list
@@ -230,7 +231,7 @@ pub struct Home {
 impl Home {
     pub fn new(project: PathBuf) -> Self {
         Self { host: places::host_name().unwrap_or_else(|| "computer".into()), project, watched: false, only_here: false,
-            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, web: false, new_layout: false, last: Value::Null, changes: false, phone: Default::default() }
+            sources: Sources::default(), threads: vec![], jobs: None, read: false, reads: 0, links: vec![], front: Arc::default(), marks: false, web: false, peer_models: false, new_layout: false, last: Value::Null, changes: false, phone: Default::default() }
     }
 
     /// `marks`: for `mallee web` alone, on this machine: names, pins and what is put away stay on it.
@@ -245,7 +246,8 @@ impl Home {
             if m.name == mallee_machines::LOCAL || m.name == self.host || self.links.iter().any(|l| l.name == m.name) { continue; }
             self.links.push(Link::new(m.name.clone()));
             let tx = tx.clone();
-            thread::spawn(move || follow(&m.name, &tx));
+            let models = self.web && self.new_layout;
+            thread::spawn(move || follow(&m.name, &tx, models));
         }
     }
 
@@ -613,12 +615,12 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
 }
 
 /// One machine's stream, opened again each time it ends, until nobody listens here.
-fn follow(name: &str, tx: &Sender<Msg>) {
+fn follow(name: &str, tx: &Sender<Msg>, models: bool) {
     let tell = |word| tx.send(Msg::Home(News::There(name.into(), word))).is_ok();
     let mut wait = Duration::from_secs(5);
     loop {
         let mut up = false;
-        let (state, why) = connect(name, &tell, &mut up);
+        let (state, why) = connect(name, &tell, &mut up, models);
         if up { wait = Duration::from_secs(5); }
         if !tell(Word::Down(state, why)) { return; }
         thread::sleep(wait);
@@ -626,11 +628,13 @@ fn follow(name: &str, tx: &Sender<Msg>) {
     }
 }
 
-fn connect(name: &str, tell: &impl Fn(Word) -> bool, up: &mut bool) -> (Reach, String) {
+fn connect(name: &str, tell: &impl Fn(Word) -> bool, up: &mut bool, models: bool) -> (Reach, String) {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     let started = hosts::target(name).and_then(|m| {
-        let line = alone::mallee_line(&["connect", "--koala", "--sessions"]);
+        let mut args = vec!["connect", "--koala", "--sessions"];
+        if models { args.push("--peer-models"); }
+        let line = alone::mallee_line(&args);
         let child = mallee_machines::run::Tool::new(m.at(), "sh").command(&["-c", &line])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         Ok((m, child))

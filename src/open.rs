@@ -562,6 +562,8 @@ impl Home {
             // (Stop works on both of two agents: the other one than the window is at isn't the open thread's)
             "interrupt" if self.web && self.other_of_two(s, p).is_some() => return self.of_a_switch(s, method, p, id).err().map(Err),
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
+            "switch" if self.web && self.phone.far.is_some() => return self.to_open(s, "switch_live", p, id),
+            "switch_live" if self.peer_models && self.only_here => self.switch_live(s, p),
             "switch" => self.may_switch(s, p),
             // (from anywhere else it is the session's own, as `hand` is)
             "fork" if self.web => self.may_fork(s, p),
@@ -651,6 +653,11 @@ impl Home {
     fn shown_here(&self, s: &Session, p: &Value, elsewhere: &str, helper: &str) -> Result<koala::Target, Refusal> {
         let no = |why: &str| Err(Refusal::Unsupported(why.into()));
         if !self.web { return no(elsewhere); }
+        self.live_target(s, p, helper)
+    }
+
+    fn live_target(&self, s: &Session, p: &Value, helper: &str) -> Result<koala::Target, Refusal> {
+        let no = |why: &str| Err(Refusal::Unsupported(why.into()));
         if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it."); }
         let o = s.opened.as_ref().filter(|o| o.is(p["thread"].as_str().unwrap_or(""))).ok_or(Refusal::Gone)?;
         let target = serde_json::from_value::<koala::Target>(p["target"].clone()).map_err(|_| Refusal::Gone)?;
@@ -699,9 +706,19 @@ impl Home {
     /// Whether the open thread's agent may go on with another model, as the browser asks: by what its window was shown, and by
     /// the list as it is here. What is to be done is told to `mallee web`, which does it itself: a window can close.
     fn may_switch(&self, s: &Session, p: &Value) -> Result<Value, Refusal> {
+        if !self.web { return Err(Refusal::Unsupported("Switch its model in the terminal.".into())); }
+        let (target, model, effort) = self.switch_choice(s, p)?;
+        Ok(json!({"pane": target.pane, "pid": target.pid, "conv": target.conv, "model": model, "effort": effort, "was": [s.model, s.effort],
+            "waits": s.switch.as_ref().filter(|w| w.at == crate::switching::At::Waits).map(|w| &w.id)}))
+    }
+
+    fn switch_choice(&self, s: &Session, p: &Value) -> Result<(koala::Target, String, String), Refusal> {
         let no = |why: &str| Err(Refusal::Unsupported(why.into()));
         let changed = |why: &str| Err(Refusal::NotSwitched("changed", why.into()));
-        let target = self.as_shown(s, p, "Switch its model in the terminal.", "A helper's model is its lead's choice. Switch it in the terminal.")?;
+        let target = self.live_target(s, p, "A helper's model is its lead's choice. Switch it in the terminal.")?;
+        if p["from"] != json!({"agent": s.agent, "model": s.model, "effort": s.effort}) {
+            return changed("It runs on something else by now. Look again.");
+        }
         let to = &p["to"];
         if to["agent"] != p["from"]["agent"] { return no("Another agent takes over with a message."); }
         let (model, effort) = wanted(s, to)?;
@@ -709,8 +726,22 @@ impl Home {
         if s.state.background > 0 && p["ends_programs"] != true && crate::agents::typed_switch(&s.agent, &model, &effort).is_none() {
             return changed("Programs it left running would end with it. Look again, then switch.");
         }
-        Ok(json!({"pane": target.pane, "pid": target.pid, "conv": target.conv, "model": model, "effort": effort, "was": [s.model, s.effort],
-            "waits": s.switch.as_ref().filter(|w| w.at == crate::switching::At::Waits).map(|w| &w.id)}))
+        Ok((target, model, effort))
+    }
+
+    fn switch_live(&self, s: &mut Session, p: &Value) -> Result<Value, Refusal> {
+        let key = p["key"].as_str().filter(|k| crate::web::is_key(k)).ok_or(Refusal::Gone)?;
+        if p["target"]["machine"] != self.host { return Err(Refusal::Gone); }
+        let (target, model, effort) = self.switch_choice(s, p)?;
+        s.target().check_phone()?;
+        if mux::in_a_terminal(&target.pane) || s.hand_next.is_some() || s.cut.is_some() || s.switch.is_some() {
+            return Err(Refusal::Busy("The thread is in use or already switching. Check it before switching again.".into()));
+        }
+        let at = match s.try_switch(&model, Some(&effort)).map_err(crate::serve::not_switched)? {
+            crate::session::Switch::Next => "now",
+            crate::session::Switch::Typing | crate::session::Switch::Starting => "waits",
+        };
+        Ok(json!({"at":at,"id":key}))
     }
 
     /// Model and effort that go with a message, for a thread whose agent doesn't run. Held to what the window was shown and to
@@ -1242,7 +1273,7 @@ impl Home {
         if let Some(thread) = params["thread"].as_str() {
             params["thread"] = json!(thread.strip_prefix(&link.id("")).ok_or(Refusal::Gone)?);
         }
-        if (matches!(method, "answer" | "interrupt") || method == "say" && !params["target"].is_null()) && params["target"]["machine"] != link.name {
+        if (matches!(method, "answer" | "interrupt" | "switch_live") || method == "say" && !params["target"].is_null()) && params["target"]["machine"] != link.name {
             return Err(Refusal::Gone);
         }
         if method == "answer" {
@@ -1892,6 +1923,21 @@ mod tests {
             "helpers": [{"thread": "codex:h", "parent": "claude:c", "machine": "box.local"}]}));
         assert_eq!((state[0]["thread"].as_str(), state[0]["machine"].as_str(), state[0]["target"]["machine"].as_str()), (Some("@box/claude:c"), Some("box"), Some("box")));
         assert_eq!((state[0]["helpers"][0]["parent"].as_str(), state[0]["helpers"][0]["machine"].as_str()), (Some("@box/claude:c"), Some("box")));
+        home.web = true;
+        let mut switch = json!({"thread":"@box/claude:c","target":state[0]["target"],"key":"switch-123","to":{"agent":"claude","model":"haiku"}});
+        switch["target"]["machine"] = json!("attic");
+        assert_eq!(ask(&mut home, &mut s, 31, "switch", switch.clone())[0]["code"], "gone");
+        switch["target"]["machine"] = json!("box");
+        switch["thread"] = json!("@box/claude:old");
+        assert_eq!(ask(&mut home, &mut s, 32, "switch", switch.clone())[0]["code"], "gone");
+        switch["thread"] = json!("@box/claude:c");
+        assert!(ask(&mut home, &mut s, 33, "switch", switch.clone()).is_empty());
+        switch["target"]["machine"] = json!("box.local");
+        switch["thread"] = json!("claude:c");
+        assert_eq!(next(&box_), json!({"id":33,"method":"switch_live","params":switch}));
+        assert!(attic.try_recv().is_err());
+        said(&mut home, &mut s, "box", json!({"id":33,"result":{"at":"now","id":"switch-123"}}));
+        home.web = false;
         // news of a machine whose thread is not open is dropped
         assert!(said(&mut home, &mut s, "attic", json!({"event": "turn", "turn": {}})).is_empty());
         // the same pane and conversation elsewhere is another thread
