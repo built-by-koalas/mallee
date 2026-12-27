@@ -235,10 +235,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
 pub fn open(thread: Option<&str>, away: bool) -> Result<Opened, String> { open_page(thread,away,false) }
 
 pub fn open_page(thread: Option<&str>, away: bool, builder:bool) -> Result<Opened, String> {
+    open_at(thread, away, builder, None)
+}
+
+pub fn open_design(checkout: &str, name: &str, away: bool) -> Result<Opened, String> {
+    open_at(None, away, false, Some((checkout, name)))
+}
+
+fn open_at(thread: Option<&str>, away: bool, builder: bool, design: Option<(&str, &str)>) -> Result<Opened, String> {
     crate::mux::missing()?;
     let screen = cfg!(target_os = "macos") || ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
     // (the server makes the browser's file, and takes it away again: this process can be ended before)
-    let ask = json!({"ask": "open", "builder": builder, "thread": thread, "file": !away && screen});
+    let ask = json!({"ask": "open", "builder": builder, "design": design, "thread": thread, "file": !away && screen});
     let before = stops()?;
     // (one that hung meanwhile must not begin again what the person ended)
     let overtaken = || if stops()? == before { Ok(()) } else { Err("Mallee in the browser was stopped meanwhile.".to_owned()) };
@@ -679,7 +687,10 @@ impl Server {
         match ask["ask"].as_str() {
             Some("open") if !self.stopping.load(SeqCst) => match self.address(ask["thread"].as_str()) {
                 Ok(address) => {
-                    let address=if ask["builder"]==true{address.replace("/#c=", "/build#c=")}else{address};
+                    let address = if let (Some(path), Some(name)) = (ask["design"][0].as_str(), ask["design"][1].as_str()) {
+                        let encode = |s: &str| s.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+                        address.replace("/#c=", &format!("/p/{}/design/{}#c=", encode(path), encode(name)))
+                    } else if ask["builder"] == true { address.replace("/#c=", "/build#c=") } else { address };
                     let file = (ask["file"] == true).then(|| http::leads_to(&address).ok()).flatten().map(|f| f.to_string_lossy().into_owned());
                     say(json!({"version": VERSION, "address": address, "file": file}));
                 }

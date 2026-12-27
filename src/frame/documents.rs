@@ -412,6 +412,7 @@ impl App {
                 let about = About::Design { name: slug, version: d.version, mark: String::new() };
                 self.send_document(about);
             }
+            Char('o') if matches!(d.body, Body::Drawing(_)) => self.open_design_browser(slug),
             Char('o') if d.latest > 0 => self.open_in_browser(),
             Esc => {
                 l.selected = false;

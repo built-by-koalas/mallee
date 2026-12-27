@@ -45,6 +45,11 @@ impl App {
         }
     }
 
+    pub(super) fn open_design_browser(&mut self, name: String) {
+        let checkout = self.checkout().to_string_lossy().into_owned();
+        self.browsing = Some(self.browser("Opening the design…", move || web::open_design(&checkout, &name, away()).map(opened)));
+    }
+
     pub(super) fn open_in_browser(&mut self) { self.open_browser(false); }
 
     /// `address`: shown in any case, for who sits elsewhere and nothing here can tell.

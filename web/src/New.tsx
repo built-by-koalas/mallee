@@ -174,6 +174,8 @@ export function New(props: { provider?: string; project: string | undefined; /**
           {listing && at?.agent && <Models agent={rules} value={at.model} own={at.agent.model} models={at.agent.models} onPick={(model) => { pick({ model }); setMine(model); unlist(); }} onEscape={unlist} onClose={() => setListing(false)} />}
           {review?.project&&<HookReview ask={ask} scope={{machine:review.machine,project:review.project,...(review.worktree!==undefined&&{worktree:review.worktree})}}
             close={()=>setReview(undefined)} start={()=>{setReview(undefined);props.onStart(review)}}/>}
+          {frame && !koala && at?.project && <p class="note">{at.agent?.name} · {at.project.name} · {at.where===undefined?"New worktree":at.project.worktrees.find(w=>w.name===at.where)?.branch||at.where||"Main checkout"} · {at.project.id}
+            {box.text && " · Shared new-thread draft. Check the destination before sending."}</p>}
           {frame && starting && at?.agent && <Opening text={`Starting ${at.agent.name}…`}/>}
           {box.error && <p class="note bad" role="alert">{box.error}</p>}
           {dropped !== undefined && <p class="note bad" role="alert">{dropped}</p>}

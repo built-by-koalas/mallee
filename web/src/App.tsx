@@ -285,7 +285,7 @@ function Page({ world, now, does, thread, up, works, source }: { source?:ThreadK
   const row = find(world.threads, thread);
   const state = open.state;
   const koala = row?.koala === true;
-  const title = koala ? "koala" : row ? nameOf(row) : (state?.title ?? "");
+  const title = koala ? (world.newLayout ? "Koala · "+row.agent : "koala") : row ? nameOf(row) : (state?.title ?? "");
   const agent = state?.agent ?? row?.agent;
   const total = state?.files?.reduce((sum, f) => ({ added: sum.added + (f.added ?? 0), removed: sum.removed + (f.removed ?? 0) }), { added: 0, removed: 0 });
   const project = row ? (koala ? undefined : row.project) : (state?.project || undefined);
@@ -307,7 +307,7 @@ function Page({ world, now, does, thread, up, works, source }: { source?:ThreadK
       {open.refused && open.entries && <Refused open={open} does={does} />}
       {/* (the box is gone with the thread: what waited for it is still shown, and said) */}
       {shut(open) !== undefined && <Kept files={does.desk.box(open.thread).waits} gone={shut(open) === "gone"} />}
-      {shut(open) === undefined && <Box usage={story.page?.usage} key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
+      {shut(open) === undefined && <Box usage={story.page?.usage} key={`box ${open.view}`} open={open} switcher={does.switcher?.(open, row)} desk={does.desk} ask={does.ask} row={row} agents={world.agents} threads={world.threads} host={world.host} up={up} name={koala && !world.newLayout ? "koala" : (agent ?? "the agent")} failed={endedEarly(open, row) === true} />}
       </Reading>
     </>
   );

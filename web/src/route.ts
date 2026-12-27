@@ -2,7 +2,7 @@
 import type { ThreadId } from "./wire.ts";
 
 export type Route =
-  | { at: "list"; project?: string }
+  | { at: "list"; project?: string; design?: string }
   | { at: "thread"; thread: ThreadId }
   | { at: "changes"; thread: ThreadId; file?: string; line?:number }
   | { at: "new"; project?: string }
@@ -25,6 +25,8 @@ export function route(path: string): Route {
       return { at: "changes", thread: name, ...(file !== undefined && { file }), ...(file&&fourth&&/^[1-9]\d*$/.test(fourth)&&{line:Number(fourth)}) };
     }
     case "p":
+      const design=second==="design"&&third&&decoded(third);
+      if(name&&design)return {at:"list",project:name,design};
       return name === undefined ? { at: "list" } : { at: "list", project: name };
     case "new":
       return name === undefined ? { at: "new" } : { at: "new", project: name };
@@ -52,7 +54,7 @@ export function href(to: Route): string {
     case "changes":
       return to.file === undefined ? `/t/${encodeURIComponent(to.thread)}/changes` : `/t/${encodeURIComponent(to.thread)}/changes/${encodeURIComponent(to.file)}${to.line?"/"+to.line:""}`;
     case "list":
-      return to.project === undefined ? "/" : `/p/${encodeURIComponent(to.project)}`;
+      return to.project === undefined ? "/" : `/p/${encodeURIComponent(to.project)}` + (to.design?"/design/"+encodeURIComponent(to.design):"");
     case "build":
       return to.thread ? `/build/${encodeURIComponent(to.thread)}` : "/build";
     case "inbox":

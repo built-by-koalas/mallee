@@ -4,6 +4,7 @@
 }
 [data-new-layout] > .main { flex:1; container: pane / inline-size; overflow:hidden; }
 [data-new-layout] > .main[hidden], [data-new-layout] > main .frame-pane > .top { display:none }
+[data-new-layout] > main[data-unlisted=true] {flex-direction:column}
 [data-new-layout] > aside { border-left:1px solid var(--line) }
 [data-new-layout][data-single=false]:has(aside) > main { flex:2; min-width:380px }
 [data-new-layout][data-single=false] > aside { flex:3 }

@@ -22,7 +22,7 @@ export function useStory(open:Open,ask:Link["ask"],enabled:boolean,up:boolean) {
   const [error,fail]=useState<string>();
   const refresh=useRef<(older?:boolean)=>void>(()=>{});
   const hasStream=useRef(false);
-  hasStream.current=!!open.state?.target||!!open.entries?.length;
+  hasStream.current=!!open.entries?.length;
   useEffect(()=>{
     fail(undefined);
     if(!source||!id||!up||open.state?.folder_gone)return;
@@ -68,7 +68,7 @@ export function useStory(open:Open,ask:Link["ask"],enabled:boolean,up:boolean) {
     return ()=>{window.removeEventListener("mallee-run-started",started);done=true;clearTimeout(timer);refresh.current=()=>{}};
   },[id,up,open.state?.folder_gone]);
   useEffect(()=>refresh.current(),[open.entries,open.state?.busy,open.state?.asks]);
-  return {page:page?.id===id?page?.data:undefined,error,earlier:()=>refresh.current(true)};
+  return {loading:!!source && !open.entries?.length && up && !error && page?.id!==id && !open.state?.folder_gone,page:page?.id===id?page?.data:undefined,error,earlier:()=>refresh.current(true)};
 }
 
 function Detail({part}:{part:StoryPart}) {

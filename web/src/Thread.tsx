@@ -62,7 +62,9 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
     return now;
   }), []);
   const going = sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
-  if (!entries && !story?.page) {
+  if (!entries && !story?.page && !state?.asks) {
+    if (story?.error) return <p role="alert" class="story-note">{story.error}</p>;
+    if (story?.loading && !sent.length) return <Opening text="Loading conversation…"/>;
     // Its state without a conversation: nothing was said in it yet. A moment is left for the conversation to come.
     if (!open.asked && !open.coming && state && sent.length === 0) return <div class="scroll late"><Nothing kept={state.transcript !== false} /></div>;
     return <div class="scroll"><div class="column">{sent.length > 0 && !open.coming ? going : desk.newLayout ? <Opening key={open.thread} text="Opening the thread…"/> : <><Rows count={7} label="Reading the thread" /><p class="now late">Still opening. Words sent just before may still be on their way there.</p></>}</div></div>;
@@ -91,7 +93,8 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
   const tail=<>
     {before&&origin&&story&&<Before key={before.key} card={before.card} thread={origin} close={started=>desk.closePreview(open.thread,before.key,started)}/>}
       {story?.error && <p role="alert" class="story-note">{story.error}</p>}
-      {(story?.page?.items.length ?? all.length) === 0 && sent.length === 0 && state?.pending === undefined && <Nothing kept={state?.transcript !== false} />}
+      {(story?.page?.items.length ?? all.length) === 0 && sent.length === 0 && !state?.asks && !story?.error && state?.pending === undefined &&
+        (story?.loading || open.coming ? <Opening text="Loading conversation…"/> : <Nothing kept={state?.transcript !== false} />)}
       {going}
       {sent.length === 0 && state?.pending !== undefined && <Person text={state.pending} note={state.unconfirmed ? "Sent, but no sign of it yet" : "Sending…"} />}
       {writing !== undefined && <Writing text={writing} />}

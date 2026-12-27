@@ -272,6 +272,7 @@ export function StepSettings({editor:e}:{editor:Editor}){
       const agent=p.currentTarget.value;
       if(agent==="worker"||agent==="claude"||agent==="codex"||agent==="pi")void e.edit({op:"assign",factory,step:s.id,agent});
     }}>{["worker","claude","codex","pi"].map(a=><option value={a}>{a==="worker"?"External worker":a}</option>)}</select></label>}
+    {s.action==="worker"&&<p>Run waits for an external worker to submit its result. Choose an installed agent to run this step automatically.</p>}
     <Field title={decision?"Question":command?"Command":s.action==="require"?"Required text":"Instructions"} editor={e} value={s.text} long={!command} save={save("text")}/>
     {(decision||command||s.action==="require")&&<label>{decision?"Send back to":"If it fails, go back to"}
       <select value={s.back??""} onChange={p=>save("back")(p.currentTarget.value)}><option value="">None</option>
@@ -375,7 +376,7 @@ export function AppBoard({editor:e}:{editor:Editor}){
     {e.message&&<div role="status">{e.message}</div>}
     {d.problems?.map(p=><div role="alert">{p.words}</div>)}
     {e.sample&&<div class="app-sample"><button class="app-close" onClick={()=>e.simulate(undefined)}>×</button>
-      <strong>No agent runs, and no command either.</strong>{e.sample.stages.map(s=><p>{s.title} · {s.passed?"Passed":s.text}</p>)}</div>}
+      <strong>Try records sample results only. No agent runs, and no command either.</strong>{e.sample.stages.map(s=><p>{s.title} · {s.passed?"Passed":s.text}</p>)}</div>}
     {e.proposal?<footer>{e.proposal.words}<button class="b pri" onClick={e.apply}>Apply</button><button onClick={()=>e.propose(undefined)}>Discard</button></footer>:
       <form onSubmit={p=>{p.preventDefault();void e.suggest(words)}}>
         <input placeholder={e.single?"Describe a change":"Describe a change, like “run the linter before the tests”"} value={words} onInput={p=>type(p.currentTarget.value)}/>

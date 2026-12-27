@@ -228,7 +228,7 @@ export function Projects({rows,problem,retry,waiting,active,group,groupBy,select
           aria-current={!!active && active===r.address} title={r.name} aria-expanded={branch?!r.folded:undefined}
           onClick={()=>branch?fold(r):select(r)} onKeyDown={e=>{if(e.key==="h"&&branch&&!r.folded)fold(r)}}>
           {branch?<span aria-hidden="true">{r.folded?"▸":"▾"}</span>:r.agent?<Logo agent={r.agent}/>:<Icon of={r.kind==="new"?"plus":r.kind==="note"?"files":"box"}/>}
-          <Mark state={r.state}/><span class="frame-name">{r.name}</span>{r.note && <small>{r.note}</small>}
+          <Mark state={r.state}/><span class="frame-name">{r.name}</span>{r.kind==="new"?<small>Project</small>:r.note && <small>{r.note}</small>}
         </button>
       })}
     </div>

@@ -179,7 +179,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   const key=row?.thread;
   const unlisted=(route.at==="thread"||route.at==="changes")&&!key&&world.open?.thread===route.thread;
   const project=route.at==="new"||route.at==="list"?route.project:undefined;
-  const checkout=route.at==="new"&&project?.startsWith("/")?project:rows.find(r=>project && (r.name===project||r.project===project))?.project ?? key?.cwd ??
+  const checkout=(route.at==="new"||route.at==="list"&&route.design)&&project?.startsWith("/")?project:rows.find(r=>project && (r.name===project||r.project===project))?.project ?? key?.cwd ??
     state?.checkout ?? rows.find(r=>r.thread?.cwd===local.get("frame-checkout"))?.thread?.cwd ??
     rows.find(r=>r.project)?.project ?? "koala";
   const [shells,report]=useState<(TerminalTab & {unsaved:boolean;place?:EditorPlace})[]>([]);
@@ -326,6 +326,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
       openingDoc.current=undefined;
       if(doc&&doc.address===requested)choose(doc.tab);
       else focusRight(false);
+    } else if(route.at==="list"&&route.design){
+      change(checkout,{action:"open",tab:{kind:"design",name:route.design}},()=>focusRight(true));
     } else if(route.at==="list")change(checkout,undefined,restore);
     if(unlisted){focusRight(false);return}
     if(route.at==="changes"||route.at==="usage"||route.at==="apps"||route.at==="inbox"||route.at==="machines"){
@@ -438,7 +440,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   }
   function select(r:SideRow){
     if(narrow)show(false);
-    if(r.kind==="new")does.go({at:"new",project:rows.find(p=>p.kind==="project"&&p.project===r.project)?.name??r.project});
+    if(r.kind==="new")does.go({at:"new",project:r.project});
     else if(r.kind==="thread"&&r.thread)choose({kind:"thread",...r.thread});
     else if(r.kind==="run")choose({kind:"run",run:r.id.slice(4)});
     else if(r.kind==="note"||r.kind==="design"){
@@ -701,14 +703,14 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
   return <div ref={root} data-new-layout="" data-doc-mobile={phoneDoc||undefined} data-only={focus||undefined} data-single={single} data-focus={right?"right":"left"}>
     {visible && <Projects rows={catalog} problem={projectError} retry={()=>{projectFailed("");refreshProjects.current()}} waiting={news.waiting?.length??0} active={address} group={group} groupBy={groupBy} fold={r=>void set({fold:[r.id,!r.folded]})}
       select={select} visit={visit} hide={narrow?()=>show(false):undefined}/>}
-    <main hidden={!showLeft&&!phoneDoc&&!routeOpening||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
+    <main data-unlisted={unlisted} hidden={!showLeft&&!phoneDoc&&!routeOpening||narrow&&visible} class="main" aria-label={selected?.name||"Conversation"}
       onKeyDownCapture={e=>{
         if(focus!=="review"||!(e.target instanceof HTMLTextAreaElement)||!e.target.closest(".dock")||e.target.value||!files.length)return;
         if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;
         e.preventDefault();e.stopPropagation();
         void reviewFile(files,(fileIndex+files.length+(e.key==="ArrowDown"?1:-1))%files.length);
       }}
-      style={drawing.across!==undefined&&!zoom&&!focus?{flex:"0 0 "+drawing.across+"px"}:{}} data-split={panes?.left.split}>
+      style={!unlisted&&drawing.across!==undefined&&!zoom&&!focus?{flex:"0 0 "+drawing.across+"px"}:{}} data-split={panes?.left.split}>
       {unlisted && (world.open?.refused || (loaded && world.open?.state)) ? content("unlisted")
         : unlisted && !panes ? <Opening text="Opening the thread…"/> : (panes||!routeOpening)&&sections(false)}
     </main>
@@ -739,6 +741,14 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     {panel==="find"&&<SearchPanel ask={ask} place={at} close={()=>showPanel(undefined)}
       available={({opens,koala_address})=>opens.kind!=="tab"||opens.tab.kind!=="thread"||
         !!owner(opens.tab,rows)?.address||!!world.threads?.some(t=>t.koala&&t.thread===koala_address)}
-      open={({opens,koala_address})=>koala_address?does.go({at:"thread",thread:koala_address}):opens.kind==="action"?run(opens.id):choose(opens.tab)}/>}
+      open={({opens,koala_address})=>{
+        if(opens.kind==="action")return run(opens.id);
+        if(opens.tab.kind==="thread"){
+          focusRight(false);
+          if(opened&&!koala_address)zoomIn(true);
+          if(koala_address)return does.go({at:"thread",thread:koala_address});
+        }
+        choose(opens.tab);
+      }}/>}
   </div>
 }

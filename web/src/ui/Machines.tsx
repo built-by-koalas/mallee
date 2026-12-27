@@ -30,11 +30,24 @@ export function Machines({world,does,add,up}:{world:World;does:Does;add:()=>void
   if(!places)return <Opening text="Reading machines…"/>;
   return <div class="machine-list scroll">
     <h2>Machines</h2>
+    <details><summary>Add or check a machine</summary>
+      <p>First verify the host key and sign in with SSH in Terminal. Then run <code>mallee machine add NAME USER@HOST</code>.</p>
+      <p>Check a saved connection with <code>mallee machine check NAME</code>.</p>
+    </details>
     {places.machines.map((machine,index)=>{
       const open=selected===machine.name;
       const here=index===0;
       const online=machine.state==="ok";
       const threads=world.threads?.filter(t=>t.machine===machine.name||here&&t.machine===world.host)??[];
+      const groups=new Map<string,Map<string,typeof threads>>();
+      for(const p of machine.projects)groups.set(p.name,new Map());
+      for(const t of threads){
+        const project=t.project||"Other threads";
+        const trees=groups.get(project)??new Map<string,typeof threads>();
+        const tree=[t.worktree||"Main checkout",t.branch].filter(Boolean).join(" · ");
+        trees.set(tree,[...trees.get(tree)??[],t]);
+        groups.set(project,trees);
+      }
       const name=here&&["localhost","127.0.0.1"].includes(location.hostname)?"This Mac":machine.name;
       return <section key={machine.name}>
         <button class="machine-row" aria-expanded={open} onClick={()=>select(open?"":machine.name)}>
@@ -44,9 +57,16 @@ export function Machines({world,does,add,up}:{world:World;does:Does;add:()=>void
           <span>{online?threads.length+(threads.length===1?" thread":" threads"):machine.state==="connecting"?"Connecting…":machine.offline_since!==undefined?"No answer since "+clock(machine.offline_since*1000):"No answer"}</span>
         </button>
         {open&&<div class="machine-detail">
-          {machine.projects.map(project=><button key={project.id} disabled={!online}
-            onClick={()=>does.go({at:"new",project:project.id})}>{project.name}</button>)}
-          {threads.map(t=><button key={t.thread} onClick={()=>does.go({at:"thread",thread:t.thread})}>{nameOf(t)}</button>)}
+          {[...groups].map(([name,trees])=>{
+            const project=machine.projects.find(p=>p.name===name);
+            return <div key={name}>
+              {project?<button disabled={!online} onClick={()=>does.go({at:"new",project:project.id})}><strong>{name}</strong> + New thread</button>:<strong>{name}</strong>}
+              {[...trees].map(([tree,items])=><details key={tree}>
+                <summary>{tree} ({items.length})</summary>
+                {items.map(t=><button key={t.thread} onClick={()=>does.go({at:"thread",thread:t.thread})}>{nameOf(t)}</button>)}
+              </details>)}
+            </div>
+          })}
           {here&&<button class="b" onClick={add}>Add a project</button>}
         </div>}
       </section>

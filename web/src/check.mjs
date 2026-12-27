@@ -353,6 +353,8 @@ if (process.env.FRAME_URL) {
         await search.getByRole("button",{name:/Koala/i}).first().click({timeout:15000});
         await p.getByText(/Both are done/).first().waitFor({timeout:12000});
         assert(!await p.getByText("Choose a thread in this checkout").isVisible());
+        const transcript=await p.locator("main").getByText(/Both are done/).first().boundingBox();
+        assert(transcript && transcript.width>140,JSON.stringify(transcript));
         await shot("koala-history");
         assert(elapsed<100);
         assert.deepEqual(errors,[]);
@@ -642,6 +644,8 @@ if (process.env.FRAME_URL) {
         await p.locator(".machine-row").first().click();
         await p.getByRole("button",{name:"Add a project"}).waitFor();
         await p.locator(".machine-row").filter({hasText:"attic"}).getByText(/No answer since \d+:\d+/).waitFor();
+        await p.getByText("Add or check a machine").click();
+        await p.getByText(/mallee machine check NAME/).waitFor();
         await shot("machines");
         await p.evaluate(()=>window.disconnectFixture("updated"));
         await p.getByRole("button",{name:"Reload",exact:true}).waitFor();
@@ -1209,6 +1213,10 @@ steps=[
       await editor.getByText("Original text.").waitFor();
       await button("Use this one").click();
       await version("6");
+      const linked=await p.context().newPage();
+      await linked.goto(new URL("/p/"+encodeURIComponent(process.env.PROJECT)+"/design/empty-results",p.url()).href);
+      await linked.locator("aside .doc-tab").getByRole("button",{name:"Title, Phone",exact:true}).waitFor({timeout:12000});
+      await linked.close();
       await editor.pressSequentially(" unsaved");
       write("Edit during switch",6);
       await button("See both").waitFor();
