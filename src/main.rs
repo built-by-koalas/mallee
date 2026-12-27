@@ -8414,6 +8414,10 @@ fn main() {
         }
     }
     // (claude waits for it with each reply: before all that a mallee reads as it starts)
+    if std::env::args().nth(1).as_deref() == Some("observe-claude") {
+        mallee::asks::observe_claude();
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("status-line") {
         let args: Vec<String> = std::env::args().skip(2).collect();
         if let Err(e) = mallee::status_line::run(&args) { eprintln!("{e}"); std::process::exit(1) }

@@ -2904,7 +2904,7 @@ impl Session {
                 return mux::cwd(&target.pane) == *folder && card["cwd"] == crate::open::tilde(folder);
             }
             if file {
-                return self.opened.as_ref().and_then(|o| asks::leave::file_question(&a.text, &o.works_in(), read().iter()))
+                return self.opened.as_ref().and_then(|o| asks::leave::file_question(&a.text, &o.works_in(), read().iter(), (self.agent == "claude").then_some(target.pane.as_str())))
                     .is_some_and(|text| card["text"] == text);
             }
             first.as_ref().is_none_or(|first| run() == *first)

@@ -234,7 +234,7 @@ fn file_known(text: &str, file: &str) -> bool {
 
 /// The short edit box names a path at the top and often just its basename in the question.
 /// Keep the full path in the text the person sees and the client echoes back.
-pub(crate) fn file_question<'a>(text: &str, folder: &str, turns: impl Iterator<Item = &'a Turn>) -> Option<String> {
+pub(crate) fn file_question<'a>(text: &str, folder: &str, turns: impl Iterator<Item = &'a Turn>, pane: Option<&str>) -> Option<String> {
     use std::path::{Component, Path};
     let mut lines = text.lines().map(str::trim);
     let question = lines.next_back()?;
@@ -250,9 +250,15 @@ pub(crate) fn file_question<'a>(text: &str, folder: &str, turns: impl Iterator<I
     // A parent after a symlink cannot be resolved by spelling alone.
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) { return None; }
     if name.is_empty() || path.file_name()? != name && path != folder.join(name) { return None; }
-    let call = waiting("claude", turns).1?;
-    let file = match call.files.as_slice() { [] => &call.file, [one] => one, _ => return None };
-    if !file_known(text, file) || path != folder.join(file) { return None; }
+    let (calls, call) = waiting("claude", turns);
+    if let Some(call) = call {
+        let file = match call.files.as_slice() { [] => &call.file, [one] => one, _ => return None };
+        if !file_known(text, file) || path != folder.join(file) { return None; }
+    } else {
+        let tool = if question.starts_with(EDITS[0]) { "Edit" } else { "Write" };
+        if !calls.is_empty() || !file_known(text, path.to_str()?)
+            || !super::observed(pane?, folder.to_str()?, serde_json::json!([tool, path])) { return None; }
+    }
     Some(format!("{}\n\n{text}", path.display()))
 }
 
@@ -718,7 +724,7 @@ mod tests {
     fn without_a_command_whole_needs_all_it_asks_for() {
         let edit = |file: &str| Turn { kind: "tool".into(), file: file.into(), ..Default::default() };
         let text = "Edit file\nsrc/a.rs\nDo you want to make this edit to a.rs?";
-        let known = |text: &str, turns: &[Turn]| file_question(text, "/w", turns.iter()).is_some();
+        let known = |text: &str, turns: &[Turn]| file_question(text, "/w", turns.iter(), None).is_some();
         assert!(known(text, &[done(edit("/w/src/a.rs")), edit("/w/src/a.rs")]));
         for turns in [vec![], vec![done(edit("/w/src/a.rs"))], vec![edit("/w/data.rs")], vec![edit("")], vec![edit("/w/a.rs")], vec![edit("/w/mysrc/a.rs")],
             vec![edit("/w/src/a.rs"), edit("/x/src/a.rs")], vec![edit("/w/src/a.rs"), call("ls", "")], vec![edit("/w/src/a.rs"), asked()]] {
@@ -733,7 +739,7 @@ mod tests {
         assert!(!known("Do you want to make this edit to a.rs?", &[edit("/w/src/a.rs")]));
         assert!(!known("Do you want to create ../a.rs?", &[edit("../a.rs")]));
         assert!(!known(text, &[Turn { files: vec!["src/a.rs".into(), "b.rs".into()], ..edit("") }]));
-        assert!(file_question(text, "", [edit("src/a.rs")].iter()).is_none());
+        assert!(file_question(text, "", [edit("src/a.rs")].iter(), None).is_none());
         assert!(!known("Bash command\ncat a.rs\nDo you want to proceed?", &[edit("/w/a.rs")]), "a command that names the file");
     }
 }

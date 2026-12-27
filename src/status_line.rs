@@ -55,9 +55,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// begins with ssh or sh, and one with settings of its own keeps them, for claude's docs don't say what two of them do.
 pub(crate) fn given(argv: Vec<String>, cwd: &str) -> Vec<String> {
     let said = said();
-    if said == Some(false) { return argv; }
     let user = user();
-    with(argv, Path::new(cwd), user.as_deref(), said.is_some(), |settings| {
+    let observer = (argv.iter().any(|a| a == "claude") && crate::web::current_layout()["new_layout"] == true)
+        .then(|| crate::executable().ok()).flatten();
+    if said == Some(false) && observer.is_none() { return argv; }
+    with(argv, Path::new(cwd), user.as_deref(), said, observer.as_deref(), |settings| {
         let whose = format!("{cwd}\0{}", user.as_deref().unwrap_or(Path::new("")).display());
         keep(&crate::local_http::private(DIR)?, &whose, settings)
     })
@@ -96,13 +98,19 @@ fn running() -> Option<String> {
 }
 
 /// `without`: also where the person has no line of their own.
-fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>, without: bool, keep: impl FnOnce(&str) -> std::io::Result<PathBuf>) -> Vec<String> {
+fn with(mut argv: Vec<String>, cwd: &Path, user: Option<&Path>, said: Option<bool>, observer: Option<&Path>, keep: impl FnOnce(&str) -> std::io::Result<PathBuf>) -> Vec<String> {
     let Some(at) = argv.iter().position(|w| w != "env" && !w.contains('=')).filter(|at| argv[*at] == "claude") else { return argv };
     let end = argv.iter().position(|w| w == "--").unwrap_or(argv.len());
     if argv[at..end].iter().any(|w| w == "--settings" || w.starts_with("--settings=")) { return argv; }
     let own = own(cwd, user);
-    if own.is_none() && !without { return argv; }
-    let settings = json!({ "statusLine": line(own) }).to_string();
+    let mut settings = json!({});
+    if said.unwrap_or(own.is_some()) { settings["statusLine"] = line(own); }
+    if let Some(exe) = observer.and_then(Path::to_str) {
+        let command = format!("{} observe-claude >/dev/null 2>&1 || true", mallee_mux::quote(exe));
+        settings["hooks"] = json!({"PermissionRequest":[{"hooks":[{"type":"command","command":command}]}]});
+    }
+    if settings == json!({}) { return argv; }
+    let settings = settings.to_string();
     // (one that can't be kept: claude starts as it would without mallee)
     let Some(file) = keep(&settings).ok().and_then(|f| f.into_os_string().into_string().ok()) else { return argv };
     argv.splice(end..end, ["--settings".to_string(), file]);
@@ -140,7 +148,7 @@ mod tests {
     fn only_a_claude_started_here_is_given_the_line() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("line.json");
-        let with = |line: &str| with(words(line), dir.path(), None, true, |s| std::fs::write(&file, s).map(|()| file.clone()));
+        let with = |line: &str| with(words(line), dir.path(), None, Some(true), None, |s| std::fs::write(&file, s).map(|()| file.clone()));
         let given = with("env MALLEE_KOALA_PROJECT=/src/shop claude --resume a -- --settings");
         assert_eq!((given[..6].join(" "), given[7..].join(" ")), ("env MALLEE_KOALA_PROJECT=/src/shop claude --resume a --settings".into(), "-- --settings".into()));
         assert_eq!(given[6], file.to_str().unwrap());
@@ -151,7 +159,7 @@ mod tests {
     #[test]
     fn who_has_no_line_of_their_own_is_given_none_before_they_want_it() {
         let dir = tempfile::tempdir().unwrap();
-        let given = |without: bool| with(words("claude"), dir.path(), None, without, |_| Ok("line.json".into())).len() > 1;
+        let given = |without: bool| with(words("claude"), dir.path(), None, without.then_some(true), None, |_| Ok("line.json".into())).len() > 1;
         assert_eq!((given(false), given(true)), (false, true));
         std::fs::create_dir(dir.path().join(".claude")).unwrap();
         std::fs::write(dir.path().join(".claude/settings.json"), json!({"statusLine": {"type": "command", "command": "theirs"}}).to_string()).unwrap();

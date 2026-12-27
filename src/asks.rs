@@ -141,6 +141,77 @@ pub(crate) fn permission(pane: &str) -> Option<String> {
     None
 }
 
+/// Claude can delay its transcript until after the answer. Keep only a fingerprint,
+/// bound to the permission hook's live request. This observer never answers Claude.
+pub fn observe_claude() {
+    use std::io::Read;
+    let Ok(pane) = std::env::var("TMUX_PANE") else { return };
+    if !pane.starts_with('%') || crate::mux::tagged(&pane, "agent") != "claude" { return; }
+    let mut data = Vec::new();
+    let _ = std::io::stdin().lock().take((1 << 20) + 1).read_to_end(&mut data);
+    let event = (data.len() <= 1 << 20).then(|| serde_json::from_slice::<Value>(&data).ok()).flatten();
+    let proof = event.as_ref().and_then(|event| {
+        let subject = claude_subject(event)?;
+        // Claude runs the state hook concurrently. An absent stamp cannot identify an answer.
+        let request = (0..10).find_map(|i| {
+            if i > 0 { std::thread::sleep(Duration::from_millis(25)); }
+            permission(&pane)
+        })?;
+        Some(digest(json!([request, event["session_id"], event["cwd"], subject]).to_string()))
+    });
+    crate::mux::tag(&pane, "review", proof.as_deref().unwrap_or("-"));
+}
+
+fn claude_subject(event: &Value) -> Option<Value> {
+    if event["hook_event_name"] != "PermissionRequest" || event.get("agent_id").is_some() { return None; }
+    let input = &event["tool_input"];
+    match event["tool_name"].as_str()? {
+        "Write" | "Edit" => {
+            let path = input["file_path"].as_str()?;
+            let allowed: &[&str] = if event["tool_name"] == "Write" { &["file_path", "content"] }
+                else { &["file_path", "old_string", "new_string", "replace_all"] };
+            if !input.as_object()?.keys().all(|k| allowed.contains(&k.as_str())) { return None; }
+            Some(json!([event["tool_name"], path]))
+        }
+        "AskUserQuestion" => {
+            let [q] = input["questions"].as_array()?.as_slice() else { return None };
+            let options = q["options"].as_array()?.iter().map(|o| o["label"].as_str()).collect::<Option<Vec<_>>>()?;
+            Some(json!([q["question"].as_str()?, options, q["multiSelect"].as_bool()?]))
+        }
+        _ => None,
+    }
+}
+
+fn observed(pane: &str, folder: &str, subject: Value) -> bool {
+    let Some(request) = permission(pane) else { return false };
+    let session = crate::mux::tagged(pane, "session");
+    !session.is_empty() && crate::mux::tagged(pane, "review") == digest(json!([request, session, folder, subject]).to_string())
+}
+
+pub(crate) fn observed_question(pane: &str, folder: &str, a: &Asks) -> bool {
+    if manual_only(a) || !a.tabs.is_empty() || crate::plan::wants_yes("claude", a) { return false; }
+    let mut options = a.options.as_slice();
+    if options.last().is_some_and(|o| o == "Type something else") { options = &options[..options.len()-1]; }
+    !options.is_empty() && observed(pane, folder, json!([a.text, options, !a.ticked.is_empty()]))
+}
+
+#[test]
+fn delayed_claude_requests_only_identify_the_exact_tool_and_choices() {
+    let mut event = json!({"hook_event_name":"PermissionRequest", "tool_name":"AskUserQuestion",
+        "tool_input":{"questions":[{"question":"Fruit?", "multiSelect":false, "options":[{"label":"Pear"},{"label":"Plum"}]}]}});
+    assert_eq!(claude_subject(&event), Some(json!(["Fruit?", ["Pear","Plum"], false])));
+    event["tool_name"] = json!("ExitPlanMode");
+    assert_eq!(claude_subject(&event), None);
+    event["tool_name"] = json!("Write");
+    event["tool_input"] = json!({"file_path":"/a/b", "content":"hi"});
+    assert_eq!(claude_subject(&event), Some(json!(["Write","/a/b"])));
+    event["tool_input"]["extra"] = json!("other");
+    assert_eq!(claude_subject(&event), None);
+    event["tool_input"] = json!({"file_path":"/a/b", "content":"hi"});
+    event["agent_id"] = json!("helper");
+    assert_eq!(claude_subject(&event), None);
+}
+
 /// Whether the agent itself says which question `a` is, by its hook or the call in its transcript, not only its screen.
 pub(crate) fn named(pane: &str, agent: &str, a: &Asks) -> bool {
     permission(pane).is_some() || appearance(pane, agent, a).is_some_and(|now| now.called)

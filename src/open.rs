@@ -198,7 +198,8 @@ impl Opened {
         let question = !asks::unchecked(a)
             && ((once.is_none() && !sub::permission(a)) || (s.agent == "claude" && asks::own_key(a, &s.agent).is_some()) || approval);
         asks["kind"] = json!(if question { "question" } else { "permission" });
-        asks["no_plan"] = json!(!approval && no_plan_open(&s.agent, s.live.values().map(|t| &**t), question));
+        let observed = question && s.agent == "claude" && asks["request"].is_string() && asks::observed_question(&s.pane(), folder, a);
+        asks["no_plan"] = json!(!approval && no_plan_open(&s.agent, s.live.values().map(|t| &**t), question, observed));
         if question { return; }
         if s.agent == "claude" && self.elsewhere().is_none() && asks["request"].is_string()
             && asks::claude_folder(a, folder) && mux::cwd(&s.pane()) == folder {
@@ -219,7 +220,7 @@ impl Opened {
         // its call can be written after `request` was looked for: told so once it can be answered as well. Of an edit whose
         // box isn't all on the screen only `change` says what it is
         let file = if !unseen && command.is_none() && asks["request"].is_string() {
-            asks::leave::file_question(&a.text, folder, turns())
+            asks::leave::file_question(&a.text, folder, turns(), (s.agent == "claude").then(|| s.pane()).as_deref())
         } else { None };
         asks["whole"] = json!(!there && asks["request"].is_string() && command.as_ref().map_or(file.is_some(), |c| c.whole));
         if let Some(text) = file { asks["text"] = json!(text); }
@@ -268,7 +269,7 @@ fn plan_asked(s: &Session) -> Option<String> {
 /// Whether the transcript says that what is asked approves no plan, however its box words it: no plan was given for approval
 /// and has no answer yet, and a question is one that the agent asked with its tool for questions, the last thing it did.
 /// pi has no such tool, so a question of its is never known to be none.
-fn no_plan_open<'a>(agent: &str, turns: impl DoubleEndedIterator<Item = &'a crate::types::Turn> + Clone, question: bool) -> bool {
+fn no_plan_open<'a>(agent: &str, turns: impl DoubleEndedIterator<Item = &'a crate::types::Turn> + Clone, question: bool, observed: bool) -> bool {
     // a call left without an end before the person's last words (its agent was ended there) waits for nobody
     let since = turns.rev().take_while(|t| t.kind != "asked");
     let open = |t: &crate::types::Turn| matches!(t.status.as_str(), "" | "running");
@@ -276,6 +277,7 @@ fn no_plan_open<'a>(agent: &str, turns: impl DoubleEndedIterator<Item = &'a crat
     if !question { return true; }
     // the others' plans have no end of their own: codex's words, grok's CreatePlan, agy's file it wants feedback on
     if since.clone().any(|t| t.name == "CreatePlan" || t.plan.is_some() && t.name != "ExitPlanMode") { return false; }
+    if observed { return true; }
     let mut steps = since.filter(|t| matches!(t.kind.as_str(), "said" | "tool" | "did" | "sub" | "question" | "answer"));
     // codex works on while this one stands: only its words say that it is past it
     let beside = |t: &crate::types::Turn| agent == "codex" && t.name == "request_user_input_async";
@@ -1951,7 +1953,7 @@ mod tests {
             let c = readers::Conversation { agent, id: "one".into(), file, ..Default::default() };
             let turns = match agent { "claude" => readers::claude::read(&c), "codex" => readers::codex::read(&c), "agy" => readers::agy::read(&c), _ => readers::grok::read(&c) };
             assert!(!turns.is_empty());
-            no_plan_open(agent, turns.iter(), question)
+            no_plan_open(agent, turns.iter(), question, false)
         };
         let questions = json!([{"question": "Which fruit?", "options": [{"label": "Apple", "description": "Crisp."}, {"label": "Pear", "description": "Soft."}]}]);
 
