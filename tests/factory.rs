@@ -1212,6 +1212,10 @@ exec sh -c "$2"
         assert!(out.status.success());
         let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
         let result = &reply["result"];
+        if result["isError"] == false && name == "factory_events" {
+            let route = result["content"][1]["text"].as_str().unwrap();
+            assert!(route.contains("desk") && route.contains(peer.repo.to_str().unwrap()));
+        }
         let text = result["content"][0]["text"].as_str().unwrap().to_owned();
         if result["isError"] == true { Err(text) } else { Ok(text) }
     };
@@ -1223,6 +1227,11 @@ exec sh -c "$2"
         json!({"machine":"desk","checkout":"~/missing folder"}), json!({"machine":"desk","checkout":"relative"})] {
         assert!(call(flags, "factory_list", bad).is_err());
     }
+    // The peer must perform the lookup, even if this Mac has no helper of that name.
+    let mut read = args.clone();
+    read["helper"] = json!("remotehelper");
+    let error = call(flags, "sub_read", read).unwrap_err();
+    assert!(error.starts_with("desk: ") && error.contains("remotehelper"), "{error}");
     let id = peer.start();
     let mut remote = args;
     remote["run"] = json!(id);
