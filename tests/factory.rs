@@ -1187,3 +1187,46 @@ fn engineering_app_follows_a_real_local_repair() {
     assert_eq!(issue()["status"], "Ready for PR");
     assert_eq!(git(&lab.repo, &["rev-parse", "main"]), base);
 }
+
+#[test]
+fn mcp_remote_requires_both_fields_and_never_falls_back_to_local() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use serde_json::json;
+
+    let lab = Lab::new("");
+    let peer = Lab::new("");
+    let config = lab.dir.join("config/mallee");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("runtimes.json"), r#"[{"name":"desk","ssh":"qa-host"}]"#).unwrap();
+    script(&lab.dir.join("bin/ssh"), r#"#!/bin/sh
+while [ "$#" -gt 2 ]; do shift; done
+test "$1" = qa-host || exit 255
+exec sh -c "$2"
+"#);
+    let call = |flags: &[&str], name: &str, args: Value| {
+        let mut child = lab.command(flags).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let result = &reply["result"];
+        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        if result["isError"] == true { Err(text) } else { Ok(text) }
+    };
+    let flags = &["mcp", "--manage", "--machines"];
+    let args = json!({"machine":"desk","checkout":peer.repo});
+    assert_eq!(call(flags, "machine_list", json!({})).unwrap(), r#"["desk"]"#);
+    assert!(call(&["mcp","--manage"], "factory_list", args.clone()).is_err());
+    for bad in [json!({"machine":"desk"}), json!({"checkout":peer.repo}), json!({"machine":"other","checkout":peer.repo}),
+        json!({"machine":"desk","checkout":"~/missing folder"}), json!({"machine":"desk","checkout":"relative"})] {
+        assert!(call(flags, "factory_list", bad).is_err());
+    }
+    let id = peer.start();
+    let mut remote = args;
+    remote["run"] = json!(id);
+    assert!(call(flags, "factory_events", json!({"run":id})).is_err());
+    let event = call(flags, "factory_events", remote).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&event).unwrap()["run"], id);
+}
