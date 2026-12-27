@@ -175,6 +175,11 @@ def play():
             opened=screen.wait("The blue narwhal is in stock.",gone="In older threads",secs=12)
             assert "Catalogue entry 0001" in opened.splitlines()[0],opened
             screen.shot("older-open")
+            screen.keys("C-k","lit:Two independent tasks")
+            screen.wait("In older threads",secs=15)
+            screen.keys("C-r")
+            screen.wait("Both are done",secs=8)
+            screen.keys("Escape","Escape")
             subprocess.run(play,env=env,timeout=90,check=True)
             assert elapsed<100,elapsed
         elif env["BUILD_MODE"]=="all-settings":

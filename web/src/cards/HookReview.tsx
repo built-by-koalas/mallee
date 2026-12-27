@@ -40,6 +40,7 @@ export function HookReview({ask,scope,close,start}:{ask:Link["ask"];scope:CodexH
   return <Over class="hook-review" label="Review Codex hooks" onClose={()=>{if(!approving)close()}}>
     <header><h2>Review Codex hooks</h2><button class="b" disabled={!!approving} onClick={close}>Cancel</button></header>
     <p>Approved hooks can run outside the sandbox. Approval applies to the exact definition shown here.</p>
+    {left&&<p>You can leave changed hooks unapproved. Start with them skipped, or cancel to keep your draft.</p>}
     {!hooks&&!error&&<p role="status">Reading hooks…</p>}
     {error&&<p role="alert">{error} <button class="b" onClick={()=>again(n=>n+1)}>Reload hooks</button></p>}
     {hooks?.map(hook=><section key={hook.key} aria-label={hook.eventName}>

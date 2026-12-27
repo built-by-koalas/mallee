@@ -348,6 +348,12 @@ if (process.env.FRAME_URL) {
         await search.waitFor({state:"hidden"});
         await p.locator("main").getByText(/Both tests pass/).first().waitFor({timeout:12000});
         await shot("older-worktree");
+        await p.keyboard.press("Control+k");
+        await query.fill("Two independent tasks");
+        await search.getByRole("button",{name:/Koala/i}).first().click({timeout:15000});
+        await p.getByText(/Both are done/).first().waitFor({timeout:12000});
+        assert(!await p.getByText("Choose a thread in this checkout").isVisible());
+        await shot("koala-history");
         assert(elapsed<100);
         assert.deepEqual(errors,[]);
         await browser.close();

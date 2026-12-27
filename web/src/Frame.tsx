@@ -376,7 +376,7 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     choosePage(false);
     const id=owner(tab,rows)?.address;
     if(id){
-      if(panes?.left.panes.length===2 && (active?.kind==="chooser" || panes.left.panes[1]?.tabs.some(t=>owner(t,rows)?.address===id))){
+      if(tab.kind==="thread" && tab.cwd===checkout && panes?.left.panes.length===2 && (active?.kind==="chooser" || panes.left.panes[1]?.tabs.some(t=>owner(t,rows)?.address===id))){
         change(checkout,{action:"open",tab});focusRight(false);return;
       }
       does.go({at:"thread",thread:id});return;
@@ -737,6 +737,8 @@ export function Frame({runs,world,route,does,up,narrow,conversation,begin,conten
     {error&&<div role="alert"><button class="frame-error" onClick={()=>fail("")}>{error}</button></div>}
     {panel==="settings"&&<SettingsPanel ask={ask} close={()=>showPanel(undefined)}/>}
     {panel==="find"&&<SearchPanel ask={ask} place={at} close={()=>showPanel(undefined)}
-      open={({opens})=>opens.kind==="action"?run(opens.id):choose(opens.tab)}/>}
+      available={({opens,koala_address})=>opens.kind!=="tab"||opens.tab.kind!=="thread"||
+        !!owner(opens.tab,rows)?.address||!!world.threads?.some(t=>t.koala&&t.thread===koala_address)}
+      open={({opens,koala_address})=>koala_address?does.go({at:"thread",thread:koala_address}):opens.kind==="action"?run(opens.id):choose(opens.tab)}/>}
   </div>
 }

@@ -19,6 +19,8 @@ const page=(app:string):PaneTab=>({kind:"page",page:{app}});
 
 export function AppList({ask,open,checkout}:{ask:Link["ask"];open:Open;checkout:string}){
   const [list,set]=useState<LocalApp[]>();
+  const [drafts,restore]=useState<string[]>([]);
+  useEffect(()=>{void ask("app_draft",{}).then(r=>"error" in r?tell(r.error):restore(r.result.uninstalled??[]))},[ask]);
   const [app,pick]=useState<LocalApp>();
   const [history,past]=useState<AppHistory[]>([]);
   const [error,tell]=useState("");
@@ -74,7 +76,8 @@ export function AppList({ask,open,checkout}:{ask:Link["ask"];open:Open;checkout:
       {history.length>0&&<h3>Last runs</h3>}
       {history.map(h=><button class="app-choice" onClick={()=>open({kind:"run",run:h.id})}>{h.title}<small>{h.status}</small></button>)}
     </>:<>
-      <h2>{list?.length===0?"No apps yet":"Apps"}</h2>
+      <h2>{list?.length===0&&!drafts.length?"No apps yet":"Apps"}</h2>
+      {drafts.map(id=><button key={id} class="app-choice" onClick={()=>open(page(id))}>{id}<small>Draft · Edit</small></button>)}
       {!list&&!error&&<p>Loading apps…</p>}
       {list?.length===0&&<p>An app is a set of steps your agents follow.</p>}
       {list?.map(m=><button class="app-choice" onClick={()=>pick(m)}><Icon of="box"/><span>{m.name}

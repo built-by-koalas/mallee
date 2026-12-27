@@ -1,6 +1,6 @@
 import {useEffect,useLayoutEffect,useRef,useState} from "preact/hooks";
 import type {Link} from "../link.ts";
-import type {ActionWhere,FindResult,Setting,Settings} from "../wire.ts";
+import type {ActionWhere,FindResult,Setting,Settings,StoryItem} from "../wire.ts";
 import {Over} from "./Over.tsx";
 import {failureText} from "../words.ts";
 import {Icon} from "../Marks.tsx";
@@ -28,7 +28,7 @@ function useSelection(length:number){
   return {index,select,selected,move};
 }
 
-export function SearchPanel({ask,place,close,open}:PanelProps&{place:ActionWhere;open:(result:FindResult)=>void}){
+export function SearchPanel({ask,place,close,open,available}:PanelProps&{available:(row:FindResult)=>boolean;place:ActionWhere;open:(result:FindResult)=>void}){
   const [words,type]=useState("");
   const [rows,list]=useState<FindResult[]>([]);
   const [pending,wait]=useState(true);
@@ -36,6 +36,18 @@ export function SearchPanel({ask,place,close,open}:PanelProps&{place:ActionWhere
   const [retry,again]=useState(0);
   const {index,select,selected,move}=useSelection(rows.length);
   const context=JSON.stringify(place);
+  const [preview,read]=useState<FindResult>();
+  const [messages,show]=useState<StoryItem[]>();
+  const [problem,report]=useState("");
+  useEffect(()=>{
+    if(preview?.opens.kind!=="tab"||preview.opens.tab.kind!=="thread")return;
+    let current=true;
+    show(undefined);report("");
+    void ask("story",{of:preview.opens.tab,limit:100}).then(reply=>{
+      if(current)"error" in reply?report(reply.error):show(reply.result.items);
+    });
+    return ()=>{current=false};
+  },[preview,ask]);
   useEffect(()=>{
     let done=false,timer=0;
     async function load(){
@@ -52,9 +64,22 @@ export function SearchPanel({ask,place,close,open}:PanelProps&{place:ActionWhere
   },[context,words,retry,ask]);
   function choose(row?:FindResult){
     if(!row||row.blocked)return;
+    if(!available(row)){read(row);return}
     // The native dialog restores the previous pane on close. Navigate after that focus event.
     close();
     requestAnimationFrame(()=>open(row));
+  }
+  if(preview?.opens.kind==="tab"&&preview.opens.tab.kind==="thread"){
+    const t=preview.opens.tab;
+    return <Over class="frame-find" label="Read only" onClose={()=>read(undefined)}>
+      <div class="panel-line"><button onClick={()=>read(undefined)}>‹ Results</button> Read only · {t.agent} · {t.cwd}</div>
+      <div class="panel-list"><strong>{preview.name}</strong>
+        <p role="status">This thread has no matching tab in the workspace. Your current tab is unchanged.</p>
+        {available(preview)?<button onClick={()=>choose(preview)}>Open thread</button>:<button onClick={()=>{read(undefined);again(retry+1)}}>Search again</button>}
+        {problem?<p role="alert">{problem}</p>:!messages?<Opening text="Reading messages…"/>:messages.map(({id,body})=>
+          body.kind==="you"?<p key={id}><strong>You</strong> {body.text}</p>:body.kind==="agent"?<p key={id}><strong>{body.by}</strong> {body.parts.map(p=>p.kind==="text"?p.data:"").join(" ")}</p>:null)}
+      </div>
+    </Over>
   }
   return <Over class="frame-find" label="Search" onClose={close} onKey={e=>{
     if(move(e))return;

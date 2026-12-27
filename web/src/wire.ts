@@ -516,7 +516,7 @@ export interface Sent {
 
 /** What the page can ask for: `POST /api/do`. The layer that brings each is beside it; before that it is refused. */
 export type DraftProblem = { step:string; field:string; words:string };
-export type AppDraft = {notes?:string[];problems?:DraftProblem[];undo_count?:number;source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
+export type AppDraft = {uninstalled?:string[];notes?:string[];problems?:DraftProblem[];undo_count?:number;source: string; original: string; revision: number; guide: string; preview: LocalApp; error?: string; simulation?: AppView};
 export type AppAgent = "worker"|"claude"|"codex"|"pi";
 export type StepSpot = {before:string}|{after:string}|{beside:string}|"end";
 export type StepEdit =
@@ -578,7 +578,7 @@ export type TextEdit = {op:"text";slug:string;base:number;frame:string;path:numb
 
 export type Setting = {id:string;name:string;value:string;choices:[string,string][];kind:"switch"|"few"|"many"|"text";only:"terminal"|"web"|null};
 export type Settings = {pages:{name:string;rows:Setting[]}[];problem:string|null;can_undo:boolean};
-export type FindResult = {group:string;icon:string;name:string;note:string;key:string;blocked:string|null;opens:{kind:"tab";tab:PaneTab}|{kind:"action";id:string}};
+export type FindResult = {koala_address?:string;group:string;icon:string;name:string;note:string;key:string;blocked:string|null;opens:{kind:"tab";tab:PaneTab}|{kind:"action";id:string}};
 export type FailureKind = "offline"|"signed_out"|"gone"|"limit"|"conflict"|"not_allowed"|"full"|"broken";
 export type CodexHookScope = {machine:string;project:string;worktree?:string};
 export type CodexHook = {

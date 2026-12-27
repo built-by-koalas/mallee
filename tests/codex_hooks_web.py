@@ -52,7 +52,7 @@ const {chromium} = require(process.env.PW);
 const fs=require("node:fs");
 const assert=require("node:assert/strict");
 (async()=>{
-const chrome=await chromium.launch({channel:"chrome"});
+const chrome=await chromium.launch({channel:"chrome",headless:!process.env.MALLEE_VISIBLE_TEST});
 const page=await chrome.newPage({viewport:{width:1400,height:950}});
 try{
 await page.goto(process.env.SMOKE_URL);
@@ -86,6 +86,17 @@ await box.fill("Join MALLEE, WEB and AGAIN with hyphens. Reply with only the res
 await box.press("Enter");
 await page.locator("main").getByText("MALLEE-WEB-AGAIN",{exact:true}).waitFor({timeout:80000});
 console.log("Chrome received a second reply in the same thread");
+const address=page.url();
+await page.goto(new URL("/new",address).href);
+await page.getByRole("textbox",{name:"What should be done"}).waitFor();
+await page.locator(".frame-search button.row").click();
+const search=page.getByRole("dialog",{name:"Search",exact:true});
+await search.getByRole("textbox").fill("MALLEE-NATIVE-CODEX-OK");
+await search.getByRole("button",{name:/MALLEE-NATIVE-CODEX-OK/}).first().click();
+await page.waitForURL(u=>u.pathname===new URL(address).pathname);
+await page.locator("main").getByText("MALLEE-WEB-AGAIN",{exact:true}).waitFor();
+await page.screenshot({path:process.env.MALLEE_SMOKE_OUT+"/codex-web-reopened.png"});
+console.log("Search reopened the exact Codex thread and follow-up in Chrome");
 const stop=require("node:child_process").spawnSync(process.env.MALLEE_SMOKE_BIN,["web","stop"],{timeout:10000,encoding:"utf8"});
 assert.equal(stop.status,0,stop.stderr);
 assert.match(stop.stdout,/is stopped/);
@@ -124,6 +135,26 @@ console.log("Chrome approved the exact changed hook after review, started real C
         display('send-keys','-t','ui','Enter')
         screen=expect('MALLEE-TUI-AGAIN',80)
         print('TUI received a second reply in the same thread')
+        display('send-keys','-t','ui','C-k')
+        expect('Search anything',8)
+        display('send-keys','-t','ui','-l','MALLEE-NATIVE-CODEX-OK')
+        expect('Ctrl+R read only',12)
+        display('send-keys','-t','ui','Enter')
+        expect('MALLEE-WEB-AGAIN',25)
+        print('TUI search opened the conversation from Chrome')
+        display('send-keys','-t','ui','C-k')
+        expect('Search anything',8)
+        display('send-keys','-t','ui','-l','Join MALLEE, TUI and PASS')
+        expect('Ctrl+R read only',12)
+        display('send-keys','-t','ui','C-r')
+        expect('Read only · recent messages',10)
+        display('send-keys','-t','ui','Escape')
+        expect('Ctrl+R read only',12)
+        display('send-keys','-t','ui','Enter')
+        time.sleep(1)
+        screen=expect('MALLEE-TUI-AGAIN',15)
+        assert 'Ctrl+R read only' not in screen and 'ambiguous' not in screen, screen
+        print('TUI search returned to the Codex conversation')
         (out/'codex-tui.txt').write_text(screen)
         assert len(list(streams.glob('w-*/wire')))==2
         assert not (root/'private.sock').exists(), 'An agent started a tmux server'
