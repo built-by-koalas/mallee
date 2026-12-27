@@ -87,11 +87,19 @@ const TOOLS: &[Tool] = &[
     Tool { name: "factory_stop", help: "Stop this run, retaining its work.", required: &["run"], optional: &[] },
 ];
 
-pub(super) fn tools() -> impl Iterator<Item = Value> {
-    TOOLS.iter().map(|t| {
+pub(super) fn tools(machines: bool) -> impl Iterator<Item = Value> {
+    const DISCOVERY: &[Tool] = &[
+        Tool { name: "machine_list", help: "List configured remote machine names without connecting.", required: &[], optional: &[] },
+        Tool { name: "machine_projects", help: "List known project paths on a configured machine.", required: &["machine"], optional: &[] },
+    ];
+    TOOLS.iter().chain(DISCOVERY.iter().filter(move |_| machines)).map(move |t| {
         let mut properties = json!({});
         for key in t.required.iter().chain(t.optional) {
             properties[*key] = json!({"type":"string","minLength":1});
+        }
+        if machines && !t.name.starts_with("machine_") {
+            properties["machine"] = json!({"type":"string","minLength":1,"description":"Configured remote name from machine_list. Always pair with checkout, including follow-ups. Omit both for local."});
+            properties["checkout"] = json!({"type":"string","minLength":1,"description":"Remote Git checkout root (absolute or ~/path). Repeat the exact machine and checkout for every call."});
         }
         json!({"name":t.name,"description":t.help,"inputSchema":{"type":"object","additionalProperties":false,
             "properties":properties,"required":t.required}})
@@ -168,9 +176,28 @@ fn command(name: &str, args: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-pub(super) fn call(name: &str, args: &Value) -> Result<String, String> {
+pub(super) fn call(name: &str, args: &Value, machines: bool) -> Result<String, String> {
     if crate::mux::factory_run().is_some() {
         return Err("A factory worker cannot manage runs or helpers.".into());
+    }
+    if machines {
+        let mut local = args.clone();
+        let fields = local.as_object_mut().ok_or("Expected an object of arguments")?;
+        let host = fields.remove("machine");
+        let path = fields.remove("checkout");
+        if name == "machine_list" && args == &json!({}) {
+            let names: Vec<_> = crate::remote::machine::list()?.into_iter().map(|m| m.name).collect();
+            return Ok(json!(names).to_string());
+        }
+        if name == "machine_projects" || host.is_some() || path.is_some() {
+            let host = host.as_ref().and_then(Value::as_str).ok_or("Specify the remote machine")?;
+            if name == "machine_projects" && fields.is_empty() && path.is_none() {
+                return remote(host, None, name, &local);
+            }
+            let path = path.as_ref().and_then(Value::as_str).ok_or("Specify the remote checkout")?;
+            command(name, &local)?;
+            return remote(host, Some(path), name, &local);
+        }
     }
     let argv = command(name, args)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -189,6 +216,53 @@ pub(super) fn call(name: &str, args: &Value) -> Result<String, String> {
     }
     let error = String::from_utf8_lossy(&result.stderr);
     Err(format!("{}\n{}", error.trim(), text).trim().to_owned())
+}
+
+// Use the peer's management boundary. Prompts and decisions travel on stdin, never in the SSH command.
+fn remote(host: &str, checkout: Option<&str>, name: &str, args: &Value) -> Result<String, String> {
+    use mallee_machines::run::{ssh_binary, ssh_options};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let machine = crate::remote::machine::target(host)?;
+    crate::remote::machine::validate_ssh(&machine.ssh)?;
+    let action = match checkout {
+        Some(path) => format!("{}; exec mallee mcp --manage", crate::remote::machine::cd(path)?),
+        None => "exec mallee projects --json".into(),
+    };
+    let line = format!(r#"set -eu; unset TMUX TMUX_PANE; umask 077; {};
+export TMUX_TMPDIR="$HOME/.local/state/mallee/mcp"
+export MALLEE_MUX_TMUX_SOCKET="$TMUX_TMPDIR/agents"
+mkdir -p "$TMUX_TMPDIR"
+{action}"#, crate::remote::machine::PATH);
+    let mut child = Command::new(ssh_binary())
+        .args(["-T", "-o", "StrictHostKeyChecking=yes"])
+        .args(ssh_options()).arg(machine.ssh).arg(line)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("Could not connect to {host}: {e}"))?;
+    let uncertain = format!("No confirmation from {host}. Check the remote state before retrying.");
+    if let Some(mut input) = child.stdin.take() {
+        if checkout.is_some() {
+            let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+            // Still reap the child and surface SSH diagnostics if it closed stdin early.
+            let _ = writeln!(input, "{req}");
+        }
+    }
+    let out = child.wait_with_output().map_err(|_| uncertain.clone())?;
+    if !out.status.success() {
+        return Err(format!("{uncertain} {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let reply: Value = serde_json::from_slice(&out.stdout).map_err(|_| uncertain.clone())?;
+    if checkout.is_none() {
+        return Ok(reply.to_string());
+    }
+    let result = &reply["result"];
+    let text = result["content"][0]["text"].as_str().ok_or_else(|| uncertain.clone())?;
+    match result["isError"].as_bool() {
+        Some(false) => Ok(text.into()),
+        Some(true) => Err(format!("{host}: {text}")),
+        None => Err(uncertain),
+    }
 }
 
 #[cfg(test)]

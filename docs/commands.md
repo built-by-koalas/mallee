@@ -101,7 +101,7 @@ For repeatable work, list and preview a factory below. Show the person the propo
 
 ### Managing a checkout over MCP
 
-`mallee mcp` stays read-only. To let a trusted lead manage work, launch `mallee mcp --manage` over stdio in the intended checkout. Use one connection per host and checkout. An MCP client that supports a working directory can use this server entry.
+`mallee mcp` stays read-only. To let a trusted lead manage work, launch `mallee mcp --manage` over stdio in the intended checkout. This limits management to the current checkout. An MCP client that supports a working directory can use this server entry.
 
 ```json
 {
@@ -115,7 +115,11 @@ For repeatable work, list and preview a factory below. Show the person the propo
 }
 ```
 
-For a remote checkout, start the same command on that host over an existing trusted SSH connection. For example, use `ssh -T fedora 'cd /absolute/project && exec /absolute/path/to/mallee mcp --manage'`. Keep stdout for MCP. Use the agents and sign-ins already on that machine.
+For a lead that also manages configured machines, start `mallee mcp --manage --machines`. This grants access to all configured SSH machines. Each remote needs trusted noninteractive SSH, Mallee with `mcp --manage`, and its own signed-in agents.
+
+Use `machine_list` to find configured names and `machine_projects` with a machine name to list recently opened paths. A known Git checkout root works even if absent from that list. For example, call `factory_list` with `{"machine":"fedora","checkout":"~/src/mallee"}`. Include the same pair on **every** remote `sub_*` and `factory_*` call, including answers and stops. Omitting both selects the local checkout. Supplying just one fails. Keep each helper or run ID with its destination. After a lost connection check that destination before retrying.
+
+Remote management uses a dedicated terminal socket under `~/.local/state/mallee/mcp` on the destination. A new connection can pick up the same helpers. The `models` tool still describes the local machine.
 
 | Task | Tools |
 | --- | --- |

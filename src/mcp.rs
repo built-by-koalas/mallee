@@ -143,7 +143,7 @@ fn around(turns: &[crate::types::Turn], at: u64) -> String {
 }
 
 /// The answer to one request, a line of JSON; None for a notification, which is answered nothing.
-fn respond(line: &str, manage: bool) -> Option<Value> {
+fn respond(line: &str, manage: bool, machines: bool) -> Option<Value> {
     let req: Value = serde_json::from_str(line).ok()?;
     let id = req.get("id").filter(|i| !i.is_null())?.clone();
     let p = &req["params"];
@@ -156,13 +156,13 @@ fn respond(line: &str, manage: bool) -> Option<Value> {
         "ping" => a["result"] = json!({}),
         "tools/list" => {
             let mut list = tools();
-            if manage { list.as_array_mut().unwrap().extend(manage::tools()); }
+            if manage { list.as_array_mut().unwrap().extend(manage::tools(machines)); }
             a["result"] = json!({"tools": list});
         }
         "tools/call" => {
             let name = p["name"].as_str().unwrap_or("");
-            let result = if manage && (name.starts_with("sub_") || name.starts_with("factory_")) {
-                manage::call(name, p.get("arguments").unwrap_or(&json!({})))
+            let result = if manage && ((machines && name.starts_with("machine_")) || name.starts_with("sub_") || name.starts_with("factory_")) {
+                manage::call(name, p.get("arguments").unwrap_or(&json!({})), machines)
             } else { call(name, &p["arguments"]) };
             let (text, failed) = match result {
                 Ok(t) => (t, false),
@@ -177,14 +177,15 @@ fn respond(line: &str, manage: bool) -> Option<Value> {
 
 /// mallee mcp: the server, on stdin and stdout, until stdin ends.
 pub fn run() -> Result<(), String> {
-    let manage = match std::env::args().skip(2).collect::<Vec<_>>().as_slice() {
-        [] => false,
-        [flag] if flag == "--manage" => true,
-        _ => return Err("Usage: mallee mcp [--manage]".into()),
+    let (manage, machines) = match std::env::args().skip(2).collect::<Vec<_>>().as_slice() {
+        [] => (false, false),
+        [flag] if flag == "--manage" => (true, false),
+        [a, b] if a == "--manage" && b == "--machines" => (true, true),
+        _ => return Err("Usage: mallee mcp [--manage [--machines]]".into()),
     };
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
-        let Some(a) = respond(&line.map_err(|e| e.to_string())?, manage) else { continue };
+        let Some(a) = respond(&line.map_err(|e| e.to_string())?, manage, machines) else { continue };
         writeln!(out, "{a}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -197,15 +198,15 @@ mod tests {
     #[test]
     fn management_requires_explicit_opt_in() {
         let request = r#"{"id":3,"method":"tools/call","params":{"name":"sub_start","arguments":{"agent":"codex","name":"demo","task":"--terminal"}}}"#;
-        assert!(respond(request, false).unwrap()["result"]["content"][0]["text"].as_str().unwrap().contains("no tool"));
-        assert!(respond(request, true).unwrap()["result"]["isError"] == true);
-        let list = respond(r#"{"id":1,"method":"tools/list"}"#, true).unwrap();
+        assert!(respond(request, false, false).unwrap()["result"]["content"][0]["text"].as_str().unwrap().contains("no tool"));
+        assert!(respond(request, true, false).unwrap()["result"]["isError"] == true);
+        let list = respond(r#"{"id":1,"method":"tools/list"}"#, true, false).unwrap();
         assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "factory_start"));
     }
 
     #[test]
     fn it_lists_its_tools_and_answers_a_call() {
-        let answer = |line: &str| respond(line, false);
+        let answer = |line: &str| respond(line, false, false);
         let a = answer(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).unwrap();
         assert_eq!(a["result"]["protocolVersion"], "2025-06-18");
         assert!(answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none(), "a notification is answered nothing");
