@@ -25,6 +25,10 @@ pub struct Waiting {
 }
 
 impl Waiting {
+    pub(super) fn prompt_id(thread: &ThreadKey, request: &str) -> Result<String> {
+        super::stamp(&(thread, request))
+    }
+
     pub(super) fn run(run: &factory::Run, app: Option<(&str, &factory::app::Job)>) -> Option<Self> {
         let ask = run.ask.as_ref()?;
         let checkout = run
@@ -66,10 +70,11 @@ impl Waiting {
         let permission = entry
             .pane
             .as_ref()
-            .is_some_and(|p| crate::asks::permission(&p.id).is_some());
+            .is_some_and(|p| if p.stream.is_empty() { crate::asks::permission(&p.id).is_some() }
+                else { crate::sub::wire_pending(&p.stream).is_some_and(|q| q.permission) });
         Ok(Self {
             id: match prompt {
-                Some(id) => id.clone(),
+                Some(id) => Self::prompt_id(&thread, id)?,
                 None => {
                     super::stamp(&(&thread, q.map(crate::sub::Question::key), entry.row.active))?
                 }
@@ -92,6 +97,20 @@ impl Waiting {
             asked_at: entry.row.since.unwrap_or(entry.row.active),
         })
     }
+}
+
+#[test]
+fn prompt_ids_are_unique_to_the_thread_and_owning_host() -> Result<()> {
+    let mut thread = ThreadKey { agent: "codex".into(), cwd: "@one//srv/shop".into(), id: "c1".into() };
+    let first = Waiting::prompt_id(&thread, "1")?;
+    assert_eq!(first, Waiting::prompt_id(&thread, "1")?);
+    assert_ne!(first, Waiting::prompt_id(&thread, "2")?);
+    thread.id = "c2".into();
+    assert_ne!(first, Waiting::prompt_id(&thread, "1")?);
+    thread.id = "c1".into();
+    thread.cwd = "@two//srv/shop".into();
+    assert_ne!(first, Waiting::prompt_id(&thread, "1")?);
+    Ok(())
 }
 
 impl Backend {

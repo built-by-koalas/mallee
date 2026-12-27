@@ -267,7 +267,7 @@ Use `state.asks` for requests including commands, edits, access grants, folder t
 
 When Claude delays the transcript, a new managed Claude session in New layout can also identify a visible edit or a single question from its permission hook. The server matches the session, working directory, request and tool-specific details. The observer never answers. Custom launch settings or missing hooks can leave only the terminal able to approve.
 
-Codex can send a single choice question in the final message of a completed turn. Answer through the same `answer` method using a listed choice. The server sends the selected label as the next user turn, so do not follow it with a second send. A new turn retires that question. This is separate from Codex’s blocking input requests.
+Codex can send a single-choice async question in the final message of a completed turn. Both the completed item event and the turn summary can carry that message. Answer through `answer` using a listed choice. The server sends the label as the next user turn and waits for Codex to acknowledge it. Follow the updated state for the reply. Blocking input requests use their own provider RPC and may offer write-in fields.
 
 ### Claude folder trust
 

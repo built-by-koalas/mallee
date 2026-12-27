@@ -156,6 +156,8 @@ impl Opened {
         if asks["request"].is_string() { asks["prompt"] = asks["request"].clone(); }
         asks["asked_by"] = json!({"name": self.t.row.name, "agent": s.agent});
         asks["machine"] = json!(self.t.row.machine);
+        asks["project"] = json!(self.t.row.project);
+        asks["worktree"] = json!(self.t.row.worktree);
         asks["cwd"] = json!(tilde(folder));
         // over a protocol of its own, the request says all of it, and which of its choices are once and no
         if let Some(p) = s.target().opened.filter(|p| !p.stream.is_empty()) {

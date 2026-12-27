@@ -983,7 +983,7 @@ pub(crate) fn run_for(args: &[String], person: bool) -> Result<String, String> {
         if let Some(agent) = new.with.as_deref()
             && agent != "shell" && !crate::agents::found(agent)?
         {
-            return Err(format!("{agent} is not installed here"));
+            return Err(crate::agents::missing(agent, &dir));
         }
         let trees = repo.worktrees()?;
         let target = if repo.config.prefix.is_some() { crate::branch::Names::load(&repo)?.worktree(&branch) } else { branch.clone() };

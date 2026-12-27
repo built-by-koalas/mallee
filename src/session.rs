@@ -230,6 +230,8 @@ pub struct Detail {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InboxPreview {
     said: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) permission: bool,
     doing: String,
     sign_in: bool,
     question: Option<String>,
@@ -247,6 +249,21 @@ pub struct InboxPreview {
 
 impl InboxPreview {
     pub fn read(win: &mut crate::places::Window) {
+        if crate::wired::is(&win.pane) {
+            let dir = crate::wired::dir(&win.pane);
+            let wire = mallee_driver::wire::at(&dir);
+            let mut preview = Self { thread: wire.session(&dir).unwrap_or_default(), ..Default::default() };
+            if let Some(q) = wire.pending(&dir) {
+                preview.question = Some(q.asks.text);
+                preview.prompt = Some(q.id);
+                preview.permission = q.permission;
+            }
+            let state = wire.state(&dir);
+            win.working = matches!(state, Some(mallee_driver::wire::State::Working));
+            win.failed = matches!(state, Some(mallee_driver::wire::State::Failed(_)));
+            win.inbox = Some(preview);
+            return;
+        }
         let screen = mux::capture(&win.pane);
         if screen.trim().is_empty() { return; }
         let d = detail_of(&win.agent, &screen);
@@ -265,6 +282,7 @@ impl InboxPreview {
                 preview.notes = a.notes;
                 preview.own = a.own;
             }
+            preview.permission = crate::asks::permission(&win.pane).is_some();
             preview.question = Some(a.text);
         }
         win.inbox = Some(preview);
@@ -1559,7 +1577,7 @@ fn launch_pane(root: String, agent: String, argv: Vec<String>, tx: Sender<Msg>, 
     thread::spawn(move || {
         // A missing command can exit before tmux labels the pane, leaving checkout switches waiting for readiness.
         if mux::under() == mallee_mux::Mux::Tmux && agents::AGENTS.contains(&agent.as_str()) && agents::found(&agent) == Ok(false) {
-            let _ = tx.send(done(Err(format!("{agent} is not installed here"))));
+            let _ = tx.send(done(Err(agents::missing(&agent, &root))));
             return;
         }
         let sub = replaces.as_ref().filter(|(_, helper)| *helper).map(|_| (mux::SWITCHING, ""));
