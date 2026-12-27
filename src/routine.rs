@@ -139,7 +139,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         {
             return Err("With a custom config directory, run routine watch with your own environment".into());
         }
-        for key in ["XDG_CACHE_HOME", "XDG_DATA_HOME", "MALLEE_MUX_TMUX_SOCKET", "MALLEE_MUX"] {
+        for key in [
+            "CODEX_HOME", "CLAUDE_CONFIG_DIR", "TMUX_TMPDIR", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+            "MALLEE_MUX_TMUX_SOCKET", "MALLEE_MUX", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR",
+        ] {
             if std::env::var_os(key).is_some() {
                 return Err(format!("With {key} set, run routine watch in your own environment"));
             }

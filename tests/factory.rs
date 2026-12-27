@@ -786,6 +786,42 @@ fn the_time_limit_halts_the_agent_and_asks() {
 }
 
 #[test]
+fn routine_keeps_track_of_renamed_and_queued_helpers() {
+    let lab = Lab::new("");
+    script(&lab.dir.join("bin/agy"), include_str!("acp_stand.py"));
+    let call = |args: &[&str], success: bool| {
+        let output = lab.command(args).env("XDG_CACHE_HOME", lab.dir.join("cache"))
+            .env("ACP_STAND_HOME", lab.dir.join("stand")).env("ACP_STAND_FAULT", "two-permissions").output().unwrap();
+        assert_eq!(output.status.success(), success, "{args:?} {output:?}");
+        String::from_utf8(if success { output.stdout } else { output.stderr }).unwrap()
+    };
+    call(&["sub", "limit", "1"], true);
+    for name in ["first", "second"] {
+        call(&["routine", "save", name, "task", "--agent", "agy", "stand:two-permissions"], true);
+        let out = call(&["routine", "run", name], true);
+        let info: Value = serde_json::from_str(&call(&["routine", "show", name], true)).unwrap();
+        let helper = info["last"]["helper"].as_str().unwrap();
+        if name == "first" {
+            call(&["sub", "rename", helper, "renamed"], true);
+        } else {
+            assert!(out.contains("queued"), "{out}");
+        }
+        assert!(call(&["routine", "run", name], false).contains("still running"));
+        if name == "second" { call(&["sub", "stop", helper], true); }
+    }
+    call(&["sub", "stop", "renamed"], true);
+}
+
+#[test]
+fn routine_service_refuses_a_different_agent_profile() {
+    let lab = Lab::new("");
+    let out = lab.command(&["routine", "service", "systemd"]).env("XDG_CONFIG_HOME", lab.dir.join(".config"))
+        .env("CODEX_HOME", lab.dir.join("other")).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("CODEX_HOME"));
+}
+
+#[test]
 fn a_saved_review_routine_requires_the_confirmed_base() {
     let lab = Lab::new("");
     std::fs::write(lab.repo.join("value"), "other\n").unwrap();
