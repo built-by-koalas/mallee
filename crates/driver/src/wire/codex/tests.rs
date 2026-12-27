@@ -60,12 +60,37 @@ fn async_choice_reopens_once_and_starts_one_follow_up() {
     assert!(!q.permission && !q.custom);
     assert!(Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Words("other")).is_err());
     assert!(Codex.answer_as(&s.dir, "stale", &q.asks, Answer::Choice(0)).is_err());
-    Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(1)).unwrap();
+    std::thread::scope(|scope| {
+        let send = || Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(1));
+        let one = scope.spawn(send);
+        let two = scope.spawn(send);
+        assert_ne!(one.join().unwrap().is_ok(), two.join().unwrap().is_ok());
+    });
     assert!(Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(0)).is_err());
     rests(&s.dir);
     SEEN.lock().unwrap().remove(&s.dir);
     assert!(Codex.pending(&s.dir).is_none());
     assert_eq!(Seen::of(&s.dir).said, "done: Plum");
+}
+
+#[test]
+fn streamed_async_question_waits_and_can_be_dismissed_without_a_send() {
+    let (_guard, s) = run("async-item", "fruit-item", &[]);
+    Codex.start(&s).unwrap();
+    let q = asked(&s.dir);
+    assert_eq!(q.asks.options, ["Pear", "Plum"]);
+    assert!(Codex.tell(&s.dir, "unreviewed follow-up", &[]).is_err());
+    Codex.stop_turn(&s.dir).unwrap();
+    rests(&s.dir);
+    SEEN.lock().unwrap().remove(&s.dir);
+    assert!(Codex.pending(&s.dir).is_none());
+    assert!(Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(0)).is_err());
+    let count = || read(&s.dir.join("in.jsonl"), 0).0.iter().filter(|v| v["method"] == "turn/start").count();
+    assert_eq!(count(), 1);
+    Codex.tell(&s.dir, "after stop", &[]).unwrap();
+    rests(&s.dir);
+    assert_eq!(Seen::of(&s.dir).said, "done: after stop");
+    assert_eq!(count(), 2);
 }
 
 #[test]

@@ -122,10 +122,14 @@ def begin(t, words):
     elif words == "other":
         request(14, t, "item/tool/requestUserInput", isBlocking=True, questions=[
             {"id": "a", "header": "Fruit", "question": "Which fruit?", "isOther": True, "options": [{"label": "Apple", "description": "red"}]}])
-    elif words == "fruit":
+    elif words in ("fruit", "fruit-item"):
         item = dict(type="agentMessage", id="call-fruit", phase="final_answer", delivery="async",
                     questions=[dict(title="Pick fruit", options=["Pear", "Plum"])])
-        note("turn/completed", threadId=THREAD, turn=dict(id=t, items=[item], status="completed"))
+        if words == "fruit-item":
+            note("item/completed", threadId=THREAD, turnId=t, item=item)
+            done(t)
+        else:
+            note("turn/completed", threadId=THREAD, turn=dict(id=t, items=[item], status="completed"))
     elif words == "odd":
         request(10, t, "item/tool/call", tool="x", arguments={})
     elif words not in ("slow", "late"):

@@ -98,6 +98,9 @@ impl Wire for Codex {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
+            if seen.follow_up().is_some() {
+                return Err("Answer or dismiss Codex’s pending question first. Nothing was sent.".into());
+            }
             let (method, mut params) = match seen.turn {
                 Some(turn) => ("turn/steer", json!({"expectedTurnId": turn})),
                 None => ("turn/start", turn_settings(dir, &seen.opened)),
@@ -138,6 +141,12 @@ impl Wire for Codex {
             drop(f);
             std::thread::sleep(Duration::from_millis(50));
         };
+        if let Some(question) = seen.follow_up() {
+            seen.requests(dir)?;
+            let path = dir.join("dismissed-question");
+            let tmp = path.with_extension("tmp");
+            return std::fs::write(&tmp, &question.id).and_then(|_| std::fs::rename(tmp, path)).map_err(|e| e.to_string());
+        }
         let (Some(thread), Some(turn)) = (seen.thread.as_ref(), seen.turn.as_ref()) else { return Ok(()) };
         for r in seen.requests(dir).unwrap_or_default() {
             if let Some(result) = refusal(r) {
@@ -190,8 +199,15 @@ impl Wire for Codex {
             let mut params = turn_settings(dir, &seen.opened);
             params["threadId"] = json!(seen.thread);
             params["input"] = json!([{"type":"text","text":text}]);
-            write(&mut f, &json!({"id": id("turn"), "method":"turn/start", "params":params}))?;
-            return Ok(text.into());
+            let sent = json!(id("turn"));
+            let from = std::fs::metadata(dir.join("out.jsonl")).map_or(0, |meta| meta.len());
+            write(&mut f, &json!({"id": sent, "method":"turn/start", "params":params}))?;
+            drop(f);
+            return match steered(dir, from, &sent, Instant::now() + PATIENCE) {
+                Ok(None) => Ok(text.into()),
+                Ok(Some(why)) => Err(format!("Codex refused the answer. {why}").into()),
+                Err(Untold::NotSent(why) | Untold::NotKnown(why)) => Err(why.into()),
+            };
         }
         let r = open.iter().find(|r| known(r)).ok_or(super::Unanswered::Gone)?;
         let mut answers = answers(dir, r)?;
@@ -554,6 +570,7 @@ struct Seen {
     failed: Option<String>,
     /// what it said in its last turn
     said: String,
+    final_question: Option<Request>,
     follow_up: Option<Request>,
     /// its requests with no answer yet, the oldest first, each under mallee's own number (`n`)
     open: Vec<Value>,
@@ -603,7 +620,13 @@ impl Seen {
             let _ = std::fs::remove_file(half(dir, &json!(n)));
         }
         s.starting = !s.asked_turns.is_empty();
-        s.clone()
+        let mut seen = s.clone();
+        if let Some(q) = seen.follow_up.as_ref()
+            && std::fs::read_to_string(dir.join("dismissed-question")).is_ok_and(|id| id == q.id)
+        {
+            seen.follow_up = None;
+        }
+        seen
     }
 
     // A reply may arrive before we have read its request. Never guess its number from the RPC ID.
@@ -686,21 +709,31 @@ impl Seen {
                 }
             }
             (Some("turn/started"), None) if ours => {
-                self.turn = params["turn"]["id"].as_str().map(String::from);
+                let Some(turn) = params["turn"]["id"].as_str().filter(|id| !id.is_empty() && !self.done.iter().any(|done| done == id)) else { return };
+                self.turn = Some(turn.into());
                 self.failed = None;
                 self.said.clear();
+                self.final_question = None;
                 self.follow_up = None;
             }
             (Some("turn/completed"), None) if ours => {
                 let turn = params["turn"]["id"].as_str().unwrap_or("").to_string();
                 self.close(|r| r["params"]["turnId"] == turn.as_str());
                 if self.turn.as_deref() == Some(&turn) {
-                    self.follow_up = async_choice(&params["turn"]);
+                    let item = params["turn"]["items"].as_array()
+                        .and_then(|items| items.iter().rfind(|item| final_message(item)));
+                    let streamed = self.final_question.take();
+                    self.follow_up = if params["turn"]["status"] == "completed" {
+                        item.map_or(streamed, |item| async_choice(&turn, item))
+                    } else { None };
                     self.turn = None;
+                    self.changes.clear();
+                    self.failed = failure(&params["turn"]);
                 }
-                self.done.push(turn);
-                self.changes.clear();
-                self.failed = failure(&params["turn"]);
+                if self.done.is_empty() && self.turn.is_none() && self.follow_up.is_none() {
+                    self.failed = failure(&params["turn"]);
+                }
+                if !self.done.contains(&turn) { self.done.push(turn); }
             }
             (Some("thread/settings/updated"), None) if ours => {
                 self.moved = Some(params["threadSettings"].clone());
@@ -717,6 +750,11 @@ impl Seen {
                 if item["type"] == "fileChange" && let Some(key) = change_key(params, &item["id"]) {
                     self.changes.insert(key, item["changes"].clone());
                 }
+                if method == "item/completed" && final_message(item)
+                    && let Some(turn) = self.turn.as_deref().filter(|turn| params["turnId"] == *turn)
+                {
+                    self.final_question = async_choice(turn, item);
+                }
                 if item["type"] == "agentMessage" && method == "item/completed" && self.said.len() < WORDS {
                     if !self.said.is_empty() { self.said.push_str("\n\n"); }
                     self.said.push_str(&clean(item["text"].as_str().unwrap_or(""), WORDS));
@@ -727,11 +765,13 @@ impl Seen {
     }
 }
 
-/// Only a completed, single-choice assistant question. Never turn a tool or plan into a message.
-fn async_choice(turn: &Value) -> Option<Request> {
-    let item = turn["items"].as_array()?.last()?;
-    if turn["status"] != "completed" || item["type"] != "agentMessage" || item["delivery"] != "async"
-        || item["phase"] != "final_answer" { return None; }
+fn final_message(item: &Value) -> bool {
+    item["type"] == "agentMessage" && item["phase"] == "final_answer"
+}
+
+/// Only an explicit single-choice question on the final assistant message.
+fn async_choice(turn: &str, item: &Value) -> Option<Request> {
+    if item["delivery"] != "async" { return None; }
     let [q] = item["questions"].as_array()?.as_slice() else { return None };
     if q.as_object()?.len() != 2 || q["title"].as_str()?.trim().is_empty() { return None; }
     let labels = q["options"].as_array()?;
@@ -739,7 +779,8 @@ fn async_choice(turn: &Value) -> Option<Request> {
     let options: Vec<_> = labels.iter().map(|label| json!({"label":label})).collect();
     let mut ask = question(&json!({"question":q["title"], "options":options}));
     if ask.deny.is_some() || ask.asks.options.iter().zip(labels).any(|(shown, raw)| raw != shown) { return None; }
-    ask.id = format!("async:{}:{}", turn["id"].as_str()?, item["id"].as_str()?);
+    let item_id = item["id"].as_str().filter(|id| !id.is_empty())?;
+    ask.id = format!("async:{turn}:{item_id}");
     Some(ask)
 }
 
