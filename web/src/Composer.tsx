@@ -139,7 +139,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
   }, [can]);
   // Esc twice within a second stops, as in the terminal's claude: the same as the Stop button, and only while it can be
   // pressed. An Esc that closed something isn't one of the two, nor one from the list or a dialog.
-  const stops = up && !remoteOwner && works && !state?.stopping && !box.stops && !!state?.target;
+  const stops = up && works && !state?.stopping && !box.stops && !!state?.target;
   const escaped = useRef(-Infinity);
   // (the newest, as the button has it: the listener stays from the draw where the work began, and `desk.stop` reads its
   // target and what is on its way)
@@ -312,7 +312,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
           {works && typed && other === undefined && <Tip words={box.waits || box.adding ? "Waiting for a file" : "Send when done"} keys={box.waits || box.adding ? undefined : mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !!remoteOwner || !state.target || two !== undefined || box.waits !== undefined || !!box.adding} onClick={wait}>Send when done</button></Tip>}
           {works && typed && other === undefined && <Tip words="Send now" keys="↵" also={NEW_LINE}><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
-            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={fresh} class="b sq stop" disabled={!up || !!remoteOwner || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
+            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={fresh} class="b sq stop" disabled={!stops} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
           ) : (
             <Tip key="send" words="Send" keys="↵" also={NEW_LINE}><Fresh since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh></Tip>
           )}

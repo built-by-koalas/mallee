@@ -1299,10 +1299,10 @@ impl Server {
         let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
         let host = stream.host.get().map_or("", String::as_str);
         let machine = if method == "start" { &params["machine"] } else { &params["target"]["machine"] };
-        // Only the live thread on the named host can accept plain text or an answer.
+        // Only the live thread on the named host can accept plain text, an answer or a stop.
         // The owner checks the conversation, pane and process again before delivery.
         let remote = thread.strip_prefix('@').and_then(|s| s.split_once('/')).is_some_and(|(name, _)|
-            machine == name && (method == "answer" || method == "say" && !files && !waited && params["with"].is_null()));
+            machine == name && (matches!(method, "answer" | "interrupt") || method == "say" && !files && !waited && params["with"].is_null()));
         if !remote && (method == "start" || !params["target"].is_null()) && machine != host {
             let there = machine.as_str().filter(|name| !name.is_empty()).unwrap_or("the other machine");
             return refused(&format!("Use Mallee’s terminal on {there} for this action. Nothing was sent."), "unsupported");

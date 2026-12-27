@@ -1242,7 +1242,7 @@ impl Home {
         if let Some(thread) = params["thread"].as_str() {
             params["thread"] = json!(thread.strip_prefix(&link.id("")).ok_or(Refusal::Gone)?);
         }
-        if (method == "answer" || method == "say" && !params["target"].is_null()) && params["target"]["machine"] != link.name {
+        if (matches!(method, "answer" | "interrupt") || method == "say" && !params["target"].is_null()) && params["target"]["machine"] != link.name {
             return Err(Refusal::Gone);
         }
         if method == "answer" {
@@ -1888,6 +1888,12 @@ mod tests {
         message["target"]["machine"] = json!("attic");
         assert_eq!(ask(&mut home, &mut s, 43, "say", message.clone())[0]["code"], "gone");
         assert!(box_.try_recv().is_err() && attic.try_recv().is_err());
+        assert_eq!(ask(&mut home, &mut s, 45, "interrupt", message.clone())[0]["code"], "gone");
+        assert!(box_.try_recv().is_err());
+        let stop = json!({"thread":"@box/claude:c","target":state[0]["target"]});
+        assert!(ask(&mut home, &mut s, 46, "interrupt", stop).is_empty());
+        assert_eq!(next(&box_), json!({"id":46,"method":"interrupt","params":{"thread":"claude:c","target":target}}));
+        said(&mut home, &mut s, "box", json!({"id":46,"result":true}));
         message["target"]["machine"] = json!("box");
         assert!(ask(&mut home, &mut s, 44, "say", message).is_empty());
         assert_eq!(next(&box_), json!({"id":44,"method":"say","params":{"thread":"claude:c","target":target,"text":"follow up"}}));
