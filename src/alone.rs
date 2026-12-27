@@ -1032,9 +1032,33 @@ pub(crate) fn run_for(args: &[String], person: bool) -> Result<String, String> {
         };
         return crate::removal::remove(&dir, name, stamp, include);
     }
-    let w = worktrees(&dir).into_iter().find(|w| w.name == *name).ok_or(format!("no worktree called {name}"))?;
+    let w = worktrees(&dir).into_iter().find(|w| {
+        if verb == "thread-open" && name.is_empty() { w.main } else { w.name == *name }
+    }).ok_or(format!("no worktree called {name}"))?;
     let pane = || mux::panes(&w.path).into_iter().next().ok_or(format!("{name} has no agent here"));
     match verb.as_str() {
+        "thread-open" => {
+            use std::os::unix::process::CommandExt;
+            let [agent, address] = more else { return Err(USAGE.into()) };
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            loop {
+                let panes = mux::panes(&w.path);
+                let mut matches = panes.iter().filter(|p| started_here(p, agent, address));
+                if let Some(p) = matches.next() {
+                    if matches.next().is_some() { return Err("More than one live thread matches.".into()); }
+                    if !p.conversation().is_empty() {
+                        let error = std::process::Command::new(crate::executable().map_err(|e| e.to_string())?)
+                            .current_dir(&w.path).env("MALLEE_START", "here")
+                            .args([agent.as_str(), "--here", "--thread", p.conversation()]).exec();
+                        return Err(error.to_string());
+                    }
+                }
+                if std::time::Instant::now() >= until {
+                    return Err("Started, but not ready to open. Check Machines before sending again.".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
         // Use distinct verbs so an older Mallee never interprets this as "answer the first pane".
         "inbox-answer" | "inbox-open" | "inbox-tell" => {
             let [id, args @ ..] = more else { return Err(USAGE.into()) };
@@ -1156,6 +1180,23 @@ pub fn home_dir(dir: &str) -> String {
         Some(rest) => format!("{}{rest}", std::env::var("HOME").unwrap_or_default()),
         None => dir.to_string(),
     }
+}
+
+fn started_here(p: &mux::Pane, agent: &str, address: &str) -> bool {
+    p.agent == agent && p.machine.is_empty() && p.alive != Some(false)
+        && (crate::home::named(p) == address || crate::home::unnamed(p) == address)
+}
+
+/// Open only the receipt returned by this host, even before its sidebar catches up.
+pub fn open_started(project: &str, tree: &str, agent: &str, address: &str) -> Result<std::process::Command, String> {
+    let (name, dir) = project.strip_prefix('@').and_then(|p| p.split_once('/')).ok_or("Choose a machine.")?;
+    let thread = address.strip_prefix(&format!("@{name}/")).ok_or("The returned machine changed.")?;
+    let m = hosts::target(name)?;
+    let argv = m.at().prefix();
+    let (program, options) = argv.split_first().ok_or("Choose another machine.")?;
+    let mut command = std::process::Command::new(program);
+    command.arg("-t").args(options).arg(mallee_line(&["worktree", "thread-open", dir, tree, agent, thread]));
+    Ok(command)
 }
 
 /// `mallee go <worktree>@<machine>`, alone: this terminal on that worktree's session there, through
@@ -1315,6 +1356,16 @@ pub fn opened(file: &std::path::Path, dir: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn remote_start_matches_only_the_original_agent_and_receipt() {
+        let p = crate::mux::Pane { agent: "claude".into(), id: "%2".into(), pid: 17, agent_session: "abc".into(), ..Default::default() };
+        assert!(super::started_here(&p, "claude", "pane:17:%2"));
+        assert!(super::started_here(&p, "claude", "claude:abc"));
+        assert!(!super::started_here(&p, "claude", "pane:16:%2"));
+        assert!(!super::started_here(&p, "codex", "pane:17:%2"));
+        assert!(super::open_started("@box//project", "", "claude", "@other/claude:abc").is_err());
+    }
+
     #[test]
     fn a_stale_done_hook_does_not_hide_a_working_screen() {
         let pane = crate::mux::Pane { agent: "codex".into(), state: "done".into(), title: "⠇ running".into(), ..Default::default() };

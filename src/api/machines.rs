@@ -153,8 +153,8 @@ pub(super) fn read(
         } else {
             host.since.or(probe.since)
         };
-        if !m.worktrees.is_empty() {
-            host.projects.push(root.into());
+        if let Some(main) = m.worktrees.iter().find(|w| w.main) {
+            host.projects.push(main.path.clone());
         }
         for tree in &m.worktrees {
             for w in &tree.windows {
