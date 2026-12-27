@@ -80,6 +80,7 @@ def stands(home: Path) -> None:
         (real / name).chmod(0o700)
         (bin_ / name).write_text(f"""#!/bin/sh
 case " $* " in *" stdio "*|*" acp "*|*" app-server "*|*" --version "*) exec "{real / name}" "$@";; esac
+printf '%s\\n' "$@" > "$HOME/{name}-terminal-argv"
 printf '%s own terminal, a stand-in\\n\\n%b\\n' {name} '{screen.replace(chr(10), chr(92) + "n")}'
 exec sleep 600
 """)
@@ -341,7 +342,21 @@ def play(agent: str, browser) -> list[str]:
         time.sleep(2)
         picture("terminal-answered", screen())
 
-        # its own terminal and back
+        # Codex attaches an interactive client to the existing app-server.
+        if agent == "codex":
+            native = tui_terminal.Terminal(home, "native", cwd=repo, binary=BIN, args=("sub", "terminal", "till"))
+            try:
+                picture("terminal-own", native.expect("codex own terminal, a stand-in"))
+                args = (home / "codex-terminal-argv").read_text().splitlines()
+                assert "--remote" in args and args[args.index("--remote") + 1].startswith("unix://"), args
+                assert initial["session"] in args, args
+            finally:
+                native.tmux("kill-session", "-t", "=native")
+            [back] = json.loads(mallee("sub", "list", "--json"))
+            assert (back["session"], back["id"]) == (initial["session"], initial["id"]), back
+            return said
+
+        # the ACP agents switch from their protocol to a native pane and back
         mallee("sub", "terminal", "till")
         time.sleep(4)
         assert len(json.loads(mallee("sub", "list", "--json"))) == 1
@@ -360,9 +375,6 @@ def play(agent: str, browser) -> list[str]:
         picture("terminal-back", screen())
         assert not own(), "its terminal is still there"
         assert '"w-' in (listed := mallee("sub", "list", "--json")) or "sw-" in listed, listed
-        if agent == "codex":
-            [back] = json.loads(listed)
-            assert back["session"] == initial["session"] and back["id"] == initial["id"], back
         assert "ended ·" not in (shown := t.tmux("capture-pane", "-pt", "look")), shown
     finally:
         subprocess.run(["tmux", "-S", str(root / "mux"), "kill-server"], env=env, capture_output=True, timeout=10)
