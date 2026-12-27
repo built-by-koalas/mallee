@@ -709,7 +709,10 @@ fn change_key(params: &Value, item: &Value) -> Option<(String, String)> {
 }
 
 fn failure(turn: &Value) -> Option<String> {
-    (turn["status"] == "failed").then(|| clean(turn["error"]["message"].as_str().unwrap_or("the turn failed"), 400))
+    (turn["status"] == "failed").then(|| match turn["error"]["message"].as_str() {
+        Some("workspace routing discovery failed") => "Codex workspace unavailable. Check connection and retry.".into(),
+        message => clean(message.unwrap_or("the turn failed"), 400),
+    })
 }
 
 fn known(r: &Value) -> bool {

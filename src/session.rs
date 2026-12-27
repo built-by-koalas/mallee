@@ -3487,6 +3487,9 @@ impl Session {
         if !state.closed.is_empty() && state.closed != self.state.closed {
             self.note = state.closed.clone();
             self.dirty = true;
+        } else if state.closed.is_empty() && !self.state.closed.is_empty() && self.note == self.state.closed {
+            self.note.clear();
+            self.dirty = true;
         }
         if !state.mode.is_empty() && state.mode != self.mode {
             self.mode = state.mode.clone();
@@ -5431,6 +5434,21 @@ mod tests {
         assert!(!s.unfinished(), "the main agent's own turn goes on without mallee");
         s.tabs[1].state = "working";
         assert!(s.unfinished(), "a sub at work reports here");
+    }
+
+    #[test]
+    fn a_recovered_turn_clears_only_its_own_failure_note() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = Session::new("/x".into(), "codex".into(), Default::default(), tx, rx);
+        let failed = || super::WindowState { closed: "It failed: Codex workspace unavailable".into(), ..Default::default() };
+        s.see(failed());
+        assert_eq!(s.note, failed().closed);
+        s.see(Default::default());
+        assert!(s.note.is_empty());
+        s.see(failed());
+        s.note = "Draft saved".into();
+        s.see(Default::default());
+        assert_eq!(s.note, "Draft saved");
     }
 
     #[test]

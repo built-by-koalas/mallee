@@ -884,3 +884,18 @@ fn native_fork_keeps_the_requested_service_tier() {
     assert_eq!(request["params"]["threadId"], "th-1");
     assert_eq!(request["params"]["serviceTier"], "priority");
 }
+
+#[test]
+fn workspace_routing_failure_clears_on_the_next_turn() {
+    let mut seen = Seen { thread: Some("thread".into()), ..Default::default() };
+    let error = json!({"message":"workspace routing discovery failed"});
+    seen.take(json!({"method":"error","params":{"threadId":"thread","willRetry":true,"error":error}}));
+    assert!(seen.failed.is_none());
+    let line = json!({"method":"turn/completed","params":{"threadId":"thread",
+        "turn":{"id":"one","status":"failed","error":error}}});
+    seen.take(line.clone());
+    assert!(seen.failed.as_deref().unwrap().contains("Check connection"));
+    assert_eq!(events(Path::new("."), &line), [Event::Ended { failed: seen.failed.clone() }]);
+    seen.take(json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"two"}}}));
+    assert!(seen.failed.is_none());
+}
