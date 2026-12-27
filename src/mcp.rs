@@ -183,12 +183,36 @@ fn respond(line: &str, manage: bool, machines: bool) -> Option<Value> {
     Some(a)
 }
 
+fn manage_usage(tool: &Value) -> String {
+    let schema = &tool["inputSchema"];
+    let required = schema["required"].as_array().unwrap();
+    let mut usage = tool["name"].as_str().unwrap().to_owned();
+    for key in required {
+        usage.push(' ');
+        usage.push_str(key.as_str().unwrap());
+    }
+    for key in schema["properties"].as_object().unwrap().keys() {
+        if !required.iter().any(|k| k == key.as_str())
+            && !matches!(key.as_str(), "machine" | "checkout" | "in_tree")
+        {
+            usage.push_str(&format!(" [{key}]"));
+        }
+    }
+    usage
+}
+
 /// One management action from the CLI. Same scope, validation and receipts as MCP.
 pub fn cli(args: &[String]) -> Result<(), String> {
     if args.is_empty() || args == ["--help"] {
         println!("mallee manage <action> [JSON or - for stdin]");
+        println!("JSON keys are required unless shown in [brackets]. Values are strings.");
+        println!("Shared options for actions other than machine_*");
+        println!("  Pass machine and checkout together on every remote call. Omit both locally.");
+        println!("  Use in_tree to select a worktree by path, branch or name on either host.");
+        println!(r#"  mallee manage git_status '{{"machine":"dev","checkout":"~/src/shop","in_tree":"feature"}}'"#);
+        println!();
         for tool in manage::tools(true) {
-            println!("{} {}  {}", tool["name"].as_str().unwrap(), tool["inputSchema"]["required"], tool["description"].as_str().unwrap());
+            println!("{}  {}", manage_usage(&tool), tool["description"].as_str().unwrap());
         }
         return Ok(());
     }
@@ -221,6 +245,15 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manage_help_shows_action_keys() {
+        let usage = |name: &str| manage_usage(&manage::tools(true).find(|t| t["name"] == name).unwrap());
+        assert_eq!(usage("worktree_new"), "worktree_new branch [from]");
+        assert_eq!(usage("machine_list"), "machine_list");
+        assert_eq!(usage("machine_projects"), "machine_projects machine");
+        assert_eq!(usage("machine_pass"), "machine_pass from_machine from_checkout helper to_machine to_checkout destination [note]");
+    }
 
     #[test]
     fn management_requires_explicit_opt_in() {
