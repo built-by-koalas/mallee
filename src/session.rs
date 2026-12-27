@@ -693,11 +693,21 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
 // says last, just above its prompt (between the last two rules), is that it was interrupted.
 pub(crate) fn claude_interrupted(screen: &str) -> bool {
     let mut rules = 0;
-    for line in screen.lines().rev().map(str::trim).filter(|l| !l.is_empty()).take(14) {
+    let mut lines = screen.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    for _ in 0..14 {
+        let Some(line) = lines.next() else { return false };
         if line.starts_with('─') {
             rules += 1;
         } else if rules == 2 {
-            return line.contains("Interrupted · What should Claude do instead?");
+            if line.contains("Interrupted · What should Claude do instead?") { return true; }
+            // Claude 2.1.358 leaves the numbered preview below a rejected Write.
+            let mut row = line;
+            while row.split_whitespace().next().is_some_and(|n| n.parse::<u32>().is_ok()) {
+                let Some(next) = lines.next() else { return false };
+                row = next;
+            }
+            let Some(path) = row.strip_prefix('⎿').and_then(|s| s.trim_start().strip_prefix("Rejected write to ")) else { return false };
+            return !path.is_empty() && lines.next().is_some_and(|call| call == format!("⏺ Write({path})"));
         }
     }
     false
@@ -5701,6 +5711,10 @@ mod tests {
         assert!(!claude_interrupted(&asked_again), "an interruption before the last turn: not this one's");
         let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");
         assert!(!claude_interrupted(&working));
+        let rejected = format!("⏺ Write(notes.txt)\n  ⎿  Rejected write to notes.txt\n      1 hello\n      2 world\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on · ← 4 agents\n");
+        assert!(stopped_short("claude", &rejected));
+        assert!(!stopped_short("claude", &rejected.replace("Write(notes.txt)", "Write(other.txt)")));
+        assert!(!stopped_short("claude", &rejected.replace("2 world", "✻ Thinking…")));
     }
 
     #[test]
