@@ -6,7 +6,7 @@ use serde::Serialize;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
-    Connect,
+    Connect { #[serde(default)] remote: bool },
     Request {
         method: Call,
         #[serde(default)]
@@ -41,7 +41,7 @@ impl Drop for Desk {
 }
 
 impl Desk {
-    fn open(root: &std::path::Path) -> Result<Self, String> {
+    fn open(root: &std::path::Path, remote: bool) -> Result<Self, String> {
         // Share retry keys and thread ownership across connections to this host.
         static SERVER: OnceLock<Result<Arc<Server>, String>> = OnceLock::new();
         let server = SERVER
@@ -70,7 +70,7 @@ impl Desk {
             events,
         };
         std::thread::spawn(move || {
-            hear_with(&stream, out, &name, &server.words, send, true);
+            hear_with(&stream, out, &name, &server.words, send, true, remote);
             server.gone(&name, &stream);
             ended(&mut child);
             server.ending.lock().unwrap().remove(&name);
@@ -93,11 +93,11 @@ pub(crate) fn execute(
     slot: &mut Option<Desk>,
     action: Action,
 ) -> Result<Value, String> {
-    if matches!(action, Action::Connect) {
+    if let Action::Connect { remote } = action {
         if slot.is_some() {
             return Err("Session already open".into());
         }
-        let d = Desk::open(root)?;
+        let d = Desk::open(root, remote)?;
         let hello = d.next(10000)?.ok_or("Session startup timed out")?;
         if hello["event"] != "hello" {
             return Err("Session did not start".into());

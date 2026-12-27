@@ -51,7 +51,7 @@ fn send(mut message: Begin, images: Vec<String>) -> Result<String, String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::Read;
     let mut backend = Backend::everywhere()?;
-    backend.execute(Command::Desk { action: Desk::Connect })?;
+    backend.execute(Command::Desk { action: Desk::Connect { remote: false } })?;
     for _ in 0..40 {
         if let Reply::Desk(event) = backend.execute(Command::Desk { action: Desk::Next { wait_ms: 250 } })?
             && event["event"] == "home"

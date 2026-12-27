@@ -1238,6 +1238,13 @@ impl Home {
         if let Some(thread) = params["thread"].as_str() {
             params["thread"] = json!(thread.strip_prefix(&link.id("")).ok_or(Refusal::Gone)?);
         }
+        if method == "answer" {
+            if params["target"]["machine"] != link.name { return Err(Refusal::Gone); }
+            if let Some(machine) = params.get_mut("question").and_then(|q| q.get_mut("machine")) {
+                if *machine != link.name { return Err(Refusal::Changed); }
+                *machine = json!(link.calls);
+            }
+        }
         if params["target"].get("machine").is_some_and(|m| *m == json!(link.name)) { params["target"]["machine"] = json!(link.calls); }
         link.send(&json!({"id": id, "method": method, "params": params}))?;
         self.phone.asked.push(Asked { machine: machine.into(), id: id.clone(), open: None, dropped: false, stray: false });
@@ -1871,6 +1878,12 @@ mod tests {
         assert!(box_.try_recv().is_err() && attic.try_recv().is_err());
         assert!(ask(&mut home, &mut s, 4, "answer", json!({"thread": "@box/claude:c", "target": state[0]["target"], "n": [1]})).is_empty());
         assert_eq!(next(&box_), json!({"id": 4, "method": "answer", "params": {"thread": "claude:c", "target": target, "n": [1]}}));
+        let mut answer = json!({"thread":"@box/claude:c","target":state[0]["target"],"question":{"machine":"attic"},"n":[1]});
+        assert_eq!(ask(&mut home, &mut s, 41, "answer", answer.clone())[0]["code"], "changed");
+        answer["question"]["machine"] = json!("box");
+        assert!(ask(&mut home, &mut s, 42, "answer", answer).is_empty());
+        assert_eq!(next(&box_)["params"]["question"]["machine"], "box.local");
+        said(&mut home, &mut s, "box", json!({"id":42,"result":true}));
         // refused there: the phone hears why, and the thread open before stays
         ask(&mut home, &mut s, 5, "open", json!({"thread": "@attic/claude:x"}));
         assert_eq!(said(&mut home, &mut s, "attic", json!({"id": 5, "error": "no", "code": "gone"}))[0]["code"], "gone");

@@ -1291,7 +1291,8 @@ impl Server {
         let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
         let host = stream.host.get().map_or("", String::as_str);
         let machine = if method == "start" { &params["machine"] } else { &params["target"]["machine"] };
-        if (method == "start" || !params["target"].is_null()) && machine != host {
+        // Remote answers are checked against this stream's live card, then again by its owner.
+        if !(method == "answer" && thread.starts_with('@')) && (method == "start" || !params["target"].is_null()) && machine != host {
             return refused("That is on another machine. Use Mallee in a terminal for it. Nothing was sent.", "unsupported");
         }
         let rest = |thread: Option<&str>| Some(Rest { key: key.into(), text: p["text"].as_str().unwrap_or("").into(), thread: thread.map(Into::into) });
@@ -1479,6 +1480,14 @@ impl Server {
     /// An answer goes only to the thread this window has open: in the inbox one opens after the other.
     fn may_answer(&self, stream: &Stream, thread: &str, p: &Value) -> Result<(), Value> {
         let (open, shown) = stream.asks.lock().unwrap().clone();
+        let host = stream.host.get().map_or("", String::as_str);
+        if thread.starts_with('@') {
+            let machine = thread.strip_prefix('@').and_then(|id| id.split_once('/')).map(|(m, _)| m);
+            if machine.is_none_or(|m| m.is_empty() || m == host || shown["machine"] != m || p["target"]["machine"] != m)
+                || open.as_deref() != Some(thread) || !crate::api::side::enabled() {
+                return Err(refused("The remote question changed. Open it again.", "changed"));
+            }
+        }
         answers(if open.is_some_and(|open| self.same(&open, thread)) { &shown } else { &Value::Null }, p)
     }
 
@@ -1753,10 +1762,10 @@ fn layout_told(source: &str, write: &str) -> Value {
 
 /// All the child says, until it ends or nobody takes it.
 fn hear(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>) {
-    hear_with(stream, out, name, words, send, false)
+    hear_with(stream, out, name, words, send, false, true)
 }
 
-fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>, headless: bool) {
+fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: mpsc::SyncSender<String>, headless: bool, remote: bool) {
     let send = Arc::new(send);
     // An API caller waiting for a reply cannot drain its own queue. Disconnect on overflow.
     let offer = |line| if headless { send.try_send(line).is_ok() } else { send.send(line).is_ok() };
@@ -1781,8 +1790,8 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
             let mut hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
             hello["layout"] = current_layout();
-            // Keep the classic layout and headless desk scoped to this host.
-            let local = headless || hello["layout"]["new_layout"] != true;
+            // A standalone client must explicitly request configured machines.
+            let local = !remote || hello["layout"]["new_layout"] != true;
             if !offer(hello.to_string()) || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": local, "changes": true, "marks": true}})) { return; }
             continue;
         }

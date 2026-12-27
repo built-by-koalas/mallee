@@ -257,6 +257,14 @@ For Canvas and Chat, use the `workspace.mode` action. Its target is the other mo
 
 After Begin returns a thread that appears in the same checkout's sidebar, send `pane_action` with `{"action":"began","id":"draft-tab-id","thread":{"agent":"claude","id":"example","cwd":"/work/shop"}}`. This replaces only the submitted Begin tab, even if another tab has focus. A repeat never duplicates the thread. For a different checkout close the draft in the original checkout and open the returned conversation in its own checkout.
 
+### Approvals on configured machines
+
+In New layout, use `{"op":"desk","action":{"op":"connect","remote":true}}` to include configured machines. Omit `remote` for a local connection. The browser already connects to these machines. Open the exact thread address from the home event, including its `@machine/` prefix. Use that address for the answer. Display the machine, directory, agent, full operation and options from the same live state.
+
+The owning Mallee instance rechecks the target and pending request. A disconnected or stale card must be reopened. If delivery is uncertain, wait for the new state before offering another choice. Never replay an approval against a different host or a second question. This route only permits an answer, with no general permission to send commands or start agents on the other machine.
+
+Use `state.asks` for requests including commands, edits, access grants, folder trust and questions. Show the scope of each choice. An incomplete permission can only be declined when a deny option is supplied. Plan approval requires its reviewed version. Codex startup hooks use their own local review flow. See [the two-host test](../tests/remote_approval.py).
+
 ### Claude folder trust
 
 A managed local Claude session can ask for trust before it has a transcript. Connect the desk, wait for `home`, open the returned thread with `desk.request` method `open`, and read `desk.next` until the matching `state` has `asks`. Show the exact folder, warning and options. Require a complete question with a request ID and an explicit choice and confirmation.

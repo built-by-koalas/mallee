@@ -461,7 +461,7 @@ while [ "$1" = -o ]; do shift 2; done
 target=$1; shift; [ "$1" = -- ] && shift
 case $target in
 box) [ -e {root}/box-away ] && {{ echo "no route to host" >&2; exit 255; }}
-  exec env HOME={box} XDG_CONFIG_HOME={box}/config XDG_DATA_HOME={box}/data MALLEE_MUX_TMUX_SOCKET={box}/private.sock TMUX_TMPDIR={box} PATH={box}/bin:$PATH sh -c "cd {box}; $*";;
+  exec env HOME={box} XDG_CONFIG_HOME={box}/config XDG_DATA_HOME={box}/data MALLEE_MUX_TMUX_SOCKET={box}/private.sock TMUX_TMPDIR={box} PATH="{box}/bin:$PATH" sh -c "cd {box}; $*";;
 old) echo '{{"connect":1,"koala":1,"sessions":true}}'; exec cat >/dev/null;;
 *) sleep 1; echo "no route to host" >&2; exit 255;;
 esac

@@ -520,7 +520,7 @@ fn deliver(mut message: Say) -> Result<(), String> {
         params: serde_json::Map::from_iter([("thread".into(), serde_json::Value::String(address.clone()))]),
         key: None,
     };
-    backend.execute(Command::Desk { action: Desk::Connect })?;
+    backend.execute(Command::Desk { action: Desk::Connect { remote: false } })?;
     let mut opened = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(12);
     while std::time::Instant::now() < deadline {
