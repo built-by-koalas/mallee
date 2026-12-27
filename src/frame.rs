@@ -563,7 +563,7 @@ impl App {
                     begin::Destination::Remote(Err(e)) => self.session.note = format!("Started. Check Machines before retrying. {e}"),
                     begin::Destination::Local(t) => {
                         if t.cwd != self.checkout().to_string_lossy()
-                            || !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
+                            || self.frame_head(&t).is_none()
                         {
                             let target = crate::ThreadTarget { id: t.id, agent: Some(t.agent) };
                             self.open_checkout_at(t.cwd.into(), Some(target), None);
@@ -595,9 +595,9 @@ impl App {
                 && let Some(Tab::Thread(t)) = current(&data.panes.left)
                 && self.frame.observed_thread.as_ref() != Some(t)
                 && self.session.starting.is_none()
-                && self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
+                && let Some(head) = self.frame_head(t).cloned()
             {
-                self.take_up(&t.id, false);
+                self.take_up_head(head, false);
             }
             if left_changed && matches!(current(&data.panes.left), Some(Tab::Chooser)) {
                 self.frame.choose = 0;
@@ -935,9 +935,10 @@ impl App {
                     self.frame.picker = None;
                     let here = self.session.conv.as_ref().is_some_and(|c| c.id == t.id && c.agent == t.agent && c.cwd == t.cwd);
                     if t.cwd != self.checkout().to_string_lossy() || self.session.root != self.checkout()
-                        || !here && !self.session.heads.iter().any(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
+                        || !here && self.frame_head(t).is_none()
                     {
-                        self.open_checkout(t.cwd.clone().into(), Some(t.id.clone()));
+                        let target = crate::ThreadTarget { id: t.id.clone(), agent: Some(t.agent.clone()) };
+                        self.open_checkout_at(t.cwd.clone().into(), Some(target), None);
                         return;
                     }
                     if self.frame.observed_thread.as_ref() != Some(t) {
@@ -1008,6 +1009,9 @@ impl App {
                 }
             }
         }
+    }
+    fn frame_head(&self, t: &mallee::api::ThreadKey) -> Option<&crate::ConversationHead> {
+        self.session.heads.iter().find(|h| h.id == t.id && h.agent == t.agent && h.cwd == t.cwd)
     }
     fn fresh_composer(&self) -> bool {
         self.session.home() && self.session.conv.is_none() && self.frame.observed_thread.is_none()
@@ -2232,6 +2236,19 @@ fn frame_chat_dismisses_legacy_sidebar() {
         assert!(!text.contains("PROJECTS") && text.contains("Message codex"), "{text}");
         assert!(app.left_at.is_none());
     }
+}
+
+#[test]
+fn a_copied_thread_stays_in_the_selected_checkout() {
+    let mut app = crate::sizes::app("thread");
+    let copy = |cwd: &str| mallee::session::head(crate::Conversation {
+        id: "same".into(), agent: "claude", cwd: cwd.into(), ..Default::default()
+    }, &[]);
+    app.session.heads = vec![copy("/first"), copy("/second")];
+    let mut key = mallee::api::ThreadKey { agent: "claude".into(), id: "same".into(), cwd: "/second".into() };
+    assert_eq!(app.frame_head(&key).unwrap().cwd, "/second");
+    key.agent = "codex".into();
+    assert!(app.frame_head(&key).is_none());
 }
 
 #[test]

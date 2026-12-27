@@ -2892,6 +2892,10 @@ impl App {
         let Some(h) = self.session.heads.iter().find(|h| h.id == id).cloned() else {
             return self.session.note = "That thread is no longer available".into();
         };
+        self.take_up_head(h, hand_to_mine);
+    }
+
+    fn take_up_head(&mut self, h: ConversationHead, hand_to_mine: bool) {
         if self.overlay == Overlay::Timeline { self.close_filter(); }
         if hand_to_mine && h.agent == self.session.agent {
             return self.session.note = format!("it is {}'s already: enter takes it up", h.agent);
