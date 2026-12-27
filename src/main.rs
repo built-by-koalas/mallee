@@ -17,6 +17,7 @@ mod ask_card;
 mod browser;
 mod cut;
 mod factory_cli;
+mod routine;
 mod frame;
 mod grid;
 mod hosted;
@@ -8333,7 +8334,7 @@ mallee [agent] [--here] [--model <m>] [--effort <e>] [--say <words>]  ·  mallee
                      mallee queue [--build <profile>] -- <command…>  ·  mallee queue list  ·  mallee queue cancel <waiting-id>\n\
                      mallee storage [clean [--apply <preview-id>]]\n\
                      mallee run <name> [--wait | --ready <text>] -- <command…>  ·  mallee jobs [--all] [--json] [stop|clear|history <name>]  ·  mallee logs <name> [--lines N]  ·  mallee wait <name> [--timeout s]\n\
-                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee apps <list|inspect|install|update|remove> …  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
+                     mallee sub <start|wait|ask|answer|read|list|rename|stop> …  ·  mallee thread <list|search|show|resume|why|fork> …  ·  mallee mcp  ·  mallee memory <list|add|rm|suggest> …  ·  mallee apps <list|inspect|install|update|remove> …  ·  mallee routine --help  ·  mallee factory <list|preview|start|show|answer|stop> …  ·  mallee popup [list | new <name> | open <name>]  ·  mallee notes [list|read|write|patch|search|history|revert|comment] …  ·  mallee design [list|path|shot|comments|reply] …  ·  mallee agents [--json]  ·  mallee go <worktree>@<machine>  ·  mallee stop\n\
                      mallee context [connect [machine] | list [words…] | show machine key | open machine key | pull machine key --with-files | refresh | disconnect [machine]]\n\
                      mallee machine [list | add <name> <ssh-target> | check <name> | map <name> <folder> | unmap <name>]\n\
                      mallee worktree rename [<worktree>] <display-name|--clear>  ·  mallee worktree new <branch> [--from <base>]  ·  mallee worktree prefix [<prefix> | --clear]  ·  mallee worktrees [--json] [<dir>]  ·  mallee connect [<dir> | --koala [--new | --sessions]]  ·  mallee web [<thread> | stop] [--no-open]  ·  mallee stack [show|new <name>|go <branch>|restack] [--json]  ·  mallee projects [--json]  ·  mallee usage [--days N] [--by …] [--ask] [--json]  ·  mallee env <show|up|down|rm|shell|host …> [-C <worktree>]\n\
@@ -8911,6 +8912,7 @@ fn run() -> Result<(), String> {
     if all.as_slice() == ["api", "--rpc"] { return mallee::api::rpc::stdio(); }
     if all.as_slice() == ["api"] { return mallee::api::stdio(); }
     if all.first().is_some_and(|a| a == "apps") { return mallee::apps::run(&all); }
+    if all.first().is_some_and(|a| a == "routine") { return routine::run(&all); }
     if all.first().is_some_and(|a| a == "factory") {
         return factory_cli::run(&all);
     }

@@ -45,7 +45,7 @@ enum Does {
 }
 
 #[derive(Args)]
-struct What {
+pub(crate) struct What {
     workflow: String,
     #[arg(long, default_value = "")]
     goal: String,
@@ -71,7 +71,7 @@ struct What {
 }
 
 impl What {
-    fn preview(self, dir: &Path) -> Result<Preview, String> {
+    pub(crate) fn preview(self, dir: &Path) -> Result<Preview, String> {
         let all = factory::list(dir)?.workflows;
         // A name can be both on the base and changed here: what is on the base can start.
         let w = all.iter().find(|w| w.id == self.workflow && w.origin != Origin::Draft).or_else(|| all.iter().find(|w| w.id == self.workflow))
