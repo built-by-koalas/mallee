@@ -530,27 +530,19 @@ Object.assign(rules, {
 });
 
 Object.assign(rules, {
-  async "a tall edit gets no yes before it is let out, though its change stands there"() {
-    for (const name of ["A tall edit shown whole", "A longer edit"]) {
-      const p = await open(name);
-      await p.locator(".q-change").waitFor();
-      await p.locator(".q-why", { hasText: "To this edit you can only say no here." }).waitFor();
-      assert.deepEqual(await p.locator(".q-option input").evaluateAll((all) => all.map((e) => e.disabled)), [true, true, false]);
-    }
-  },
   async "a tall edit gets a yes for this once with all of its change beside it, and none while it is folded or not scrolled through"() {
     const shut = (p) => p.locator(".q-option input").evaluateAll((all) => all.map((e) => e.disabled));
-    let p = await open("A tall edit shown whole", { viewport: { width: 390, height: 844 } }, "&tall");
+    let p = await open("A tall edit shown whole", { viewport: { width: 390, height: 844 } });
     const all = await p.locator(".q-change").innerText();
     for (const part of ["src/tillU+200B.ts", "In every place", "Takes out", "const U+2066total = 0;", "Puts in", "const total = 1;U+202E", "x".repeat(300), "ends with a new line"]) assert.ok(all.replace(/\n(?=U\+)/g, "").includes(part), part);
     assert.doesNotMatch(all, /[\u200b\u2066\u202e]/, "a sign that can't be seen is shown as one, in the path, the old and the new");
     assert.equal(await p.locator(".q-change pre").evaluateAll((all) => all.some((e) => e.scrollWidth > e.clientWidth)), false);
     assert.deepEqual(await shut(p), [false, true, false]);
     await p.locator(".q-why", { hasText: "allow this one edit" }).waitFor();
-    p = await open("An edit of blanks only", {}, "&tall");
+    p = await open("An edit of blanks only", {});
     await p.locator(".q-only", { hasText: "Only spaces, tabs or line ends change. That can still change what it does." }).waitFor();
     assert.deepEqual(await p.locator(".q-change pre").evaluateAll((all) => all.map((e) => e.textContent)), ["→\tadd();\nrun \\", "    add();\nrun \\·"]);
-    p = await open("A longer edit", {}, "&tall");
+    p = await open("A longer edit", {});
     assert.deepEqual(await shut(p), [true, true, false]);
     await p.waitForTimeout(400);
     await p.locator(".q-change button", { hasText: "Show the whole change" }).click();
@@ -566,7 +558,7 @@ Object.assign(rules, {
     await send(p).click();
     await p.locator(".q-sent").waitFor();
     assert.deepEqual(await answers(p), [{ to: "r36", n: [1] }]);
-    p = await open("A file written anew", {}, "&tall");
+    p = await open("A file written anew", {});
     assert.match(await p.locator(".q-change").innerText(), /Writes the whole file anew[^]*Nothing/);
   },
   async "a question that is held says why nothing can be sent before anyone presses, and opens as it is let go"() {
@@ -585,13 +577,13 @@ Object.assign(rules, {
 
 Object.assign(rules, {
   async "an edit whose change only comes or goes is the same question: a no stays, and an answer stays given"() {
-    let p = await open("An edit whose change comes late", {}, "&tall");
+    let p = await open("An edit whose change comes late", {});
     await p.waitForTimeout(STILL);
     await option(p, "No").click();
     await p.locator(".q-change").waitFor();
     assert.equal(await p.locator(".q-noted").count(), 0);
     assert.equal(await p.evaluate(() => document.activeElement?.matches(".q-option input:checked")), true, "the keyboard is where it was");
-    p = await open("A change that goes before the answer", {}, "&tall");
+    p = await open("A change that goes before the answer", {});
     await p.waitForTimeout(STILL);
     await option(p, "Yes").click();
     assert.equal(await picked(p), 1);
@@ -602,7 +594,7 @@ Object.assign(rules, {
     await option(p, "No").click();
     assert.equal(await picked(p), 1);
     assert.equal(await p.locator(".q-noted").count(), 0);
-    p = await open("An edit whose change goes", {}, "&tall");
+    p = await open("An edit whose change goes", {});
     await p.waitForTimeout(STILL);
     await option(p, "Yes").click();
     await send(p).click();

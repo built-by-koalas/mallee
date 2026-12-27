@@ -263,7 +263,7 @@ In New layout, use `{"op":"desk","action":{"op":"connect","remote":true}}` to in
 
 The owning Mallee instance rechecks the target and pending request. A disconnected or stale card must be reopened. If delivery is uncertain, wait for the new state before offering another choice. Never replay an approval against a different host or a second question. This route only permits an answer, with no general permission to send commands or start agents on the other machine.
 
-Use `state.asks` for requests including commands, edits, access grants, folder trust and questions. Show the scope of each choice. An incomplete permission can only be declined when a deny option is supplied. Plan approval requires its reviewed version. Codex startup hooks use their own local review flow. See [the two-host test](../tests/remote_approval.py).
+Use `state.asks` for requests including commands, edits, access grants, folder trust and questions. Show the scope of each choice. For a clipped file edit with a complete `change`, show its full path and contents before offering `once`. Return the entire unchanged question including `change`. For other incomplete permissions offer only `deny` when supplied. Plan approval requires its reviewed version. Codex startup hooks use their own local review flow. See [the two-host test](../tests/remote_approval.py).
 
 ### Claude folder trust
 

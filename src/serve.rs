@@ -677,12 +677,12 @@ fn read_answer(mut question: Asks, shown: &Value, p: &Value) -> Result<(Asks, cr
     Ok((question, reply))
 }
 
-/// A yes to an edit taller than its window, from anywhere but its own screen: the phone, the browser, another computer. Off
-/// until somebody has seen a real claude's tall box beside the card. To let it out: true here, and `allows.tall` in web/src/question.ts.
-pub(crate) const TALL_YES: bool = false;
-
-/// The change such a yes is for, by its id. None: only a no can go.
-fn tall_yes(may: bool, question: &Value) -> Option<&str> { question["change"]["id"].as_str().filter(|_| may) }
+/// Only the exact one-time choice for a complete, separately displayed change.
+pub(crate) fn tall_yes(once: bool, question: &Value) -> Option<&str> {
+    question["change"]["id"].as_str().filter(|id| once && !id.is_empty()
+        && question["command"].is_null() && question["deny"].is_u64()
+        && question["kind"] == "permission" && question["plan"] != true && question["no_plan"] != false)
+}
 
 fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     let text = |k: &str| p[k].as_str().filter(|t| !t.trim().is_empty());
@@ -809,7 +809,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
                 // an edit taller than its window, by the change that was shown whole, and only for this once
                 if !p["question"]["change"].is_null() && p["question"]["change"] != shown["change"] { return Err(Refusal::Changed); }
                 let once = matches!(&reply, crate::asks::Reply::Choices(ns) if ns.iter().map(|&n| json!(n)).eq([shown["once"].clone()]));
-                let change = tall_yes(TALL_YES && once, &p["question"]);
+                let change = tall_yes(once && p["question"]["change"] == shown["change"], &shown);
                 if shown["kind"] == "permission" && shown["whole"] != true && !refuses && change.is_none() { return Err("Answer this on its machine: the whole request is shown there.".into()); }
                 let said = s.phone_answer(&expected, reply, request, &shown, change, refuses).map_err(|e| if e == crate::asks::ANSWERED { Refusal::Answered(e) } else { e.into() });
                 return if said? { Ok(json!(true)) } else { Err(Refusal::Changed) };
@@ -976,9 +976,12 @@ mod tests {
     }
 
     #[test]
-    fn a_tall_edit_gets_no_yes_from_elsewhere_until_it_is_let_out() {
-        let question = json!({"change": {"id": "c1"}});
-        assert_eq!((tall_yes(TALL_YES, &question), tall_yes(true, &question), tall_yes(true, &json!({}))), (None, Some("c1"), None));
+    fn a_tall_edit_needs_a_distinct_change_and_a_one_time_choice() {
+        let mut q = json!({"kind":"permission","deny":3,"change":{"id":"c1"}});
+        assert_eq!(tall_yes(true, &q), Some("c1"));
+        assert_eq!(tall_yes(false, &q), None);
+        q["command"] = json!("also a command");
+        assert_eq!(tall_yes(true, &q), None);
     }
 
     /// In a process with a tmux server of its own: a message is said only to a terminal that runs.

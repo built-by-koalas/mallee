@@ -6,7 +6,7 @@ import type { ComponentChildren } from "preact";
 import type { Link } from "../link.ts";
 import { Logo } from "../Marks.tsx";
 import { IN_OUT, move, useOpening } from "../motion.ts";
-import { allows, blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks } from "../question.ts";
+import { blanks, changeOf, drawable, mayBePlan, offer, ONLY_BLANKS, onlyBlanks } from "../question.ts";
 import type { OpenState, Question, ThreadId } from "../wire.ts";
 import { answeredAt, flies, folds, leaves, meets, open, params, pick, reply, settles, stands, told, touched, write, type Draft, type Note } from "./answer.ts";
 import { ours, spoken, title, who } from "./aloud.ts";
@@ -34,7 +34,6 @@ export interface QuestionProps {
   inbox?: { more: boolean; there: ComponentChildren; sent: (says: string, last: boolean) => void };
 }
 
-if (import.meta.env.DEV && new URLSearchParams(location.search).has("tall")) allows.tall = true;
 /** So long a new question takes no choice: a click meant for what stood there before must not land on an answer. */
 const OPENS = 300;
 /** What answers: a choice, one's own words, a Send. Only this is held so long: what shows or leads somewhere is taken at once. */
@@ -399,7 +398,7 @@ function Card({ thread, state, question, ask, up, inbox, onPlan, now: d, inside,
           </div>
         ) : (
           <>
-            {folded && (!edit || allows.tall || q.whole === true) ? <p class="q-why">Read all of the {edit ? "change" : "command"} first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
+            {folded ? <p class="q-why">Read all of the {edit ? "change" : "command"} first. {q.deny !== undefined ? "Until then you can only say no." : ""}</p>
               : mayBePlan(q) ? <p class="q-why">This may approve a plan, so here you can only say no. That can change within a few seconds. If it stays so, open this thread in mallee in the terminal.</p>
               : edit && q.whole !== true && whole.choices.length > 1 ? <p class="q-why">Here you can allow this one edit, or say no. For another choice, open this thread in mallee in the terminal.</p>
               : edit && q.whole !== true ? <p class="q-why">To this edit you can only say no here. To allow it, open this thread in mallee in the terminal.</p>
