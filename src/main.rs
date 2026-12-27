@@ -3213,6 +3213,14 @@ impl App {
             let late = asked.is_none() && matches!(&msg, Msg::Answered(e, _, Err(why)) if *e == self.session.target().epoch && why == asks::ANSWERED);
             // (the list of agents comes anew while the panel is open: its choice is kept by name, not by its place)
             let picked = (self.overlay == Overlay::Ribbon && matches!(msg, Msg::Agents(_))).then(|| self.ribbon_chosen());
+            // Turn zero also means empty history. Only a fresh thread can acknowledge that first echo.
+            if let Msg::Unwritten(e, turns) = &msg
+                && *e == mine && self.outgoing_new && self.session.live.is_empty() && self.session.sent_after == 0
+                && let Some(first) = turns.first().filter(|t| t.n == 0 && t.kind == "asked")
+                && self.session.pending.as_ref().is_some_and(|text| says(&first.text, text))
+            {
+                (self.session.pending, self.session.sent) = (None, None);
+            }
             let msg = self.session.take(msg);
             if let Some(picked) = picked {
                 self.read_catalog();
