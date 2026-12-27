@@ -4538,10 +4538,9 @@ impl Session {
         // over a protocol it is set there, also while it works: it holds from the next turn
         let pane = self.pane();
         if crate::wired::is(&pane) {
-            let (model, _) = self.allowed(model, effort)?;
+            let (model, level) = self.allowed(model, effort)?;
             crate::wired::set_model(&pane, &model, effort.unwrap_or("")).map_err(|e| Unsupported(format!("Not switched: {e}")))?;
-            (self.model, self.dirty) = (model, true);
-            if let Some(effort) = effort { self.effort = effort.into(); }
+            (self.model, self.effort, self.dirty) = (model, level, true);
             self.note = format!("{} is on {} from its next turn", self.agent, self.model);
             return Ok(Switch::Next);
         }

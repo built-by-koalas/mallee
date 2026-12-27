@@ -135,24 +135,32 @@ fn told(pane: &str, key: &str) -> Option<String> {
 pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), String> {
     let dir = dir(pane);
     let wire = wire::at(&dir);
-    let offered = wire.settings(&dir);
-    for (kind, word, label) in [(Kind::Model, model, "model"), (Kind::Effort, effort, "effort")] {
-        if word.is_empty() { continue; }
+    let agent = labelled(pane, "mallee_agent");
+    let [(_, base), (_, level)] = wire::model_and_effort(&agent, model, effort);
+    if base != model && !effort.is_empty() && model != format!("{base}-{effort}") {
+        return Err("the model and effort disagree".into());
+    }
+    let set = |kind, word: &str, label: &str| -> Result<(), String> {
+        // The selected model can change which efforts the agent offers.
+        let offered = wire.settings(&dir);
         let setting = offered.iter().find(|s| s.kind == kind).ok_or_else(|| format!("its {label} can't be changed while it runs"))?;
-        // Only ACP splits the approved agy name. Publish it once both settings have been accepted.
-        if kind == Kind::Model && wire.name() == "acp" && let Some((_, level)) = crate::agents::split_agy_effort(word)
-            && labelled(pane, "mallee_agent") == "agy"
-        {
-            wire.set(&dir, &setting.id, word)?;
-            self::label(pane, "mallee_model", word);
-            self::label(pane, "mallee_effort", level);
-            return Ok(());
-        }
         let choice = setting.choices.iter().find(|c| c.value.eq_ignore_ascii_case(word) || c.name.eq_ignore_ascii_case(word))
             .ok_or_else(|| format!("it offers no {label} {word}"))?;
-        wire.set(&dir, &setting.id, &choice.value)?;
-        self::label(pane, &format!("mallee_{label}"), word);
+        wire.set(&dir, &setting.id, &choice.value)
+    };
+    if !base.is_empty() {
+        set(Kind::Model, base, "model")?;
+        self::label(pane, "mallee_model", base);
     }
+    if !level.is_empty() {
+        if let Err(why) = set(Kind::Effort, level, "effort") {
+            if base.is_empty() { return Err(why); }
+            self::label(pane, "mallee_effort", "");
+            return Err(format!("the agent accepted model {base} but could not confirm effort {level}: {why}"));
+        }
+        self::label(pane, "mallee_effort", level);
+    }
+    if base != model { self::label(pane, "mallee_model", model); }
     Ok(())
 }
 
@@ -632,22 +640,34 @@ mod tests {
         let replies = [
             r#"{"id":0,"result":{}}"#, r#"{"id":1,"result":{}}"#, r#"{"id":2,"result":{}}"#,
             r#"{"id":3,"error":{"message":"high is unavailable"}}"#,
+            r#"{"id":4,"result":{}}"#,
+            r#"{"id":5,"result":{"configOptions":[{"id":"level","currentValue":"low"}]}}"#,
         ];
         std::fs::write(dir.join("out.jsonl"), replies.join("\n") + "\n").unwrap();
 
+        assert!(set_model(&id, "gemini-helium-medium", "high").is_err());
         set_model(&id, "gemini-helium-medium", "medium").unwrap();
         assert_eq!(labelled(&id, "mallee_model"), "gemini-helium-medium");
         assert_eq!(labelled(&id, "mallee_effort"), "medium");
         let why = set_model(&id, "gemini-4-neon-high", "").unwrap_err();
-        assert!(why.contains("accepted model gemini-4-neon") && why.contains("refused effort high") && why.contains("high is unavailable"), "{why}");
-        assert_ne!(labelled(&id, "mallee_model"), "gemini-4-neon-high");
+        assert!(why.contains("accepted model gemini-4-neon") && why.contains("could not confirm effort high") && why.contains("high is unavailable"), "{why}");
+        assert_eq!(labelled(&id, "mallee_model"), "gemini-4-neon");
+        assert_eq!(labelled(&id, "mallee_effort"), "");
+        let why = set_model(&id, "gemini-helium-medium", "").unwrap_err();
+        assert!(why.contains("effort medium") && why.contains("low"), "{why}");
+        assert_eq!(labelled(&id, "mallee_model"), "gemini-helium");
+        assert_eq!(labelled(&id, "mallee_effort"), "");
 
         let (requests, _) = wire::read(&dir.join("in.jsonl"), 0);
         let sent: Vec<_> = requests.iter().map(|call| {
             let p = &call["params"];
             (p["configId"].as_str().unwrap(), p["value"].as_str().unwrap())
         }).collect();
-        assert_eq!(sent, [("model", "gemini-helium"), ("level", "medium"), ("model", "gemini-4-neon"), ("level", "high")]);
+        assert_eq!(sent, [
+            ("model", "gemini-helium"), ("level", "medium"),
+            ("model", "gemini-4-neon"), ("level", "high"),
+            ("model", "gemini-helium"), ("level", "medium"),
+        ]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
