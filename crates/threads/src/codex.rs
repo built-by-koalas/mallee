@@ -607,9 +607,16 @@ fn names() -> HashMap<String, String> {
 }
 
 pub fn list(cwds: &[String]) -> Vec<Conversation> {
+    let out = list_files(cwds, files(), names);
+    super::save_kept();
+    out
+}
+
+fn list_files(cwds: &[String], paths: Vec<PathBuf>, load_names: impl FnOnce() -> HashMap<String, String>) -> Vec<Conversation> {
     let mut out = Vec::new();
-    let names = names();
-    for path in files() {
+    // Only read the account-wide indexes if this listing has a title to resolve.
+    let names = std::cell::LazyCell::new(load_names);
+    for path in paths {
         let meta = meta_of(&path);
         // a subagent's rollout is its parent's, not a conversation of its own
         if !cwds.contains(&meta.cwd) || !meta.parent.is_empty() {
@@ -621,7 +628,6 @@ pub fn list(cwds: &[String]) -> Vec<Conversation> {
         let asked = names.get(&id).cloned().unwrap_or(asked);
         out.push(Conversation { agent: "codex", id, active: mtime(&path), file: path, cwd, asked, said, turns, model, model_at, ..Default::default() });
     }
-    super::save_kept();
     out
 }
 
@@ -702,6 +708,24 @@ pub fn resume(c: &Conversation) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unrelated_and_child_rollouts_skip_the_name_indexes() {
+        let dir = std::env::temp_dir().join(format!("codex-list-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let other = dir.join("rollout-other.jsonl");
+        let child = dir.join("rollout-child.jsonl");
+        std::fs::write(&other, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/other\"}}\n").unwrap();
+        std::fs::write(&child, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/here\",\"parent_thread_id\":\"p\"}}\n").unwrap();
+        let mut loaded = false;
+        let rows = list_files(&["/here".into()], vec![other, child], || {
+            loaded = true;
+            HashMap::new()
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(rows.is_empty());
+        assert!(!loaded);
+    }
+
     #[test]
     fn a_patch_keeps_its_hunks() {
         let t = super::patch("*** Begin Patch\n*** Update File: a.lua\n@@ fn\n keep\n-old\n+new\n*** End Patch", "t");
