@@ -2842,16 +2842,18 @@ pub fn rows(line: &Line, width: u16) -> u16 {
 /// "Tell claude more…   Esc or click to write here" where the row has no room for it: what leads
 /// up to the key goes first, and no word is cut in the middle.
 fn card_hint(hint: String, room: usize) -> String {
-    match hint.split_once("more…   ") {
-        Some((_, key)) if shown(&hint) > room => cut_words(&format!(" {key}"), room),
-        _ => hint,
-    }
+    if shown(&hint) <= room { return hint; }
+    if let Some((_, key)) = hint.split_once("more…   ") { return cut_words(&format!(" {key}"), room); }
+    cut_words(hint.split_once(" · ").map_or(&hint, |(first, _)| first), room)
 }
 
 #[test]
 fn the_hint_under_a_card_is_shortened_by_whole_words() {
     let said = " Tell claude more…   Esc or click to write here";
     assert_eq!(card_hint(said.into(), 80), said);
+    let busy = " Enter steers · ⌥Enter queues";
+    assert_eq!(card_hint(busy.into(), 18), " Enter steers");
+    assert_eq!(card_hint(busy.into(), 40), busy);
     assert_eq!(card_hint(said.into(), 40), " Esc or click to write here");
     assert!(card_hint(said.into(), 24).ends_with("write…"), "{}", card_hint(said.into(), 24));
 }
@@ -6416,13 +6418,19 @@ fn composer(app: &App, frame: &mut Frame, x: u16, py: u16, w: u16, n: u16) -> u1
             frame.render_widget(Block::default().style(Style::new().bg(ASKS)), Rect::new(x, top, w, height).intersection(frame.area()));
             for y in top..top + height { put(frame, x, y, 1, Line::styled("▌", amber)); }
             let mut head = vec![Span::styled(format!("◆{CLEAR}"), amber), Span::styled(format!("{} asks you", app.running_name()), amber.bold())];
-            let mut more = Vec::new();
-            if let Some(parent) = app.parent_name() { more.push(format!("sub of {parent}")); }
-            if let Some(p) = app.thread_pane() { more.push(mallee::places::host_label(&p.machine)); }
-            if let Some(since) = app.session.asked_at { more.push(format!("waiting {}", waited(since.elapsed().as_secs()))); }
-            if app.box_has_keys() { more.push("↑ to answer".into()); }
-            head.push(Span::styled(more.iter().map(|m| format!(" · {m}")).collect::<String>(), grey()));
-            put(frame, x + 2, top, w.saturating_sub(4), one_row(head, w.saturating_sub(4) as usize));
+            let room = w.saturating_sub(4) as usize;
+            let mut detail = |text: &str, required: bool| {
+                let span = Span::styled(format!(" · {text}"), grey());
+                if required || head.iter().map(Span::width).sum::<usize>() + span.width() <= room { head.push(span); }
+            };
+            if let Some(parent) = app.parent_name() { detail(&format!("sub of {parent}"), true); }
+            if let Some(p) = app.thread_pane() {
+                let host = mallee::places::host_label(&p.machine);
+                detail(&host, host != mallee::places::this_host());
+            }
+            if app.box_has_keys() { detail("↑ to answer", true); }
+            if let Some(since) = app.session.asked_at { detail(&format!("waiting {}", waited(since.elapsed().as_secs())), false); }
+            put(frame, x + 2, top, w.saturating_sub(4), one_row(head, room));
             draw_chips(app, frame, Rect::new(x + 2, top + 1, w.saturating_sub(4), composer_chips(app)), 0, py);
             prompt(app, frame, x + 2, py, w.saturating_sub(4), n);
             return top;

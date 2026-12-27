@@ -24,6 +24,8 @@ def questions(root):
             term.tmux("resize-window", "-t", term.target, "-x", str(width), "-y", str(height))
             time.sleep(0.3)  # Let the terminal repaint after resizing.
             screen = term.expect("Which fruit?")
+            if width == 40:
+                assert "codex asks you" in screen and "compute…" not in screen, screen
             if height >= 30 or count == 1:
                 assert prompts(screen) == count, screen
         term.keys(answer)
