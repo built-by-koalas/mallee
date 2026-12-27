@@ -129,7 +129,13 @@ impl Worker {
                 let result = (|| {
                     let mut mode = None;
                     let mut busy = None;
-                    let panes = match request {
+                    let moves_left = match &request {
+                        Request::Change(Action::Began { .. }) | Request::Launch(Opens::Agent { .. }) => true,
+                        Request::Change(Action::Open { tab } | Action::Close { tab } | Action::Split { tab, .. })
+                        | Request::Launch(Opens::Tab { tab }) => matches!(tab, Tab::Thread(_) | Tab::Chooser | Tab::Begin { .. } | Tab::Step { .. } | Tab::Setup { .. }),
+                        _ => false,
+                    };
+                    let mut panes = match request {
                         Request::Run(work, tx) => {
                             let _ = tx.send(work.execute(&mut backend));
                             backend.panes(&root, None)?.0
@@ -206,6 +212,10 @@ impl Worker {
                             }
                         }
                     };
+                    // A tool refresh may return another window's latest thread as the default.
+                    if !moves_left && let Some(old) = &local && matches!(current(&old.left), Some(Tab::Thread(_))) {
+                        panes.left.clone_from(&old.left);
+                    }
                     local = Some(panes.clone());
                     let thread = match current(&panes.left) {
                         Some(Tab::Thread(t)) => Some(t.clone()),
@@ -353,6 +363,7 @@ pub(super) struct Window {
     usage: usage::Local,
     worker: Option<Worker>,
     pub(super) loading_since: Option<std::time::Instant>,
+    fresh: bool,
     load_error: Option<String>,
     copied: String,
     data: Option<Snapshot>,
@@ -574,10 +585,10 @@ impl App {
                 .as_ref()
                 .is_none_or(|old| old.panes.right != data.panes.right || old.panes.right_open != data.panes.right_open);
             let left_changed = self.frame.data.as_ref().is_some_and(|old| old.panes.left != data.panes.left);
-            if matches!(current(&data.panes.left),Some(Tab::Thread(k)) if self.frame.pending_thread.as_ref() == Some(k)) {
-                self.frame.pending_thread = None;
-            }
-            if left_changed
+            // Selecting the already-saved tab need not change the layout. A refresh alone must not resume it.
+            let picked = matches!(current(&data.panes.left),Some(Tab::Thread(k)) if self.frame.pending_thread.as_ref() == Some(k));
+            if picked { self.frame.pending_thread = None; }
+            if (picked || left_changed && !self.fresh_composer())
                 && let Some(Tab::Thread(t)) = current(&data.panes.left)
                 && self.frame.observed_thread.as_ref() != Some(t)
                 && self.session.starting.is_none()
@@ -674,6 +685,13 @@ impl App {
             self.frame.changes.update(self.frame.data.as_ref(), &data);
             self.frame.docs.update(&data);
             self.frame.around.update(&mut data.around);
+            // The five fixed tools don't move when newly discovered threads fill the list above them.
+            if let Some(at) = &mut self.frame.cursor && let Some(old) = &self.frame.data {
+                let footer = |rows: &[Row]| 3 + rows.iter().filter(|r| !r.hidden).count();
+                if let Some(index) = at.checked_sub(footer(&old.rows)) {
+                    *at = footer(&data.rows) + index;
+                }
+            }
             self.frame.data = Some(data);
 
         }
@@ -985,6 +1003,9 @@ impl App {
             }
         }
     }
+    fn fresh_composer(&self) -> bool {
+        self.session.home() && self.session.conv.is_none() && self.frame.observed_thread.is_none()
+    }
     pub(super) fn frame_waiting(&self) -> bool {
         self.uses_frame()
             && (self.frame.focus.menu.is_some() || self.frame.pending_shell
@@ -994,7 +1015,7 @@ impl App {
                         matches!(current(&d.panes.right), Some(Tab::Terminal { .. })) && self.tabs.typing.is_none()
                     } else {
                         // A fresh composer has no thread to match against the previously saved tab.
-                        !(self.session.home() && self.session.conv.is_none() && self.frame.observed_thread.is_none())
+                        !self.fresh_composer()
                             && matches!(current(&d.panes.left), Some(Tab::Thread(t)) if self.frame.observed_thread.as_ref() != Some(t))
                     }
                 }))
@@ -1212,8 +1233,12 @@ impl App {
             match key.code {
                 Char('j') | Down => self.frame.cursor = Some((i + 1).min(end)),
                 Char('k') | Up => self.frame.cursor = Some(i.saturating_sub(1)),
-                Char('g') => self.frame.cursor = Some(0),
-                Char('G') => self.frame.cursor = Some(end),
+                Char('g') | Home => self.frame.cursor = Some(0),
+                Char('G') | End => self.frame.cursor = Some(end),
+                PageUp | PageDown => {
+                    let page = self.frame.place.2.saturating_sub(14).max(1) as usize;
+                    self.frame.cursor = Some(if key.code == PageUp { i.saturating_sub(page) } else { (i + page).min(end) });
+                }
                 Esc => self.frame.cursor = None,
                 Enter | Char('l') | Right => self.frame_choose(items[i].clone()),
                 Char('h') | Left => {
@@ -1280,6 +1305,10 @@ impl App {
         let side = if self.frame.right { &data.panes.right } else { &data.panes.left };
         if self.frame.focus.mode.is_some() && !matches!(a.id.as_str(), "pane.focus" | "workspace.focus" | "pane.down" | "pane.up" | "workspace.mode") {
             self.frame.focus.mode = None;
+        }
+        if !self.frame.right && self.frame.fresh && matches!(a.id.as_str(), "pane.close_document" | "pane.split_right" | "pane.split_down") {
+            self.session.note = "Open or start a thread first.".into();
+            return;
         }
         match a.id.as_str() {
             "pane.focus" | "workspace.focus" => self.toggle_focus(),
@@ -1552,7 +1581,8 @@ fn dimensions(width: u16, custom: u16, hide: bool, right: bool) -> (u16, u16) {
         37
     };
     let room = width - sidebar;
-    let left = if right && room >= 110 { (room * 2 / 5).max(46) } else { room };
+    // Leave at least 49 columns for tools alongside a readable conversation.
+    let left = if right && room >= 110 { (u32::from(room) * 2 / 5).max(60) as u16 } else { room };
     (sidebar, left)
 }
 fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
@@ -1565,6 +1595,7 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
     let note_width = |r: &Row| Span::raw(&r.note).width().min((width / 2) as usize);
     let room = (h - 14) as usize;
     let end = items.len() - 5;
+    window.cursor = window.cursor.map(|i| i.min(items.len() - 1));
     if let Some(i) = window.cursor
         && (3..end).contains(&i)
     {
@@ -1623,7 +1654,7 @@ fn sidebar(window: &mut Window, f: &mut Frame, width: u16) {
             Target::Settings => "⚙ Settings".into(),
             _ => continue,
         };
-        if selected || window.cursor == Some(i) {
+        if window.cursor.map_or(selected && !window.fresh, |at| at == i) {
             style = style.bg(view::HOME_SELECTED);
             f.buffer_mut().set_style(Rect::new(0, y, width, 1), style);
             line(f, 0, y, 1, "▌", view::home_key().bg(view::HOME_SELECTED));
@@ -1673,6 +1704,14 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
         line(f, x + 1, y, w.saturating_sub(9), "Koala · selected thread", view::HOME_TEXT.bold());
         at += 24;
     }
+    // The saved tab remains clickable, but it does not own a fresh composer.
+    let fresh = !right && front && window.fresh && !window.selected_koala;
+    let (x, w) = if fresh {
+        line(f, at, y, w.saturating_sub(2), "New thread", view::HOME_TEXT.bold());
+        line(f, at - 1, y + 1, w.saturating_sub(1), "━━━━━━━━━━━━", view::home_key());
+        at += 13;
+        (x + 13, w.saturating_sub(13))
+    } else { (x, w) };
     if let Some(p) = pane {
         let available = w.saturating_sub(if window.zoom { 16 } else { 8 });
         let span = (available / p.tabs.len().max(1) as u16).clamp(12, 38).min(available);
@@ -1682,7 +1721,7 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
             line(f, x, y, 1, "‹", RULE)
         }
         for (i, tab) in p.tabs.iter().enumerate().skip(start).take(count) {
-            let selected = i == p.current as usize;
+            let selected = !fresh && i == p.current as usize;
             let title = match tab {
                 Tab::Terminal { tab } => {
                     let shell = data.shells.iter().find(|t| t.id == *tab);
@@ -1839,6 +1878,19 @@ fn chat(app: &mut App, f: &mut Frame, area: Rect) {
     }
 }
 
+// Keep line breaks and short code indentation when the conversation loses focus.
+fn preview_rows(text: &str, width: usize) -> impl Iterator<Item = String> + '_ {
+    text.lines().flat_map(move |line| {
+        if Span::raw(line).width() <= width { vec![line.to_owned()] } else { view::wrap(line, width) }
+    })
+}
+
+#[test]
+fn preview_keeps_paragraphs_and_short_code() {
+    let rows = preview_rows("okay\n\n  x = 1\nlonger words", 8).collect::<Vec<_>>();
+    assert_eq!(rows, ["okay", "", "  x = 1", "longer", "words"]);
+}
+
 fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front: bool) {
     let Rect { x, y, width: w, height: h } = area;
     if front && app.frame.picker.as_ref().is_some_and(|p| !p.right) {
@@ -1898,7 +1950,7 @@ fn left_pane(app: &mut App, f: &mut Frame, area: Rect, tab: Option<&Tab>, front:
                     lines.push((String::new(), view::HOME_META));
                 }
                 let mut words = |sign: &str, text: &str, style| {
-                    for (i, part) in view::wrap(text, (w - 8) as usize).into_iter().enumerate() {
+                    for (i, part) in preview_rows(text, (w - 8) as usize).enumerate() {
                         lines.push((format!("{}  {part}", if i == 0 { sign } else { " " }), style));
                     }
                 };
@@ -2061,6 +2113,8 @@ pub(super) fn draw(app: &mut App, f: &mut Frame) {
         }
         return;
     };
+    app.frame.fresh = app.session.conv.is_none() && app.frame.observed_thread.is_none()
+        && app.frame.pending_thread.is_none() && matches!(current(&data.panes.left), Some(Tab::Thread(_)));
     let panes = data.panes.clone();
     let open = panes.right_open;
     let (side, mut left) = dimensions(w, app.layout.sidebar_width, app.frame.hidden || zoom, open);
@@ -2176,11 +2230,12 @@ fn frame_chat_dismisses_legacy_sidebar() {
 
 #[test]
 fn frame_sizes() {
+    assert_eq!(dimensions(110, 0, true, true), (0, 60));
     assert_eq!(dimensions(200, 0, false, true), (48, 60));
     assert_eq!(dimensions(120, 0, false, true), (37, 83));
     assert_eq!(dimensions(80, 0, false, true), (0, 80));
-    assert_eq!(dimensions(170, 0, false, true), (43, 50));
-    assert_eq!(dimensions(120, 0, true, true), (0, 48));
+    assert_eq!(dimensions(170, 0, false, true), (43, 60));
+    assert_eq!(dimensions(120, 0, true, true), (0, 60));
 }
 
 pub(super) fn menu(app: &mut App, f: &mut Frame) {

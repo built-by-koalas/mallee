@@ -14,6 +14,29 @@ import screens as ui
 def play():
     ui.make_home()
     ui.Thread(ui.SHOP, "a2b3c4d5-main", "Main checkout check").you("Main checkout check").says("Main only").write()
+    ui.frame_settings_file()
+    (ui.HOME / "config/mallee/projects").write_text(f"{ui.SHOP}\n")
+    fresh = ui.Screen(ui.SHOP, "claude")
+    try:
+        header = fresh.wait("PROJECTS", secs=8).splitlines()[0]
+        assert "New thread" in header and "Main checkout check" in header, header
+        fresh.keys("C-q", "1")
+        fresh.wait("Main only", secs=8)
+        newer = ui.Thread(ui.SHOP, "b2b3c4d5-other", "Second window")
+        newer.t += 3600
+        newer.you("Second window").says("Other reply").write()
+        other = ui.Screen(ui.SHOP, "claude", "--thread", "b2b3c4d5-other")
+        try:
+            other.wait("Other reply", secs=8)
+            fresh.keys("C-q", "e", "End", "Up", "Enter")
+            header = fresh.wait("This Mac", secs=8).splitlines()[0]
+            assert "Main checkout check" in header, header
+            fresh.keys("Escape")
+            fresh.wait("Main only", "This Mac", secs=8)
+        finally:
+            other.close()
+    finally:
+        fresh.close()
     screen = ui.new_frame()
     try:
         rows = ui.run_api(op="side", group="project")
@@ -85,7 +108,16 @@ def play():
         click(first.rindex("×") + 1, 1)
         wait("Notes ×", "Apps ×")
         screen.keys("Escape")
-        screen.keys("C-z", "e", "G", "Up", "Enter")
+        screen.keys("C-z", "e", "End")
+        text = wait("▌⚙ Settings")
+        assert sum(row.startswith("▌") for row in text.splitlines()) == 1, text
+        screen.keys("PageUp")
+        wait("▌⌕ Search")
+        screen.keys("PageDown")
+        wait("▌⚙ Settings")
+        screen.keys("Home")
+        wait("▌⌕ Search")
+        screen.keys("G", "Up", "Enter")
         wait("This Mac")
         wait("mallee machine check")
         screen.keys("Enter")
