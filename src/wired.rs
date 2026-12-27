@@ -400,7 +400,7 @@ fn drawn(Step { id, title, status, command, .. }: &Step, turns: usize, ended: bo
     let done = status == Status::Done;
     if command.is_empty() && title.is_empty() || !done && asking == Some(id.as_str()) { return None; }
     // never done, and refused, or its turn over before anything let it begin: it is not said to have run
-    let (words, how) = if !done && said == Some(false) {
+    let (words, how) = if status == Status::Declined || !done && said == Some(false) {
         ("You refused ", "rejected")
     } else if command.is_empty() {
         ("", match status { Status::Done => "ok", Status::Failed => "error", _ if ended => "interrupted", _ => "running" })
@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn a_command_is_drawn_from_the_pending_request_alone() {
-        let (_, dir) = fresh().unwrap();
+        let (pane, dir) = fresh().unwrap();
         std::fs::write(dir.join("wire"), "acp").unwrap();
         std::fs::write(dir.join("session"), "shop").unwrap();
         // one at work there, as `held` says it
@@ -672,6 +672,16 @@ mod tests {
         std::fs::write(dir.join("in.jsonl"), line(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {"sessionId": "shop"}}))
             + &line(serde_json::json!({"jsonrpc": "2.0", "id": 5, "result": {"_meta": {"mallee": 1}}}))).unwrap();
         let q = wire::at(&dir).pending(&dir).unwrap();
+        let mut window = crate::places::Window { pane: pane.clone(), agent: "grok".into(), ..Default::default() };
+        crate::session::InboxPreview::read(&mut window);
+        let preview = window.inbox.unwrap();
+        assert_eq!(preview.clone().detail(false).prompt.as_ref(), Some(&q.id));
+        let d = preview.terminal_detail(&pane, false);
+        assert_eq!(d.asks.unwrap().options, ["Yes", "No"]);
+        assert_eq!(d.prompt, crate::asks::shown_id(&pane, "grok", &q.asks, Some(&q.id)));
+        let mut reordered = q.asks.clone();
+        reordered.options.reverse();
+        assert_ne!(d.prompt, crate::asks::shown_id(&pane, "grok", &reordered, Some(&q.id)));
         let shown = crate::types::Asks { prompt: Some(q.id.clone()), ..q.asks.clone() };
         assert_eq!(apart_of(&dir, &shown).command, Some(("make clean".to_string(), "path: /w".to_string())), "{}", shown.text);
         // another question than the pending one has none

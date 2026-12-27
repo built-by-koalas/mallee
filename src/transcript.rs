@@ -157,6 +157,10 @@ pub fn tool_counts(steps: &[&Turn]) -> ToolCounts {
             continue;
         }
         failed += usize::from(t.status == "error");
+        if t.is_edit() && t.status != "ok" {
+            if t.status != "error" { count("unconfirmed".into()); }
+            continue;
+        }
         let verb = tool_label(t).split(' ').next().unwrap_or("");
         for w in t.text.split(' ') {
             if let Some(n) = w.strip_prefix('+').and_then(|n| n.parse::<u64>().ok()) {

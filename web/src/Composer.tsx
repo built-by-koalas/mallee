@@ -139,7 +139,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
   }, [can]);
   // Esc twice within a second stops, as in the terminal's claude: the same as the Stop button, and only while it can be
   // pressed. An Esc that closed something isn't one of the two, nor one from the list or a dialog.
-  const stops = up && !remoteOwner && works && !state?.stopping && !box.stops && !!state?.target;
+  const stops = up && works && !state?.stopping && !box.stops && !!state?.target;
   const escaped = useRef(-Infinity);
   // (the newest, as the button has it: the listener stays from the draw where the work began, and `desk.stop` reads its
   // target and what is on its way)
@@ -196,7 +196,9 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
   const back = switcher?.above ? switcher.onBack : stands.onBack;
   // (another agent takes over at rest alone, and what waits is for the one before)
   const holds = other === undefined ? undefined : works ? `Kept here until ${name} is done. Then send it to ${other}.` : box.queue.length > 0 ? `Send or take back first what waits for ${name}.` : undefined;
-  const may = up && !remoteOwner && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
+  const remoteBlock = !remoteOwner ? undefined : box.files?.length ? `Use Mallee on ${remoteOwner} to send files.`
+    : box.chosen && !other ? "Check the active agent and switch models before sending." : undefined;
+  const may = up && !remoteBlock && mayWrite(open) && !two && !going && !box.forks && !box.adding && !box.waits && holds === undefined;
   const docs=useContext(Documents);
   const selection=docs?.selected;
   const about=useContext(EditorContext)??selection?.about;
@@ -224,7 +226,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
     : desk.newLayout ? `Message ${told}, or type / to run an app` : `Message ${told}…`;
   const says =
     !up ? desk.newLayout?undefined:"Not connected. Your words are kept."
-    : remoteOwner && !state?.asks ? `Send and stop in Mallee’s terminal on ${remoteOwner}. Your draft is kept here.`
+    : remoteBlock ? remoteBlock
     : !typed ? undefined
     : two ? "Kept here until you’ve chosen which agent stays."
     : going ? "Kept here until it has switched."
@@ -312,7 +314,7 @@ export function Composer({ usage, open, desk, ask, up, name, failed, switcher: m
           {works && typed && other === undefined && <Tip words={box.waits || box.adding ? "Waiting for a file" : "Send when done"} keys={box.waits || box.adding ? undefined : mac ? "⌥↵" : "Alt+↵"}><button class="b" disabled={!up || !!remoteOwner || !state.target || two !== undefined || box.waits !== undefined || !!box.adding} onClick={wait}>Send when done</button></Tip>}
           {works && typed && other === undefined && <Tip words="Send now" keys="↵" also={NEW_LINE}><button class="b pri" disabled={!may} onClick={() => { sent.current = performance.now(); send(); }}>Send now</button></Tip>}
           {works ? (
-            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={fresh} class="b sq stop" disabled={!up || !!remoteOwner || state.stopping || box.stops || !state.target} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
+            <Tip key="stop" words={`Stop ${name}`} keys="Esc Esc"><Fresh since={fresh} class="b sq stop" disabled={!stops} onPress={() => void desk.stop(open)}><i /></Fresh></Tip>
           ) : (
             <Tip key="send" words="Send" keys="↵" also={NEW_LINE}><Fresh since={turned.current.at} class={typed && may ? "b sq pri" : "b sq"} disabled={!may || !typed} onPress={() => { sent.current = performance.now(); send(); }}><Icon of="send" /></Fresh></Tip>
           )}

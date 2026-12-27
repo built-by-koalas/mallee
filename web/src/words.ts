@@ -122,7 +122,10 @@ const SKIPPED = new Set(["rejected", "interrupted"]);
 const WRAPPED = new Set(["Used exec", "Used exec_command", "Used shell_command"]);
 
 /** What a tool did, in its own words. */
-export const label = (t: Turn): string => (WRAPPED.has(t.text) ? "Ran a command" : t.text);
+export function label(t: Turn): string {
+  if (isEdit(t) && t.status !== "ok") return `Proposed change to ${fileOf(t, "")}`;
+  return WRAPPED.has(t.text) ? "Ran a command" : t.text;
+}
 
 /** The file a turn is about, inside the folder it works in where it is there. */
 export function fileOf(t: Turn, folder: string): string {
@@ -139,6 +142,7 @@ function countKey(t: Turn): string {
   if (t.kind === "image") return "showed";
   if (t.kind === "thought") return "thought";
   if (SKIPPED.has(t.status)) return t.status;
+  if (isEdit(t) && t.status !== "ok") return t.status === "error" ? "failed edit" : "proposed edit";
   const verb = label(t).split(" ")[0] ?? "";
   switch (verb) {
     case "Read":

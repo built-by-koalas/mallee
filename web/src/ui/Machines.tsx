@@ -67,7 +67,7 @@ export function Machines({world,does,add,up}:{world:World;does:Does;add:()=>void
             const project=machine.projects.find(p=>p.id===id);
             const duplicate=project && (projectsByName.get(project.name)?.length ?? 0)>1;
             return <div key={id}>
-              {project?<button disabled={here&&!online} onClick={()=>does.go({at:"new",project:project.id,...(!here&&{machine:machine.name})})}><strong>{project.name}</strong>{duplicate&&` · ${project.id}`} + New thread</button>
+              {project?<button disabled={!online} onClick={()=>does.go({at:"new",project:project.id,...(!here&&{machine:machine.name})})}><strong>{project.name}</strong>{duplicate&&` · ${project.id}`} + New thread</button>
                 :<strong>{id ? `${id} · project path unavailable` : "Other threads"}</strong>}
               {[...trees].map(([tree,items])=><details key={tree}>
                 <summary>{tree} ({items.length})</summary>

@@ -253,6 +253,7 @@ pub fn run_with_project(args: &[String], project: Option<std::path::PathBuf>) ->
     let key = if sessions { only_mallee(args.iter().any(|a| a == "--phone")) } else { None };
     if let Some(home) = &mut home {
         home.web = args.iter().any(|a| a == "--web") && ["SSH_CONNECTION", "SSH_ORIGINAL_COMMAND"].iter().all(|k| std::env::var_os(k).is_none());
+        home.peer_models = args == ["--sessions", "--peer-models"];
         home.new_layout = home.web && crate::web::current_layout()["new_layout"] == true;
         s.new_layout_web = home.new_layout;
     }
@@ -697,7 +698,7 @@ fn ask(s: &mut Session, method: &str, p: &Value) -> Result<Value, Refusal> {
     match method {
         // Before Claude loads history the folder request itself pins the destination in phone_answer.
         "answer" if s.opened.is_some() && s.agent == "claude" && s.state.asks.as_ref()
-            .is_some_and(|a| a.text == "Trust this folder?") => s.target().check_unattached()?,
+            .is_some_and(|a| crate::asks::claude_folder(a, &crate::mux::cwd(&s.pane()))) => s.target().check_unattached()?,
         "say" | "answer" if s.phone_lease.is_some() => s.target().check_phone()?,
         "say" | "shared_say" | "answer" | "mode" | "model" => s.target().check_input()?,
         "interrupt" => {

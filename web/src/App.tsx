@@ -127,7 +127,10 @@ export function App({ world, status, route, projects, listed, came, now, does }:
     <div class="pane-state">
       <h2>New thread on {route.machine}</h2>
       <p>{route.project}</p>
-      <p>Open this project in Mallee’s terminal on {route.machine} to start a thread. You can open existing threads on a compatible machine and review pending requests from Machines.</p>
+      {!world.newLayout && <p>Open this project in Mallee’s terminal on {route.machine} to start a thread.</p>}
+      {world.newLayout && route.project && <New key={`@${route.machine}/${route.project}`} remote={route.machine}
+        project={`@${route.machine}/${route.project}`} rows={world.threads?.filter(r=>r.machine===route.machine)} agents={undefined} host={world.host}
+        ask={does.ask} up={up} desk={does.desk} onStart={does.start} />}
       {world.newLayout && <button class="b" onClick={()=>does.go({at:"machines"})}>Back to Machines</button>}
     </div>
   );

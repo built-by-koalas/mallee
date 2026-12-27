@@ -103,8 +103,7 @@ fn plan_of(a: &Attempt) -> Option<(&str, i64)> {
 fn look(run: &Run) -> Result<Live, String> {
     let mut live = Live::default();
     let Some(wt) = run.worktree.as_deref() else { return Ok(live) };
-    if run.setup.workflow.edits() {
-        let branch = run.setup.branch.as_deref().ok_or("This run has no branch")?;
+    if let Some(branch) = run.setup.branch.as_deref() {
         live.head = Some(git(wt, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?);
         live.dirty = mallee_branches::dirty(Path::new(wt))?;
     } else if run.steps.iter().any(|s| s.passed && s.attempts.last().is_some_and(|a| a.seen.is_some())) {
@@ -1094,6 +1093,12 @@ fn put_down(run: &str) -> Vec<String> { end_panes(run, |_| true) }
 /// Ends the panes of the run's mark that `which` takes, with all they started, and sees that they ended. What did not, in words.
 // ponytail: found by parent, so a program that detached before this look, its parent gone, is not. cgroups would see it on Linux.
 fn end_panes(run: &str, which: impl Fn(&str) -> bool) -> Vec<String> {
+    // Protocol workers have no terminal. Stop them through their owning driver.
+    for id in crate::wired::all() {
+        if !run.is_empty() && which(&id) && mux::tagged(&id, "factory") == run {
+            crate::wired::close(&id);
+        }
+    }
     let mine = || mux::factory_panes(run).map(|mut all| { all.retain(|(_, id, _)| which(id)); all });
     let mut left = vec![];
     // Again, for what an agent was opening as it was ended.

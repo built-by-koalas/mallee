@@ -282,6 +282,11 @@ const times = (text: string, words: string): number => {
   return one === undefined || words === "" ? 0 : (all ?? "").split(one).length - 1;
 };
 
+/** The saved transcript may arrive before the live turn. Keep tracking delivery in either order. */
+export function shownInStory(sent: Sent, first?: string): boolean {
+  return sent.through === -1 && sent.at === "sent" && !sent.files?.length && first !== undefined && holds(first, sent.text);
+}
+
 /** Whether a turn holds these words: as they are, or as whole lines, for an agent can put two messages into one turn. */
 function holds(turn: string, text: string): boolean {
   const lines = (t: string): string => `\n${t.trim().split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n")}\n`;
@@ -1591,7 +1596,8 @@ export class Desk {
   /** A thread began with these words: mallee keeps them as sent, until its first turn is there. */
   private began(source: ThreadId, thread: ThreadId, text: string, key: string, files: readonly Added[] = []): void {
     // (with no words its files alone say which turn is theirs)
-    const sent: Sent = { key, text, at: "sent", through: 0, ...(files.length > 0 && { files: [...files] }) };
+    // No prior turn. Protocol transcripts can number the first prompt zero.
+    const sent: Sent = { key, text, at: "sent", through: -1, ...(files.length > 0 && { files: [...files] }) };
     this.mine.add(thread);
     this.set(thread, { sent: [sent] });
     const box = this.kept(source);

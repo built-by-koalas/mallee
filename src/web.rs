@@ -669,7 +669,7 @@ fn nothing_was_sent(told: &Value) -> bool {
     matches!(told["code"].as_str(), Some("gone" | "changed" | "occupied" | "busy" | "draft" | "own_screen" | "asks" | "failed" | "cut" | "rule" | "limit" | "not_offered" | "never_asks" | "another_turn" | "held" | "unsure" | "answered" | "not_started" | "unsupported" | "unsaved" | "went_on" | "command" | "stream"))
 }
 
-fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
+pub(crate) fn is_key(key: &str) -> bool { (8..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
 
 impl Server {
     fn new(key: String, host: String, words: Words) -> Self {
@@ -931,7 +931,7 @@ impl Server {
         // Only messages carry draft bookkeeping. On an answer, `n` is the choice itself.
         let mut what = ask.params.clone();
         if matches!(call, Call::Say | Call::Queue | Call::Start) && let Some(what) = what.as_object_mut() {
-            for k in ["draft", "over", "seen", "done", "n", "again"] { what.remove(k); }
+            for k in ["draft", "over", "seen", "done", "n", "again"] { what.shift_remove(k); }
         }
         self.once(key, format!("{} {what}", ask.method), || self.act(ask, key))
     }
@@ -1299,8 +1299,16 @@ impl Server {
         let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
         let host = stream.host.get().map_or("", String::as_str);
         let machine = if method == "start" { &params["machine"] } else { &params["target"]["machine"] };
-        // Remote answers are checked against this stream's live card, then again by its owner.
-        if !(method == "answer" && thread.starts_with('@')) && (method == "start" || !params["target"].is_null()) && machine != host {
+        // Only the live thread on the named host can accept plain text, an answer, a model choice or a stop.
+        // The owner checks the conversation, pane and process again before delivery.
+        let handoff = method == "say" && !params["with"].is_null() && params["with"]["agent"] != params["from"]["agent"];
+        let remote = thread.strip_prefix('@').and_then(|s| s.split_once('/')).is_some_and(|(name, _)|
+            machine == name && (matches!(method, "answer" | "interrupt" | "switch") || method == "say" && !files && !waited && (params["with"].is_null() || handoff)));
+        if (method == "switch" || handoff) && thread.starts_with('@') && (!remote || machine == host || !crate::api::side::enabled()) {
+            return refused("Check the selected machine and thread before switching.", "gone");
+        }
+        let remote_start = begin.as_ref().is_some_and(|b| b.project.starts_with('@'));
+        if !remote && !remote_start && (method == "start" || !params["target"].is_null()) && machine != host {
             let there = machine.as_str().filter(|name| !name.is_empty()).unwrap_or("the other machine");
             return refused(&format!("Use Mallee’s terminal on {there} for this action. Nothing was sent."), "unsupported");
         }
@@ -1391,8 +1399,11 @@ impl Server {
                 }
                 let typed = match self.words.typed(thread, key, text) { Ok(typed) => typed, Err(no) => return no };
                 params["text"] = json!(typed);
-                if !p["with"].is_null() && p["with"]["agent"] != p["from"]["agent"] {
-                    let told = self.hands_over(thread, p, key, &typed, &ask.stream, || stream.ask(method, params, None, false));
+                if handoff {
+                    params["key"] = json!(key);
+                    let told = self.hands_over(thread, p, key, &typed, &ask.stream, || {
+                        if remote { stream.ask("handoff", params, None, true) } else { stream.ask(method, params, None, false) }
+                    });
                     let _ = self.words.heard(thread, key, &told, false);
                     return told;
                 }
@@ -1401,6 +1412,16 @@ impl Server {
                 // (not written down, nobody knows: never the other way round)
                 let _ = self.words.heard(thread, key, &told, rests);
                 told
+            }
+            "switch" if remote => {
+                params["key"] = json!(key);
+                // A peer must apply its own switch. Never execute a peer's pane descriptor locally.
+                let told = stream.ask(method, params, None, true);
+                if told["error"] == "no koala method switch_live" {
+                    return refused("Update Mallee on the remote machine to switch models.", "unsupported");
+                }
+                let accepted = told["result"]["id"] == key && matches!(told["result"]["at"].as_str(), Some("now" | "waits"));
+                if accepted || told["code"].is_string() && told["error"].is_string() { told } else { maybe() }
             }
             "switch" => {
                 let told = stream.ask(method, params, None, false);
@@ -1469,21 +1490,34 @@ impl Server {
         if self.words.waits(&self.words.now(thread)) { return refused("Messages wait here. Send them or take them back first. Nothing was sent.", "busy"); }
         let pressed = crate::acts::now();
         let found = look();
-        let Ok(over) = serde_json::from_value::<crate::switching::Over>(found["result"]["over"].clone()) else {
-            return if found.get("error").is_some() { found } else { refused("Mallee did not answer. Nothing was sent.", "failed") };
-        };
-        match crate::switching::hand_over(key, &over, text, pressed) {
-            Err(why) => not_switched(why),
-            Ok(new) => {
-                // the new agent has the place, and wasn't told: all it was to be told stands in its thread, to be sent again
-                if let Some((words, why, sure)) = &new.unsaid {
-                    // (not written there, nobody may say that they went: they stand as unsure where they were sent from)
-                    if self.words.leaves(&new.thread, &json!({}), key, words, stream, &|_| Ok(())).is_err() { return maybe(); }
-                    if *sure { let _ = self.words.failed(&new.thread, key, why); }
-                }
-                json!({"result": {"through": p["seen"].as_u64().unwrap_or(0), "thread": new.thread}})
+        let (next, unsaid) = if let Some((machine, _)) = thread.strip_prefix('@').and_then(|t| t.split_once('/')) {
+            if found["error"] == "no koala method handoff_live" {
+                return refused("Update Mallee on the remote machine to switch agents. Nothing was sent.", "unsupported");
             }
+            if found["code"].is_string() && found["error"].is_string() { return found; }
+            let r = &found["result"];
+            let Some(next) = r["thread"].as_str() else { return maybe() };
+            let Some(agent) = p["with"]["agent"].as_str() else { return maybe() };
+            let Some(local) = next.strip_prefix(&format!("@{machine}/")) else { return maybe() };
+            // A live agent can have a pane ID until it records its first conversation.
+            if r["id"] != key || !(local.starts_with(&format!("{agent}:")) || local.starts_with("pane:")) { return maybe(); }
+            let Ok(unsaid) = serde_json::from_value(r["unsaid"].clone()) else { return maybe() };
+            (next.to_owned(), unsaid)
+        } else {
+            let Ok(over) = serde_json::from_value::<crate::switching::Over>(found["result"]["over"].clone()) else {
+                return if found.get("error").is_some() { found } else { refused("Mallee did not answer. Nothing was sent.", "failed") };
+            };
+            match crate::switching::hand_over(key, &over, text, pressed) {
+                Err(why) => return not_switched(why),
+                Ok(new) => (new.thread, new.unsaid),
+            }
+        };
+        // If the new agent started but didn't take the message, keep it in its own thread.
+        if let Some((words, why, sure)) = unsaid {
+            if self.words.leaves(&next, &json!({}), key, &words, stream, &|_| Ok(())).is_err() { return maybe(); }
+            if sure { let _ = self.words.failed(&next, key, &why); }
         }
+        json!({"result": {"through": p["seen"].as_u64().unwrap_or(0), "thread": next}})
     }
 
     /// An answer goes only to the thread this window has open: in the inbox one opens after the other.
@@ -1894,7 +1928,7 @@ impl Stream {
             return lost();
         }
         // (its answer can still come, and a thread open by then says so in the stream)
-        answers.recv_timeout(if method == "start" { START } else { ANSWER }).unwrap_or_else(|e| match e {
+        answers.recv_timeout(if matches!(method, "start" | "handoff") { START } else { ANSWER }).unwrap_or_else(|e| match e {
             _ if acts => maybe(),
             mpsc::RecvTimeoutError::Timeout => json!({"error": "Mallee did not answer. Try again."}),
             mpsc::RecvTimeoutError::Disconnected => lost(),
@@ -2284,6 +2318,15 @@ mod tests {
         assert_eq!(once("one-press", "say hello", json!({"error": "a second time"})), through);
         assert_eq!(once("one-press", "say goodbye", through.clone())["code"], "changed");
         assert_eq!(times.load(Relaxed), 1);
+        // A retry appends "again". Removing bookkeeping must preserve the order of the remaining fields.
+        let mut press = Ask { stream: "gone".into(), method: "say".into(), key: Some("retry-say".into()),
+            params: json!({"thread":"codex:one","text":"hello","draft":"","seen":1,"target":{},"from":{},"with":{"agent":"claude"}}) };
+        let first = server.ask(&press);
+        assert_eq!(first, lost());
+        press.params["again"] = json!(500);
+        assert_eq!(server.ask(&press), first);
+        press.params["text"] = json!("different");
+        assert_eq!(server.ask(&press)["code"], "changed");
         // nobody knows, or it can be half typed: the same is never tried again
         for told in [maybe(), json!({"error": "The prompt changed after paste."})] {
             let key = format!("key-{}", times.load(Relaxed));

@@ -1,10 +1,13 @@
 //! mallee mcp: an MCP server on stdio, for an agent to look through the conversations had with
 //! agents before, its own and every other's, in every repository and on every machine, and read one.
-//! It reads and answers; it changes nothing. An agent is told of it by its own means:
+//! Read-only unless explicitly started with --manage. An agent is told of it by its own means:
 //! `claude mcp add mallee -- mallee mcp`, and the like.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+
+mod manage;
+mod integrate;
 
 fn tools() -> Value {
     json!([
@@ -141,7 +144,7 @@ fn around(turns: &[crate::types::Turn], at: u64) -> String {
 }
 
 /// The answer to one request, a line of JSON; None for a notification, which is answered nothing.
-fn answer(line: &str) -> Option<Value> {
+fn respond(line: &str, manage: bool, machines: bool) -> Option<Value> {
     let req: Value = serde_json::from_str(line).ok()?;
     let id = req.get("id").filter(|i| !i.is_null())?.clone();
     let p = &req["params"];
@@ -152,24 +155,88 @@ fn answer(line: &str) -> Option<Value> {
             a["result"] = json!({"protocolVersion": speaks, "capabilities": {"tools": {}}, "serverInfo": {"name": "mallee", "version": env!("CARGO_PKG_VERSION")}});
         }
         "ping" => a["result"] = json!({}),
-        "tools/list" => a["result"] = json!({"tools": tools()}),
+        "tools/list" => {
+            let mut list = tools();
+            if manage { list.as_array_mut().unwrap().extend(manage::tools(machines)); }
+            a["result"] = json!({"tools": list});
+        }
         "tools/call" => {
-            let (text, failed) = match call(p["name"].as_str().unwrap_or(""), &p["arguments"]) {
+            let name = p["name"].as_str().unwrap_or("");
+            let result = if manage && ((machines && name.starts_with("machine_")) || manage::known(name)) {
+                manage::call(name, p.get("arguments").unwrap_or(&json!({})), machines)
+            } else { call(name, &p["arguments"]) };
+            let (text, failed) = match result {
                 Ok(t) => (t, false),
                 Err(e) => (e, true),
             };
-            a["result"] = json!({"content": [{"type": "text", "text": text}], "isError": failed});
+            let mut content = vec![json!({"type":"text","text":text})];
+            if machines && !failed && manage::known(name)
+                && let (Some(host), Some(path)) = (p["arguments"]["machine"].as_str(), p["arguments"]["checkout"].as_str())
+            {
+                let route = format!("Remote Mallee on {host} in {path} returned this result. ‘local’ and ‘this computer’ in it mean {host}. Repeat machine and checkout on every call.");
+                content.push(json!({"type":"text","text":route}));
+            }
+            a["result"] = json!({"content":content,"isError":failed});
         }
         m => a["error"] = json!({"code": -32601, "message": format!("mallee has no {m}")}),
     }
     Some(a)
 }
 
+fn manage_usage(tool: &Value) -> String {
+    let schema = &tool["inputSchema"];
+    let required = schema["required"].as_array().unwrap();
+    let mut usage = tool["name"].as_str().unwrap().to_owned();
+    for key in required {
+        usage.push(' ');
+        usage.push_str(key.as_str().unwrap());
+    }
+    for key in schema["properties"].as_object().unwrap().keys() {
+        if !required.iter().any(|k| k == key.as_str())
+            && !matches!(key.as_str(), "machine" | "checkout" | "in_tree")
+        {
+            usage.push_str(&format!(" [{key}]"));
+        }
+    }
+    usage
+}
+
+/// One management action from the CLI. Same scope, validation and receipts as MCP.
+pub fn cli(args: &[String]) -> Result<(), String> {
+    if args.is_empty() || args == ["--help"] {
+        println!("mallee manage <action> [JSON or - for stdin]");
+        println!("JSON keys are required unless shown in [brackets]. Values are strings.");
+        println!("Shared options for actions other than machine_*");
+        println!("  Pass machine and checkout together on every remote call. Omit both locally.");
+        println!("  Use in_tree to select a worktree by path, branch or name on either host.");
+        println!(r#"  mallee manage git_status '{{"machine":"dev","checkout":"~/src/shop","in_tree":"feature"}}'"#);
+        println!();
+        for tool in manage::tools(true) {
+            println!("{}  {}", manage_usage(&tool), tool["description"].as_str().unwrap());
+        }
+        return Ok(());
+    }
+    let input = match args {
+        [_] => json!({}),
+        [_, s] if s == "-" => serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?,
+        [_, s] => serde_json::from_str(s).map_err(|e| e.to_string())?,
+        _ => return Err("Usage: mallee manage <action> [JSON or - for stdin]".into()),
+    };
+    println!("{}", manage::call(&args[0], &input, true)?);
+    Ok(())
+}
+
 /// mallee mcp: the server, on stdin and stdout, until stdin ends.
 pub fn run() -> Result<(), String> {
+    let (manage, machines) = match std::env::args().skip(2).collect::<Vec<_>>().as_slice() {
+        [] => (false, false),
+        [flag] if flag == "--manage" => (true, false),
+        [a, b] if a == "--manage" && b == "--machines" => (true, true),
+        _ => return Err("Usage: mallee mcp [--manage [--machines]]".into()),
+    };
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
-        let Some(a) = answer(&line.map_err(|e| e.to_string())?) else { continue };
+        let Some(a) = respond(&line.map_err(|e| e.to_string())?, manage, machines) else { continue };
         writeln!(out, "{a}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -180,7 +247,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manage_help_shows_action_keys() {
+        let usage = |name: &str| manage_usage(&manage::tools(true).find(|t| t["name"] == name).unwrap());
+        assert_eq!(usage("worktree_new"), "worktree_new branch [from]");
+        assert_eq!(usage("machine_list"), "machine_list");
+        assert_eq!(usage("machine_projects"), "machine_projects machine");
+        let sub_start = usage("sub_start");
+        assert!(sub_start.contains("[mode]") && sub_start.contains("[worktree]"), "{sub_start}");
+        assert_eq!(usage("machine_pass"), "machine_pass from_machine from_checkout helper to_machine to_checkout destination [note]");
+    }
+
+    #[test]
+    fn management_requires_explicit_opt_in() {
+        let request = r#"{"id":3,"method":"tools/call","params":{"name":"sub_start","arguments":{"agent":"codex","name":"demo","task":"--terminal"}}}"#;
+        assert!(respond(request, false, false).unwrap()["result"]["content"][0]["text"].as_str().unwrap().contains("no tool"));
+        assert!(respond(request, true, false).unwrap()["result"]["isError"] == true);
+        let list = respond(r#"{"id":1,"method":"tools/list"}"#, true, false).unwrap();
+        assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "factory_start"));
+    }
+
+    #[test]
     fn it_lists_its_tools_and_answers_a_call() {
+        let answer = |line: &str| respond(line, false, false);
         let a = answer(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#).unwrap();
         assert_eq!(a["result"]["protocolVersion"], "2025-06-18");
         assert!(answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none(), "a notification is answered nothing");

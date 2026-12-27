@@ -239,6 +239,8 @@ pub struct InboxPreview {
     prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     write_in: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wire_choice: Option<String>,
     options: Vec<String>,
     notes: Vec<String>,
     own: String,
@@ -254,6 +256,11 @@ impl InboxPreview {
             let wire = mallee_driver::wire::at(&dir);
             let mut preview = Self { thread: wire.session(&dir).unwrap_or_default(), ..Default::default() };
             if let Some(q) = wire.pending(&dir) {
+                if asks::quick_choice(&q.asks, &win.agent, 1) {
+                    preview.wire_choice = asks::shown_id(&win.pane, &win.agent, &q.asks, Some(&q.id));
+                    preview.options = q.asks.options;
+                    preview.notes = q.asks.notes;
+                }
                 preview.question = Some(q.asks.text);
                 preview.prompt = Some(q.id);
                 preview.permission = q.permission;
@@ -286,6 +293,14 @@ impl InboxPreview {
             preview.question = Some(a.text);
         }
         win.inbox = Some(preview);
+    }
+
+    pub fn terminal_detail(mut self, pane: &str, working: bool) -> Detail {
+        if crate::wired::is(pane) {
+            // The API tracks the request id. A numbered answer also binds the exact choices shown.
+            self.prompt = self.wire_choice.take();
+        }
+        self.detail(working)
     }
 
     pub fn detail(self, working: bool) -> Detail {
@@ -711,7 +726,8 @@ pub(crate) fn codex_status(screen: &str) -> (bool, bool) {
 // says last, just above its prompt (between the last two rules), is that it was interrupted.
 pub(crate) fn claude_interrupted(screen: &str) -> bool {
     let mut rules = 0;
-    let mut lines = screen.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    // Claude can draw a side panel with a vertical divider even on otherwise empty rows.
+    let mut lines = screen.lines().rev().map(|line| line.trim().trim_end_matches('│').trim_end()).filter(|l| !l.is_empty());
     for _ in 0..14 {
         let Some(line) = lines.next() else { return false };
         if line.starts_with('─') {
@@ -1921,7 +1937,7 @@ pub(crate) fn type_switch(t: &Target, model: &str, effort: &str, was: (&str, &st
                 if n > 0 || sub::maybe_sent(&e) { NotSwitched::Maybe(e) } else { NotSwitched::Failed(e) }
             })?;
         if t.agent == "claude" && line == "/model" {
-            pick_claude(t, model, by.is_some())?;
+            pick_claude(t, model)?;
         }
     }
     thread::sleep(Duration::from_millis(300));
@@ -1946,7 +1962,7 @@ fn claude_picker(screen: &str, model: &str) -> Option<(usize, usize)> {
     Some((cursor?, target?))
 }
 
-fn pick_claude(t: &Target, model: &str, confirm: bool) -> Result<(), NotSwitched> {
+fn pick_claude(t: &Target, model: &str) -> Result<(), NotSwitched> {
     let press = |key| t.check_input().and_then(|_| mux::keys(&t.pane, &[key])).map_err(NotSwitched::Maybe);
     let mut previous = None;
     let mut picked = false;
@@ -1964,7 +1980,8 @@ fn pick_claude(t: &Target, model: &str, confirm: bool) -> Result<(), NotSwitched
                 std::cmp::Ordering::Equal => { press("s")?; picked = true; }
             }
         } else if let Some(a) = asks::on_screen("claude", &screen) {
-            if !confirm || agreed || !asks_to_switch(&a, model) { break; }
+            if !asks_to_switch(&a, model) { break; }
+            if agreed { continue; }
             press("1")?;
             agreed = true;
         } else if let Some((_, last)) = screen.rsplit_once("❯ /model") {
@@ -5493,6 +5510,16 @@ mod tests {
     }
 
     #[test]
+    fn claude_confirms_only_the_selected_session_model() {
+        let screen = "──────────\n  Switch model?\n  Your next response will be slower and use more tokens\n\n  This conversation is cached for the current model. Switching to Haiku 5.5 means the full history gets re-read.\n\n  ❯ 1. Yes, switch to Haiku 5.5\n    2. No, go back\n\n  enter to confirm · esc to cancel";
+        let mut a = super::asks::on_screen("claude", screen).unwrap();
+        assert!(super::asks_to_switch(&a, "haiku"));
+        assert!(!super::asks_to_switch(&a, "opus"));
+        a.text = "Trust this folder?".into();
+        assert!(!super::asks_to_switch(&a, "haiku"));
+    }
+
+    #[test]
     fn claude_picker_requires_the_session_key_and_a_unique_model() {
         use super::claude_picker;
         let screen = "Select model
@@ -5556,6 +5583,9 @@ mod tests {
         std::fs::write(dir.join("wire"), "acp").unwrap();
         std::fs::write(dir.join("session"), "shop").unwrap();
         std::fs::write(dir.join("session.json"), options("a").to_string()).unwrap();
+        let mut window = crate::places::Window { pane: pane.clone(), agent: "grok".into(), ..Default::default() };
+        super::InboxPreview::read(&mut window);
+        assert!(window.inbox.is_some(), "protocol threads have no screen to capture");
         let t = super::Target { pane, epoch: 1, ..Default::default() };
         let (target, (tx, rx)) = (std::sync::Arc::new(std::sync::Mutex::new(t.clone())), std::sync::mpsc::channel());
         let (held, its) = (target.clone(), t.clone());
@@ -5890,6 +5920,9 @@ mod tests {
         let working = format!("⏺ Sleeping\n  ⎿  $ sleep 45 (11s)\n✻ Coalescing… (19s)\n{rule}\n❯ \n{rule}\n  esc to interrupt\n");
         assert!(!claude_interrupted(&working));
         let rejected = format!("⏺ Write(notes.txt)\n  ⎿  Rejected write to notes.txt\n      1 hello\n      2 world\n{rule}\n❯ \n{rule}\n  -- INSERT -- ⏸ manual mode on · ← 4 agents\n");
+        let split = format!("● Write(notes.txt)     │\n ⎿  Rejected write to notes.txt   │\n  1 hello    │\n      │\n{rule}\n❯ \n{rule}\n -- INSERT -- ⏸ manual mode on");
+        assert!(stopped_short("claude", &split));
+        assert!(!stopped_short("claude", &split.replace("1 hello", "✻ Thinking…")));
         assert!(stopped_short("claude", &rejected));
         assert!(stopped_short("claude", &rejected.replace('⏺', "●")));
         assert!(!stopped_short("claude", &rejected.replace("Write(notes.txt)", "Write(other.txt)")));

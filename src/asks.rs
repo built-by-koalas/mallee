@@ -255,7 +255,7 @@ impl Appearance {
 fn appearance(pane: &str, agent: &str, a: &Asks) -> Option<Appearance> {
     let now = steady(redraws(pane)?, a);
     // Claude redraws its startup menu several times while moving the selection.
-    let about = if agent == "claude" && a.text == "Trust this folder?" && claude_folder(a, &crate::mux::cwd(pane))
+    let about = if agent == "claude" && claude_folder(a, &crate::mux::cwd(pane))
         && crate::mux::tagged(pane, "machine").is_empty() { Some("folder at startup".into()) }
         else if before_its_task(pane, agent, a) { Some("before its task".into()) }
         else if agent == "agy" { leave::called(pane, a) } else { None };
@@ -264,14 +264,45 @@ fn appearance(pane: &str, agent: &str, a: &Asks) -> Option<Appearance> {
 
 /// Only Claude's complete startup card for this exact directory, never a tool request.
 pub(crate) fn claude_folder(a: &Asks, folder: &str) -> bool {
+    if a.numbered || !a.ticked.is_empty() || !a.tabs.is_empty() || manual_only(a)
+        || !std::path::Path::new(folder).is_absolute() || visible(folder) != folder || folder.contains(['\n', '\t']) {
+        return false;
+    }
     let mut body = a.drawn.lines().filter(|line| !line.is_empty());
-    a.text == "Trust this folder?" && !a.numbered && a.ticked.is_empty() && a.tabs.is_empty()
-        && !manual_only(a) && a.options == ["No, exit", "Yes, I trust this folder"]
-        && std::path::Path::new(folder).is_absolute() && visible(folder) == folder
-        && body.next() == Some("Trust this folder?")
-        && body.next().is_some_and(|path| path == folder || path == crate::open::tilde(folder))
-        && body.next() == Some("Files here can run code without asking. Learn more")
-        && body.next().is_none()
+    if body.next() != Some(a.text.as_str()) { return false; }
+    let matches = |shown: &str, path: &str| shown == path || shown == crate::open::tilde(path);
+    let Some(path) = body.next() else { return false };
+    match a.text.as_str() {
+        "Trust this folder?" if a.options == ["No, exit", "Yes, I trust this folder"] && matches(path, folder) => {}
+        "Trust this repository?" if a.options == ["No, exit", "Yes, I trust this repository"] => {
+            let dir = std::path::Path::new(folder);
+            let Ok(repo) = mallee_branches::Repo::open(dir) else { return false };
+            let Some(root) = repo.root.to_str() else { return false };
+            if visible(root) != root || root.contains(['\n', '\t']) || !matches(path, root) { return false; }
+            if root != folder && (!body.next().and_then(|l| l.strip_prefix("Opened from ")).is_some_and(|p| matches(p, folder))
+                || !repo.worktrees().is_ok_and(|trees| trees.iter().any(|w| w.path == dir))) { return false; }
+        }
+        _ => return false,
+    }
+    body.next() == Some("Files here can run code without asking. Learn more") && body.next().is_none()
+}
+
+#[test]
+fn repository_trust_requires_the_actual_root_and_worktree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("repo");
+    let wt = base.join("review");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&base).args(args).status().unwrap().success());
+    git(&["init","-q","repo"]);
+    git(&["-C","repo","-c","user.name=t","-c","user.email=t@example.invalid","-c","commit.gpgsign=false","commit","-q","--allow-empty","-m","base"]);
+    git(&["-C","repo","worktree","add","-q","../review"]);
+    let screen = format!("──────────────\n Trust this repository?\n {}\n Opened from {}\n Files here can run code without asking. Learn more\n ❯ No, exit\n   Yes, I trust this repository\n enter to confirm · esc to cancel\n", root.display(), wt.display());
+    let valid = |s: &str| on_screen("claude", s).is_some_and(|a| claude_folder(&a, wt.to_str().unwrap()));
+    assert!(valid(&screen));
+    assert!(!valid(&screen.replace("/repo", "/other")));
+    assert!(!valid(&screen.replace("/review", "/other")));
+    assert!(!valid(&screen.replace("Learn more", "Changed")));
 }
 
 #[test]

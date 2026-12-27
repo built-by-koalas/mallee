@@ -144,6 +144,7 @@ pub enum Status {
     Running,
     Done,
     Failed,
+    Declined,
 }
 
 /// One thing it said or did, in order (`events`). Its thread as kept is still read from its

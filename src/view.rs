@@ -422,7 +422,7 @@ fn question_laid(app: &App, a: &crate::types::Asks, w: u16, notes: crate::tui::N
             };
             crate::types::Asks { text, ..a.clone() }
         });
-        let trust = (app.session.runs() == "claude" && a.text == "Trust this folder?" && !a.drawn.is_empty())
+        let trust = (app.session.runs() == "claude" && matches!(a.text.as_str(), "Trust this folder?" | "Trust this repository?") && !a.drawn.is_empty())
             .then(|| crate::types::Asks { text: a.drawn.clone(), ..a.clone() });
         let mut rows = question_body(&app.question, plan.as_ref().or(wired.as_ref()).or(trust.as_ref()).unwrap_or(a), app.session.own_key(), w, notes, room);
         let text = question_text(&rows);
@@ -1665,7 +1665,7 @@ fn counted(steps: &[&Turn]) -> Vec<Span<'static>> {
         said(format!("{failed} failed"), Style::new().fg(Color::Red), &mut parts);
     }
     for (key, n) in &kinds {
-        if matches!(key.as_str(), "rejected" | "interrupted") {
+        if matches!(key.as_str(), "rejected" | "interrupted" | "unconfirmed") {
             said(format!("{n} {key}"), Style::new().fg(Color::Yellow), &mut parts);
         }
     }
@@ -1678,7 +1678,7 @@ fn counted(steps: &[&Turn]) -> Vec<Span<'static>> {
             // files only written (made whole) say so; any edited among them, edited
             "edited" => format!("✎ {n} {}", if edits { "edited" } else { "wrote" }),
             "ran" => format!("$ {n} ran"),
-            "rejected" | "interrupted" => continue,
+            "rejected" | "interrupted" | "unconfirmed" => continue,
             "searched" => format!("⌕ {n} searched"),
             "listed" => format!("▤ {n} listed"),
             "fetched" => format!("↓ {n} fetched"),
@@ -2625,6 +2625,8 @@ pub(super) fn step_row(t: &Turn) -> Line<'static> {
         spans.push(Span::styled("  failed", Style::new().fg(Color::Red)));
     } else if matches!(t.status.as_str(), "rejected" | "interrupted") {
         spans.push(Span::styled(format!("  {}", t.status), Style::new().fg(Color::Yellow)));
+    } else if t.is_edit() && t.status != "ok" {
+        spans.push(Span::styled("  unconfirmed", Style::new().fg(Color::Yellow)));
     }
     Line::from(spans)
 }
@@ -7712,7 +7714,7 @@ pub(crate) mod tests {
         let row = |t: Turn| step_row(&t).spans.iter().map(|s| s.content.as_ref()).collect::<String>();
         assert_eq!(row(t("Ran cargo test", "")), "  $ cargo test");
         assert_eq!(row(t("Read src/a.rs", "")), "  ≡ Read src/a.rs");
-        assert_eq!(row(t("Edited src/a.rs +3 −1", "")), "  ✎ src/a.rs +3 −1");
+        assert_eq!(row(t("Edited src/a.rs +3 −1", "ok")), "  ✎ src/a.rs +3 −1");
         assert_eq!(row(t("Used computer of claude-in-chrome", "")), "  ◎ Used computer of claude-in-chrome");
         assert_eq!(row(t("Ran false", "error")), "  ✗ false  failed");
         assert!(is_step(&step_row(&t("Ran x", "")).spans[0]));
@@ -7945,7 +7947,12 @@ pub(crate) mod tests {
         let refs: Vec<&Turn> = steps.iter().collect();
         let said: String = counted(&refs).iter().map(|s| s.content.to_string()).collect();
         assert_eq!(said, "1 failed  ∴ thought  ≡ 1 read  ✎ 2 edited +7 −3  $ 1 ran  ◇ claude-in-chrome ×2");
-        let wrote = Turn { kind: "tool".into(), text: "Wrote notes.md +5".into(), ..Default::default() };
+        let proposed = t("tool", "Edited a.txt +1", "");
+        assert_eq!(Line::from(counted(&[&proposed])).to_string(), "1 unconfirmed");
+        assert!(step_row(&proposed).to_string().ends_with("unconfirmed"));
+        let failed = t("tool", "Edited a.txt +1", "error");
+        assert_eq!(Line::from(counted(&[&failed])).to_string(), "1 failed");
+        let wrote = t("tool", "Wrote notes.md +5", "ok");
         assert_eq!(counted(&[&wrote]).iter().map(|s| s.content.to_string()).collect::<String>(), "✎ 1 wrote +5");
         assert_eq!(one_row(counted(&refs), 9).to_string(), "1 failed…");
         assert_eq!(one_row(vec![Span::raw("测试"), Span::raw("A")], 4).to_string(), "测…");

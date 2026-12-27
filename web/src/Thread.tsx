@@ -23,7 +23,7 @@ import { endOf, follow, shiftOf, usePaced } from "./motion.ts";
 import { Diff, Terminal } from "./pieces/Cards.tsx";
 import { Empty, Rows } from "./pieces/Empty.tsx";
 import type { Desk, Sent } from "./desk.ts";
-import { goesFrom, mayWrite, meantFor } from "./desk.ts";
+import { goesFrom, mayWrite, meantFor, shownInStory } from "./desk.ts";
 import { Answered } from "./cards/Answered.tsx";
 import { Plan } from "./cards/Plan.tsx";
 import { above } from "./cards/plan.ts";
@@ -61,7 +61,8 @@ export function Thread({ story, open, koala, now, ask, up, desk, failed }: { sto
     if (!now.delete(id)) now.add(id);
     return now;
   }), []);
-  const going = sent.map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
+  const first = story?.page?.items.find(item => item.body.kind === "you")?.body;
+  const going = sent.filter(s => !shownInStory(s, first?.kind === "you" ? first.text : undefined)).map((s) => <Going key={s.key} sent={s} open={open} up={up} desk={desk} />);
   if (!entries && !story?.page && !state?.asks) {
     if (story?.error) return <p role="alert" class="story-note">{story.error}</p>;
     if (story?.loading && !sent.length) return <Opening text="Loading conversation…"/>;

@@ -487,7 +487,10 @@ fn look(pane: &str, agent: &str, s: &Switch) -> Result<(), NotSwitched> {
     if s.fresh && !mux::try_tagged(pane, "pending").map_err(NotSwitched::Failed)?.is_empty() {
         return Err(NotSwitched::Unsupported("Not switched: the helper has an undelivered task.".into()));
     }
-    if !mux::tagged(pane, "stream").is_empty() { return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} takes its model only as it starts."))); }
+    // A handoff starts another agent. It leaves the source stream's model alone.
+    if (s.agent.is_empty() || !crate::wired::is(pane)) && !mux::tagged(pane, "stream").is_empty() {
+        return Err(NotSwitched::Unsupported(format!("Not switched: this {agent} takes its model only as it starts.")));
+    }
     // the list and the person's rules as they are now, at work too: they can have changed since it was chosen
     let (to, own) = if s.agent.is_empty() { (agent, Some(s.was.0.as_str())) } else { (s.agent.as_str(), None) };
     // (what a terminal hands over was looked at there the moment before, with the models it knows)

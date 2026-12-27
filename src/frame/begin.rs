@@ -1,7 +1,7 @@
 //! A blank tab owns its words until Begin returns the address of the new conversation.
 use super::*;
 use crate::compose::Composer;
-use mallee::api::composer::{Begin, Choices, WorkPlace};
+use mallee::api::composer::{Begin, Choices, StartChoices, WorkPlace};
 use mallee::web::desk::Action as Desk;
 use ratatui::crossterm::event::KeyModifiers as Mods;
 
@@ -15,6 +15,7 @@ pub(super) struct Draft {
     agent: String,
     model: String,
     picker: Option<Models>,
+    remote_agents: Vec<(String, String)>,
     message: String,
     key: Option<String>,
     pub(super) sending: bool,
@@ -40,22 +41,30 @@ impl Draft {
     }
 }
 
-fn places(project: String) -> Result<Choices, String> {
+fn places(project: String) -> Result<StartChoices, String> {
+    if project.starts_with('@') {
+        let mut backend = Backend::everywhere()?;
+        backend.execute(Command::Desk { action: Desk::Connect { remote: true } })?;
+        return backend.remote_choices(&project);
+    }
     let Reply::Places(places) = Backend::everywhere()?.execute(Command::Places { project })? else {
         return Err("Expected a choice of folders.".into());
     };
-    Ok(places)
+    Ok((places, vec![]))
 }
 
 fn send(mut message: Begin, images: Vec<String>) -> Result<String, String> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::Read;
     let mut backend = Backend::everywhere()?;
-    backend.execute(Command::Desk { action: Desk::Connect { remote: false } })?;
+    let remote = message.project.starts_with('@');
+    if remote && !images.is_empty() { return Err("Remote threads take text only.".into()); }
+    backend.execute(Command::Desk { action: Desk::Connect { remote } })?;
     for _ in 0..40 {
         if let Reply::Desk(event) = backend.execute(Command::Desk { action: Desk::Next { wait_ms: 250 } })?
             && event["event"] == "home"
         {
+            if remote { backend.remote_choices(&message.project)?; }
             for (i, path) in images.iter().enumerate() {
                 let tag = format!("[Image #{}]", i + 1);
                 if !message.text.contains(&tag) {
@@ -90,8 +99,13 @@ fn send(mut message: Begin, images: Vec<String>) -> Result<String, String> {
     Err("Still waiting for the list of threads. Try again.".into())
 }
 
+pub(super) enum Destination {
+    Local(mallee::api::ThreadKey),
+    Remote(Result<std::process::Command, String>),
+}
+
 pub(super) enum Update {
-    Places(String, Result<Choices, String>),
+    Places(String, Result<StartChoices, String>),
     Started(Result<String, String>),
 }
 
@@ -103,7 +117,7 @@ fn fetch_places(id: String, project: String, out: mpsc::Sender<(String, Update)>
 }
 
 impl App {
-    pub(super) fn new_conversation(&mut self, dir: String, own: bool) {
+    pub(crate) fn new_conversation(&mut self, dir: String, own: bool) {
         if !self.leave_page() {
             return;
         }
@@ -135,12 +149,12 @@ impl App {
         let d = drafts.entry(id.clone()).or_default();
         if d.project.is_empty() {
             let root = project.as_deref().unwrap_or(&worker.checkout);
-            d.project = data
+            d.project = if root.starts_with('@') { root.to_owned() } else { data
                 .rows
                 .iter()
                 .find(|r| r.thread.as_ref().is_some_and(|t| t.cwd == root))
                 .map(|r| r.project.clone())
-                .unwrap_or_else(|| root.to_owned());
+                .unwrap_or_else(|| root.to_owned()) };
             d.agent = provider.clone().unwrap_or_else(|| self.session.agent.clone());
             fetch_places(id.clone(), d.project.clone(), worker.notify.clone());
         }
@@ -151,7 +165,11 @@ impl App {
             self.session.dirty = true;
             match result {
                 Update::Places(project, result) if project == d.project => match result {
-                    Ok(choices) => {
+                    Ok((choices, agents)) => {
+                        if let Some(first) = agents.first() {
+                            if !agents.iter().any(|(agent, _)| *agent == d.agent) { d.agent = first.0.clone(); }
+                            d.remote_agents = agents;
+                        }
                         if let Some(last) = &choices.last
                             && provider.is_none()
                             && d.picker.is_none()
@@ -170,6 +188,7 @@ impl App {
                         d.places = Some(choices);
                         d.message.clear();
                     }
+                    Err(e) if d.project.starts_with('@') => d.message = format!("Enter to retry · {e}"),
                     Err(e) => d.message = e,
                 },
                 Update::Places(..) => {}
@@ -190,20 +209,25 @@ impl App {
             d.message = if d.address.is_some() { "Opening the thread…".into() } else { format!("Starting {}…",d.agent) };
             self.session.dirty = true;
         }
-        if let Some(address) = &d.address
-            && let Some(t) = data.rows.iter().find(|r| r.address.as_ref() == Some(address)).and_then(|r| r.thread.clone())
-        {
-            let id = id.clone();
-            let same = t.cwd == worker.checkout;
-            let action = if same {
-                Action::Began { id: id.clone(), thread: t.clone() }
-            } else {
-                Action::Close { tab: Tab::Begin { id: id.clone(), project: None, provider: None } }
+        let Some(address) = &d.address else { return };
+        let close = || Action::Close { tab: Tab::Begin { id: id.clone(), project: None, provider: None } };
+        let (action, destination) = if d.project.starts_with('@') {
+            let tree = match d.places.as_ref().and_then(|p| p.choices.get(d.place)).map(|p| &p.place) {
+                Some(WorkPlace::Folder) => "",
+                Some(WorkPlace::Worktree(name)) => name.as_str(),
+                _ => return,
             };
-            let _ = worker.send.send(Request::Change(action));
-            d.address = None;
-            self.frame.begun = Some((id, t));
-        }
+            (close(), Destination::Remote(mallee::alone::open_started(&d.project, tree, &d.agent, address)))
+        } else {
+            let Some(t) = data.rows.iter().find(|r| r.address.as_ref() == Some(address)).and_then(|r| r.thread.clone()) else { return };
+            let action = if t.cwd == worker.checkout {
+                Action::Began { id: id.clone(), thread: t.clone() }
+            } else { close() };
+            (action, Destination::Local(t))
+        };
+        let _ = worker.send.send(Request::Change(action));
+        d.address = None;
+        self.frame.begun = Some((id.clone(), destination));
     }
 
     pub(super) fn scroll_models(&mut self, down: bool) -> bool {
@@ -305,6 +329,11 @@ impl App {
                 d.message = "Clear the draft or send it before quitting.".into();
                 return true;
             }
+            Enter if d.places.is_none() && !d.message.is_empty() && d.project.starts_with('@') => {
+                d.message.clear();
+                fetch_places(id, d.project.clone(), worker.notify.clone());
+                return true;
+            }
             Enter if k.modifiers.is_empty() => {
                 if d.input.text.trim().is_empty() {
                     return true;
@@ -324,7 +353,7 @@ impl App {
                     d.key = Some(format!("{n:016x}"));
                 }
                 let message = Begin {
-                    scoped: false,
+                    scoped: d.project.starts_with('@'),
                     key: d.key.clone().unwrap_or_default(),
                     project: d.project.clone(),
                     place: place.place.clone(),
@@ -344,6 +373,7 @@ impl App {
                 });
                 return true;
             }
+            Up if d.project.starts_with('@') => return true,
             Up => {
                 let mut projects = Vec::new();
                 for r in &self.frame.data.as_ref().unwrap().rows {
@@ -376,8 +406,8 @@ impl App {
                 if d.places.is_none() {
                     return true;
                 }
-                let mut list = vec![];
-                for a in self.session.agents.iter().filter(|a| a.installed) {
+                let mut list = d.remote_agents.clone();
+                for a in self.session.agents.iter().filter(|a| a.installed && !d.project.starts_with('@')) {
                     for model in self.session.models_of(&a.name) {
                         list.push((a.name.clone(), model));
                     }
@@ -413,6 +443,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, area: Rect, id: &str, front: bo
     let x = area.x + 2;
     let w = area.width.saturating_sub(7);
     let name = std::path::Path::new(&d.project).file_name().unwrap_or_default().to_string_lossy();
+    let name = d.project.strip_prefix('@').and_then(|p| p.split_once('/')).map_or_else(|| name.to_string(), |(host, _)| format!("{name} on {host}"));
     let place = d.places.as_ref().and_then(|c| c.choices.get(d.place));
     let (rows, (r, c)) = match d.input.paste_label() {
         Some(label) => {
@@ -460,7 +491,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, area: Rect, id: &str, front: bo
     let mut at = x + 3;
     for (label, key) in [
         (format!("{} {}{model}", mallee::icons::of(&d.agent).mark, d.agent), KeyCode::Tab),
-        (format!("{name} ▾"), KeyCode::Up),
+        (if d.project.starts_with('@') { name } else { format!("{name} ▾") }, KeyCode::Up),
         (format!("{} ▾", place.map_or("Loading…", |p| p.name.as_str())), KeyCode::Down),
     ] {
         let width = (Span::raw(&label).width() as u16).min(area.right().saturating_sub(at + 1));
@@ -478,5 +509,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, area: Rect, id: &str, front: bo
     }
     let note = if !d.message.is_empty() { &d.message } else { place.map_or("", |p| p.explanation.as_str()) };
     line(f, x + 3, under + 1, w, note, view::HOME_META);
-    line(f, x, area.bottom() - 1, w + 3, "Enter start  ↑ project  ↓ where it works  ⌃P model  ⌃Z menu", view::HOME_META);
+    let keys = if d.project.starts_with('@') { "Enter start  ↓ checkout  Tab agent/model" }
+        else { "Enter start  ↑ project  ↓ where it works  ⌃P model  ⌃Z menu" };
+    line(f, x, area.bottom() - 1, w + 3, keys, view::HOME_META);
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { OpenState, Row, Turn } from "./wire.ts";
 import type { Entry } from "./world.ts";
-import { atOf, blocks, plainWords, sizeOf, replies, slashed, stopNote, summary, toldOf, writingOf } from "./words.ts";
+import { atOf, blocks, label, plainWords, sizeOf, replies, slashed, stopNote, summary, toldOf, writingOf } from "./words.ts";
 
 const turn = (n: number, kind: string, text: string, more: Partial<Turn> = {}): Turn => ({
   n, kind, text, at: "", status: "ok", options: [], from: "", to: "", note: "", output: "", lines: 0, took: 0, ...more,
@@ -19,6 +19,14 @@ test("steps in a row are one block, and what the person says parts them", () => 
   assert.deepEqual(got.map((b) => [b.id, b.kind, b.turns.length]), [
     ["1", "person", 1], ["2", "tools", 2], ["5", "prose", 1], ["6", "command", 1], ["8", "marker", 1], ["9", "news", 1],
   ]);
+});
+
+test("a proposed edit only reports a write once confirmed", () => {
+  for (const status of ["rejected", "interrupted", "error", "running", ""]) {
+    const edit = turn(1, "tool", "Wrote a.ts +4 −0", { status });
+    assert.doesNotMatch(says(edit), /wrote|edited/i);
+    assert.equal(label(edit), "Proposed change to a.ts");
+  }
 });
 
 test("a fold says what was done, with names", () => {

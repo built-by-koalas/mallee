@@ -208,7 +208,7 @@ export function connect(keys: string[], tab: (anew: boolean) => string, good: (k
         let on = stream;
         // (asked again on another stream, what is for the open thread waits until that is open there too: else mallee says that its agent is gone)
         const needs = opened === stream && "thread" in params && params.thread !== "new"
-          && !(typeof params.thread === "string" && params.thread.startsWith("new:/"));
+          && !(typeof params.thread === "string" && (params.thread.startsWith("new:/") || params.thread.startsWith("new:@")));
         const began = Date.now();
         const post = async (more: { again?: number } = {}): Promise<Told<M>> => {
           const body: Ask<M> = { stream: on, method, params: { ...params, ...more }, ...(once && { key: once }) };

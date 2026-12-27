@@ -179,6 +179,7 @@ pub fn mode_flags(agent: &str, mode: &str) -> Result<Vec<String>, String> {
         ("claude", "ask") => f(&["--permission-mode", "manual"]),
         ("grok", "ask") => f(&["--permission-mode", "default"]),
         // its config may leave approvals to a reviewer of its own, or its sandbox open
+        ("codex", "edits") => f(&["-a", "on-request", "-s", "workspace-write", "-c", "approvals_reviewer=user"]),
         ("codex", "ask") => f(&["-a", "on-request", "-s", "read-only", "-c", "approvals_reviewer=user"]),
         // auto is its own default
         ("agy", "ask") => f(&["--settings", r#"{"agentMode":"","toolPermission":"request-review"}"#]),
@@ -295,6 +296,7 @@ pub fn asks(agent: &str, mode: &str) -> String {
         ("pi", _) => "pi never asks: its commands and edits go ahead without you".into(),
         // never said to ask first: in the real tries it ran a command that writes without asking
         ("grok", _) => "grok decides by its own settings what it asks".into(),
+        ("codex", "edits") => "codex can write in the workspace and asks you for escalations".into(),
         ("codex", _) => "codex asks you before edits, and before commands that write or use the network".into(),
         (_, "edits") => format!("{agent} asks you before commands your own rules do not allow. Its edits go ahead"),
         (_, "plan") => format!("{agent} asks you before commands your own rules do not allow, and edits nothing"),

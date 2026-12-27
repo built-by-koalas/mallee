@@ -74,6 +74,23 @@ fn async_choice_reopens_once_and_starts_one_follow_up() {
 }
 
 #[test]
+fn active_async_question_steers_only_once_even_after_a_reconnect() {
+    let (_guard, s) = run("working-choice", "fruit-working", &[]);
+    Codex.start(&s).unwrap();
+    let q = asked(&s.dir);
+    assert_eq!(Codex.state(&s.dir), Some(State::Waiting));
+    Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(1)).unwrap();
+    SEEN.lock().unwrap().remove(&s.dir);
+    assert!(Codex.pending(&s.dir).is_none());
+    assert!(Codex.answer_as(&s.dir, &q.id, &q.asks, Answer::Choice(0)).is_err());
+    let lines = read(&s.dir.join("in.jsonl"), 0).0;
+    let sent: Vec<_> = lines.iter().filter(|v| v["method"] == "turn/steer").collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["params"]["expectedTurnId"], "tu-1");
+    assert_eq!(sent[0]["params"]["input"][0]["text"], "Plum");
+}
+
+#[test]
 fn streamed_async_question_waits_and_can_be_dismissed_without_a_send() {
     let (_guard, s) = run("async-item", "fruit-item", &[]);
     Codex.start(&s).unwrap();
@@ -313,6 +330,25 @@ fn an_unsent_final_answer_keeps_the_previous_fields() {
     Codex.answer(&s.dir, &last.id, &last.asks, "again").unwrap();
     rests(&s.dir);
     assert!(Codex.last_said(&s.dir).contains("Apple"));
+}
+
+#[test]
+fn edits_keep_the_human_reviewer_through_followups() {
+    let (_run, mut s) = run("edits", "first", &[]);
+    s.mode = "edits".into();
+    Codex.start(&s).unwrap();
+    rests(&s.dir);
+    assert_eq!(Codex.mode(&s.dir).as_deref(), Ok("edits"));
+    Codex.tell(&s.dir, "next", &[]).unwrap();
+    rests(&s.dir);
+    let lines = read(&s.dir.join("in.jsonl"), 0).0;
+    let turns: Vec<_> = lines.iter().filter(|v| v["method"] == "turn/start").collect();
+    assert_eq!(turns.len(), 2);
+    for turn in turns {
+        assert_eq!(turn["params"]["sandboxPolicy"]["type"], "workspaceWrite");
+        assert_eq!(turn["params"]["approvalsReviewer"], "user");
+        assert_eq!(turn["params"]["approvalPolicy"], "on-request");
+    }
 }
 
 #[test]

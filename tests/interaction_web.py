@@ -1,6 +1,7 @@
 """Chrome and the TUI against two disposable Mallee homes and provider stand-ins.
 
 Run with PW pointing to playwright-core, and pass the Mallee executable.
+Run with TEST_HANDOFF=1 or TEST_HANDOFF=remote for local or remote Codex to Claude.
 """
 import json
 import os
@@ -57,6 +58,29 @@ const submit = async (p, keyboard = false) => {
     const context = await browser.newContext({viewport:{width:1440,height:950}});
     const page = await context.newPage();
     await page.goto(target);
+    if (process.env.TEST_HANDOFF) {
+      const far = process.env.TEST_HANDOFF === "remote";
+      if (far) {
+        await page.goto(address("/machines"));
+        await page.getByRole("button", {name:/box.*garden.*thread/}).click();
+        await page.getByRole("button", {name:"garden + New thread",exact:true}).waitFor();
+      }
+      await page.goto(address("/t/" + encodeURIComponent((far ? "@box/" : "") + "codex:th-1")));
+      await page.getByText("done: garden source",{exact:true}).last().waitFor();
+      await page.keyboard.press("Control+p");
+      const panel = page.getByRole("dialog",{name:"Switch"});
+      await panel.getByRole("radio",{name:"claude",exact:true}).check();
+      await panel.getByRole("radio",{name:"Haiku",exact:true}).check();
+      await panel.getByRole("button",{name:"Choose claude"}).click();
+      const draft = page.locator("main textarea").last();
+      await draft.fill("garden handoff");
+      const sent = page.waitForResponse(r => r.request().postData()?.includes('"method":"say"'),{timeout:60000});
+      await draft.press("Enter");
+      const reply = await (await sent).json();
+      assert.match(reply.result?.thread ?? "", far ? /^@box\/claude:/ : /^claude:/, JSON.stringify(reply));
+      await page.getByText("Reply to garden handoff",{exact:true}).last().waitFor();
+      return;
+    }
     await page.goto(address(local));
     await page.getByLabel("Where it works").getByText("In the folder itself").waitFor({state:"attached"});
     await save(page, "Local project draft");
@@ -71,8 +95,11 @@ const submit = async (p, keyboard = false) => {
     assert.equal(page.url(), address(remote));
     await page.getByRole("heading", {name:"New thread on box",exact:true}).waitFor();
     await page.getByText(process.env.REMOTE_PROJECT,{exact:true}).waitFor();
-    assert.equal(await box(page).count(), 0);
-    assert.equal(await page.getByRole("button",{name:"Start",exact:true}).count(),0);
+    await page.getByLabel("Where it works").getByText("In the folder itself").waitFor({state:"attached"});
+    assert.equal(await box(page).inputValue(), "");
+    await save(page, "Remote project draft");
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('textarea[aria-label="What should be done"]')?.value === "Remote project draft");
 
     const compact = await context.newPage({viewport:{width:390,height:844}});
     await compact.setViewportSize({width:390,height:844});
@@ -119,7 +146,17 @@ const submit = async (p, keyboard = false) => {
     await page.getByRole("radio",{name:"Pear",exact:true}).check();
     await submit(page);
     await page.getByText("done: Pear",{exact:true}).waitFor();
-    console.log("PASS Chrome remote question reached only the owning simulated SSH host");
+    const follow = page.getByRole("textbox",{name:"Message to codex",exact:true});
+    await follow.fill("remote-follow-up");
+    await page.keyboard.press("Control+p");
+    const panel = page.getByRole("dialog",{name:"Switch"});
+    await panel.getByRole("radio",{name:"Shop 2",exact:true}).check();
+    await panel.getByRole("button",{name:"Switch",exact:true}).click();
+    await page.getByText(/codex is on shop-2/).waitFor();
+    assert.equal(await follow.inputValue(),"remote-follow-up");
+    await follow.press("Enter");
+    await page.getByText("done: remote-follow-up",{exact:true}).waitFor();
+    console.log("PASS Chrome remote question and follow-up reached the owning simulated SSH host");
 
     await page.goto(address("/t/" + encodeURIComponent("codex:th-1")));
     const message = page.getByRole("textbox",{name:"Message to codex",exact:true});
@@ -158,12 +195,16 @@ with tempfile.TemporaryDirectory(prefix="mi-", dir="/tmp") as temp:
         stand_in = Path(__file__).resolve().parents[1]/"crates/driver/src/wire/codex/stand_in.py"
         shutil.copyfile(stand_in, h/"bin/codex")
         (h/"bin/codex").chmod(0o700)
+        if h == peer:
+            (h/".codex").mkdir(exist_ok=True)
+            (h/".codex/models_cache.json").write_text(json.dumps({"models":[
+                dict(slug=f"shop-{n}", display_name=f"Shop {n}", visibility="list", priority=n) for n in (1,2)]}))
     config = home/"config/mallee"
     (config/"projects").write_text(f"{project}\n{second}\n")
     (config/"runtimes.json").write_text('[{"name":"box","ssh":"box"},{"name":"away","ssh":"away"}]')
     (config/"machine-roots.json").write_text(json.dumps({str(project):{"box":str(remote)}}))
     (peer/"config/mallee/projects").write_text(str(remote)+"\n")
-    env = {**os.environ, **tui.environment(home)}
+    env = {**os.environ, **tui.environment(home), "STAND_IN":"models"}
     for inherited in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_CACHE_HOME"):
         env.pop(inherited, None)
 
@@ -177,6 +218,26 @@ with tempfile.TemporaryDirectory(prefix="mi-", dir="/tmp") as temp:
         return events, [r["params"]["input"][-1]["text"] for r in events if r.get("method") == "turn/start"]
 
     try:
+        if os.environ.get("TEST_HANDOFF"):
+            # Codex normally saves its own transcript, read when the next agent takes over.
+            owner, folder = (peer, remote) if os.environ["TEST_HANDOFF"] == "remote" else (home, project)
+            sessions = owner/".codex/sessions/2026/01/01"
+            sessions.mkdir(parents=True)
+            rows = [dict(type="session_meta", payload=dict(cwd=str(folder), id="th-1"))]
+            for role, text in [("user","garden source"), ("assistant","done: garden source")]:
+                rows.append(dict(type="response_item", payload=dict(type="message", role=role, content=[dict(text=text)])))
+            (sessions/"rollout-2026-01-01T00-00-00-th-1.jsonl").write_text("".join(json.dumps(r)+"\n" for r in rows))
+            (owner/".claude/.credentials.json").write_text("{}")
+            run("sub", "start", "codex", "--name", "garden", "garden source", owner=owner, cwd=folder)
+            url = re.search(r"http://127\.0\.0\.1:[0-9]+/\S+", run("web", "--no-open").stdout).group()
+            subprocess.run(["node","-e",BROWSER], env={**env, "MALLEE_TEST_URL":url}, timeout=100, check=True)
+            [started] = (owner/"started").read_text().splitlines()
+            args = json.loads(started)[2]
+            assert args[args.index("--model")+1] == "haiku", args
+            assert next(owner.glob("chat-*.input")).read_text().splitlines().count("garden handoff") == 1
+            print("PASS Chrome handed a live protocol Codex thread to Claude Haiku once")
+            raise SystemExit(0)
+
         started = run("sub", "start", "codex", "--name", "async-fruit", "fruit-item")
         assert "started on its task" in started.stdout, started
         started = run("sub", "start", "codex", "--name", "async-fruit", "fruit-item", owner=peer, cwd=remote)
@@ -193,7 +254,10 @@ with tempfile.TemporaryDirectory(prefix="mi-", dir="/tmp") as temp:
             if browser.returncode != 0:
                 print("Fixture start messages", owner.name, turns, flush=True)
             else:
-                assert turns == ["fruit-item", picked] + (["ask"] if owner == home else []), turns
+                assert turns == ["fruit-item", picked] + (["ask"] if owner == home else ["remote-follow-up"]), turns
+                if owner == peer:
+                    sent = [r["params"] for r in events if r.get("method") == "turn/start"]
+                    assert sent[-1]["model"] == "shop-2", sent
                 if owner == home:
                     replies = [r["result"]["answers"] for r in events if r.get("id") == 9 and "result" in r]
                     assert replies == [{"a":{"answers":["Apple"]},"b":{"answers":["Fixture write-in"]}}], replies
@@ -222,13 +286,13 @@ with tempfile.TemporaryDirectory(prefix="mi-", dir="/tmp") as temp:
         terminal.expect("done: Pear")
         print("PASS TUI Inbox reopened the async card and delivered the selected answer")
         terminal = tui.Terminal(peer, cwd=remote, args=("codex", "--here", "--thread", "th-1"))
-        terminal.expect("done: Pear")
+        terminal.expect("done: remote-follow-up")
         terminal.paste("peer fixture follow-up")
         terminal.keys("Enter")
         terminal.expect("done: peer fixture follow-up")
         print("PASS peer TUI opened its own conversation and continued it")
         assert sent_to(home)[1] == ["fruit-item", "Plum", "ask", "fixture follow-up", "fruit-item", "Pear"]
-        assert sent_to(peer)[1] == ["fruit-item", "Pear", "peer fixture follow-up"]
+        assert sent_to(peer)[1] == ["fruit-item", "Pear", "remote-follow-up", "peer fixture follow-up"]
     finally:
         run("web", "stop", check=False)
         for socket in (root/"mux", home/"private.sock", peer/"private.sock"):

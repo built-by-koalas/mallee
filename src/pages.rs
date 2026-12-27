@@ -87,6 +87,7 @@ pub enum Did {
     Closed,
     /// another page in its place
     Open(Kind),
+    RemoteNew(String),
     /// a sub's thread, by its pane while that lives, else its conversation in its folder
     Thread { pane: String, conversation: String, folder: String },
     /// An agent's own terminal, by its pane: of this computer, or `at` another as `mallee go` names it (tree@machine)
@@ -213,6 +214,7 @@ impl App {
         match did {
             None | Some(Did::Kept | Did::Passed) => {}
             Some(Did::Closed) => { self.leave_page(); }
+            Some(Did::RemoteNew(project)) => self.new_conversation(project, false),
             Some(Did::Open(Kind::Note(slug, version))) => self.page_note(&slug, version),
             Some(Did::Open(kind)) => {
                 let before = self.session.note.clone();

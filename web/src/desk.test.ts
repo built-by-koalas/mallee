@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { Desk, filesGo, NO_FILES, goesFrom, type Memory } from "./desk.ts";
+import { Desk, filesGo, NO_FILES, goesFrom, shownInStory, type Memory } from "./desk.ts";
 import { Keeps } from "./keeps.ts";
 import type { Link } from "./link.ts";
 import { read, type Calls, type FromServer, type OpenState, type Target, type Waiting } from "./wire.ts";
@@ -304,6 +304,20 @@ test("A1: the first words of a new thread don't come back into the box once they
   desk.look({ ...open({ thread: "named", busy: true, target }, [[1, "Begin"]]), thread: "named", by: "t1" });
   await pass(1000);
   assert.deepEqual([desk.box("named").text, desk.box("named").sent.length, mallee.draft], ["", 0, ""]);
+});
+
+test("A1: a protocol thread can start at turn zero on either machine", async (t) => {
+  const { desk, mallee } = await setup(t);
+  for (const thread of ["codex:a", "@box/codex:a"]) {
+    mallee.told["start"] = { result: { thread } };
+    await desk.starts({ machine: thread.startsWith("@") ? "box" : "macbook", project: "p1", agent: "codex", model: "", effort: "", text: "Begin" });
+    const first = desk.box(thread).sent[0]!;
+    assert.ok(shownInStory(first, "Begin"));
+    assert.ok(!shownInStory({ ...first, through: 0 }, "Begin"));
+    assert.ok(!shownInStory({ ...first, at: "failed" }, "Begin"));
+    desk.look({ ...open({ thread }, [[0, "Begin"]]), thread, by: thread });
+    assert.equal(desk.box(thread).sent.length, 0);
+  }
 });
 
 test("A2: only where mallee surely sent nothing is it said so", async (t) => {

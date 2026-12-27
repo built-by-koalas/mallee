@@ -2281,6 +2281,7 @@ impl App {
         for t in self.auto.clone() {
             let Some(row) = self.dash_rows().into_iter().find(|r| !r.foreign && r.target == t) else { continue };
             let Some(a) = self.details.get(&row.key).and_then(|d| d.asks.as_ref()) else { continue };
+            if row.machine != "local" && mallee::wired::is(&row.pane) { continue; }
             if asks::manual_only(a) || mallee::plan::claudes(&row.agent, a) || pages::factory::has(self, &row.pane) { continue; }
             let Some(i) = a.options.iter().position(|o| o.to_lowercase().starts_with("yes")) else { continue };
             // (all agents are stopped: a yes would set it to work)
@@ -3377,7 +3378,7 @@ impl App {
                                     for win in &mut wt.windows {
                                         if let Some(preview) = win.inbox.take() && !win.pane.is_empty() {
                                             let key = inbox_key(&machine.name, &wt.path, &win.pane);
-                                            fresh.insert(key, preview.detail(win.working));
+                                            fresh.insert(key, preview.terminal_detail(&win.pane, win.working));
                                         }
                                     }
                                 }
@@ -8901,6 +8902,9 @@ fn run() -> Result<(), String> {
         }
     if all.first().is_some_and(|a| a == "storage") {
         return mallee::storage::run(&all[1..]);
+    }
+    if all.first().is_some_and(|a| a == "manage") {
+        return mcp::cli(&all[1..]);
     }
     if all.first().is_some_and(|a| a == "sub") {
         return sub::run(&all[1..]);

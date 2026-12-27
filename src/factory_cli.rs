@@ -24,6 +24,15 @@ enum Does {
         #[arg(long)] confirm: String,
         #[arg(long)] json: bool,
     },
+    /// Relay the person's explicit decision on the exact question from show or events
+    Decide {
+        /// run/step/attempt/inputs
+        key: factory::AskKey,
+        pick: factory::Pick,
+        /// The person's words including their reason when one is required
+        #[arg(long)] user_decision: String,
+        #[arg(long)] json: bool,
+    },
     /// Recent efficiency choices and controls
     Decisions,
     /// A recorded check for a manager. Pass --raw to include every redacted line.
@@ -104,6 +113,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let p = what.preview(&dir)?;
             if p.stamp() != confirm { return Err("The setup changed since you previewed it. Preview it again. Nothing was started".into()); }
             shown(&factory::start(&dir, &p)?, json)
+        }
+        Does::Decide { key, pick, user_decision, json } => {
+            let words = user_decision.trim();
+            if words.is_empty() { return Err("Ask the person first and relay their decision.".into()); }
+            let reason = format!("Relayed from chat: {words}");
+            let run = factory::answer(&dir, &key, pick, &reason, factory::Screen::Api).map_err(|e| e.to_string())?;
+            shown(&run, json)
         }
         Does::Decisions => {
             for line in factory::decisions(Some(&dir)) { println!("{line}"); }
@@ -190,9 +206,9 @@ fn print_run(r: &Run) {
         for p in &a.pieces { println!("\n{}:\n{}\n", p.what.title(), p.text); }
         if let Some(diff) = &a.diff { println!("\n{diff}\n"); }
         for o in &a.options {
-            println!("  {}. {}{}{}", o.label, o.consequence, if o.needs_reason { " (needs a reason)" } else { "" }, if Some(o.pick) == a.recommend { " (recommended)" } else { "" });
+            println!("  {}  {}. {}{}{}", serde_json::json!(o.pick), o.label, o.consequence, if o.needs_reason { " (needs a reason)" } else { "" }, if Some(o.pick) == a.recommend { " (recommended)" } else { "" });
         }
-        println!("Only the person answers this, in mallee: open the Inbox");
+        println!("Ask the person in Inbox or relay their explicit chat decision with mallee factory decide {} <pick> --user-decision <words>", a.key);
     }
     if let Some(d) = &r.pr_draft { println!("\nPull request text, to copy:\n\n{d}"); }
 }
@@ -225,7 +241,7 @@ fn events(dir: &Path, id: &str, follow: bool) -> Result<(), String> {
             Some(json!({"step":s.id,"attempt":a.number,"state":a.state,"passed":s.passed,
                 "helper":a.sub.as_ref().map(|h| &h.name),"evidence":proof}))
         }).collect();
-        let question = r.ask.as_ref().map(|a| json!({"key":a.key,"title":a.title,"question":a.question}));
+        let question = r.ask.as_ref().map(|a| json!({"key":a.key,"decision_key":a.key.to_string(),"title":a.title,"question":a.question,"options":a.options,"bound":a.bound}));
         let event = json!({"run":id,"state":r.state,"at":r.at,"commit":r.head,"steps":steps,
             "question":question,"needs_person":matches!(r.state, RunState::NeedsYou)});
         if last.as_ref() != Some(&event) {

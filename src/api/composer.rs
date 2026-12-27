@@ -34,7 +34,49 @@ pub struct Selection {
     pub model: String,
 }
 
+pub type StartChoices = (Choices, Vec<(String, String)>);
+
 impl Backend {
+    /// Resolve a machine-qualified project on the connected desk, without falling back to local choices.
+    pub fn remote_choices(&mut self, project: &str) -> Result<StartChoices> {
+        use crate::web::{Call, desk::Action};
+        use super::{Command, Reply};
+        let (machine, root) = project.strip_prefix('@').and_then(|p| p.split_once('/')).ok_or("Choose a machine.")?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        loop {
+            let action = Action::Request { method: Call::Places, params: Default::default(), key: None };
+            let Reply::Desk(answer) = self.execute(Command::Desk { action })? else { return Err("No project list.".into()) };
+            let peer = answer["result"]["machines"].as_array().into_iter().flatten().skip(1).find(|m| m["name"] == machine);
+            if let Some(m) = peer.filter(|m| m["state"] == "ok" && m["projects"].as_array().is_some_and(|ps| !ps.is_empty())) {
+                let folder = m["projects"].as_array().into_iter().flatten().find(|p| p["id"] == root)
+                    .ok_or_else(|| format!("{root} is not listed on {machine}."))?;
+                let choices: Vec<_> = folder["worktrees"].as_array().into_iter().flatten().filter_map(|t| {
+                    let name = t["name"].as_str()?;
+                    Some(Place {
+                        place: if name.is_empty() { WorkPlace::Folder } else { WorkPlace::Worktree(name.into()) },
+                        name: if name.is_empty() { "In the folder itself".into() } else { name.into() },
+                        explanation: format!("{machine} · {} · {root}", t["branch"].as_str().unwrap_or_default()),
+                        blocked: None,
+                    })
+                }).collect();
+                let mut agents = vec![];
+                for a in m["agents"].as_array().into_iter().flatten().filter(|a| a["installed"] == true) {
+                    let Some(name) = a["name"].as_str() else { continue };
+                    agents.push((name.to_owned(), String::new()));
+                    for model in a["models"].as_array().into_iter().flatten().filter_map(|v| v["id"].as_str()) {
+                        agents.push((name.to_owned(), model.to_owned()));
+                    }
+                }
+                if choices.is_empty() || agents.is_empty() { return Err(format!("No available checkout or agent on {machine}.")); }
+                return Ok((Choices { choices, last: None }, agents));
+            }
+            if std::time::Instant::now() >= until || peer.is_some_and(|m| m["state"] == "offline" || m["state"] == "old") {
+                return Err(format!("Cannot read projects on {machine}. Check the connection. Nothing was sent."));
+            }
+            self.execute(Command::Desk { action: Action::Next { wait_ms: 500 } })?;
+        }
+    }
+
     pub fn places(&self, project: &str) -> Result<Choices> {
         if !side::enabled() {
             return Err("Turn on New layout first.".into());
@@ -287,6 +329,22 @@ pub struct Begin {
 
 impl Begin {
     pub(crate) fn prepare(&self, host: &str) -> Result<Value> {
+        if let Some(address) = self.project.strip_prefix('@') {
+            let (machine, project) = address.split_once('/').ok_or("Choose a remote project.")?;
+            if !side::enabled() || !self.scoped || machine == host || machine == "local" || machine.is_empty()
+                || !Path::new(project).is_absolute() || project == "/" || !self.pictures.is_empty()
+            {
+                return Err("Choose a remote project and send text without attachments.".into());
+            }
+            // Only the owner can validate its registered projects, worktrees and installed agents.
+            let tree = match &self.place {
+                WorkPlace::Folder => "",
+                WorkPlace::Worktree(name) if !name.is_empty() => name,
+                _ => return Err("Choose an existing remote checkout.".into()),
+            };
+            return Ok(json!({"machine":machine,"project":project,"worktree":tree,"agent":self.agent,
+                "model":self.model,"effort":self.effort,"text":self.text,"files":[]}));
+        }
         let places = Backend::everywhere()?.places(&self.project)?;
         let selected = places
             .choices
@@ -308,6 +366,7 @@ impl Begin {
     }
 
     pub(crate) fn remember(self) -> Result<()> {
+        if self.project.starts_with('@') { return Ok(()); }
         let selection = Selection {
             place: self.place,
             agent: self.agent,

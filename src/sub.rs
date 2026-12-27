@@ -52,6 +52,7 @@ mallee sub answer <name> --ask <id> <n | words…>
                                           answer by option number or in your own words;
                                           the id comes with the question
 mallee sub reply <name>                    answer a specific question using JSON on stdin
+mallee sub trust <name>                   review Claude startup trust interactively in this checkout
 mallee sub terminal <name>                open in its own terminal one that has none (its protocol)
 mallee sub back <name>                    close that terminal and drive it over its protocol again
 mallee sub recover <name> [--to agent:model --checked ID]  inspect a limit or authorize a fresh handoff
@@ -128,6 +129,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("{}", kept.unwrap_or_else(|| format!("{} {} was given what {} {} came to; mallee sub wait {} for its reply", b.name, b.agent, a.name, a.agent, b.name)));
             Ok(())
         }
+        "trust" => trust(rest),
         "answer" => answer(rest, None),
         "reply" => {
             let params: serde_json::Value = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
@@ -788,6 +790,14 @@ pub(crate) fn switch_model(p: &mux::Pane, agent: &str, model: &str, fresh: bool)
 }
 
 /// IDs and names work from any checkout, including koala's own folder.
+/// Bind a management request to a helper in this checkout, never a global name or factory worker.
+pub(crate) fn managed_id(key: &str) -> Result<String, String> {
+    let mine = subs(&mux::try_all_panes()?, &root()?, false);
+    let helper = names::resolve(&mine, key)?;
+    if of_a_run(helper)? { return Err("Use the factory run to manage this worker.".into()); }
+    Ok(id_of(&helper.id))
+}
+
 fn sub(key: &str) -> Result<mux::Pane, String> {
     names::resolve(&mux::try_all_panes()?, key).cloned()
 }
@@ -950,6 +960,8 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
             rules: wired_rules(&agent, &crate::memory::facts_here()), env, ..Default::default() };
         let name = Some(of("name")).filter(|n| !n.is_empty() && mux::try_all_panes().is_ok_and(|p| names::available(&p, n).is_ok())).unwrap_or_default();
         let pane = mux::open_wired(&cwd, &of("parent"), &name, start, who)?;
+        // A helper's working directory may be a sibling checkout. Its manager still owns the session.
+        if !of("parent").is_empty() && !of("space").is_empty() { mux::tag(&pane, "space", &of("space")); }
         crate::wired::carry(old, &crate::wired::dir(&pane), of("task"));
         for k in MOVES { if !of(k).is_empty() { mux::tag(&pane, k, &of(k)); } }
         mux::tag(&pane, "conv", &id);
@@ -1044,7 +1056,7 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let n = board::add(&f, what.trim())?;
             println!("task {n} is on the board; mallee sub board give {n} <name> hands it to a sub");
         }
-        "give" => {
+        "give" | "give-once" => {
             let (n, id) = (num(words.first()).ok_or(HELP)?, words.get(1).ok_or(HELP)?);
             // a sub that cannot be told is not given it (asked with no one waiting on the names)
             drop(claim);
@@ -1053,7 +1065,10 @@ fn board(root: &str, rest: &[String]) -> Result<(), String> {
             let panes = mux::try_all_panes()?;
             let p = names::resolve(&panes, id)?;
             crate::acts::may_ask(p)?;
-            let was = board::read(&f).into_iter().find(|t| t.n == n);
+            let was = board::checked(&f)?.into_iter().find(|t| t.n == n);
+            if cmd == "give-once" && was.as_ref().is_some_and(|t| !t.by.is_empty()) {
+                return Err(format!("Task {n} is already assigned. Check task_list before sending again."));
+            }
             let t = board::take(&f, Some(n), &id_of(&p.id), &panes)?;
             remember_board(&p.id, root);
             drop(claim);
@@ -2054,7 +2069,6 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
     if agent == "codex" && terminal && !machine.is_empty() {
         return Err("Remote Codex uses app-server over SSH. Omit --terminal to start it.".into());
     }
-    if agent == "codex" && mode == "edits" { mode = "ask".into(); }
     if wired && agent != "claude" && mode.is_empty() { mode = "ask".into(); }
     let headless = headless || wired;
     crate::trace("sub args");
@@ -2365,7 +2379,7 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
         }
         Ok((pane, name, stream))
     }).map_err(|e| {
-        if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine)) }
+        if base.is_empty() { e } else { format!("{e}{}", put_away(root, &cwd, &base, &on, &machine, &branch)) }
     })?;
     if !tag(&pane, "queued").is_empty() && let Err(e) = queue::wake(root) {
         let _ = writeln!(out, "Could not start the queue watcher ({e}). Use mallee sub wait {name} to deliver its task.");
@@ -2492,9 +2506,10 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
 pub fn end(root: &str, p: &mux::Pane) -> Result<String, String> {
     // its tags go with its pane: read first
     let (wt, base, on, machine) = (tag(&p.id, "worktree"), tag(&p.id, "base"), tag(&p.id, "ssh"), tag(&p.id, "machine"));
+    let expected = tag(&p.id, "branch");
     let ungiven = not_given(&p.id);
     end_agent(p).map_err(|e| format!("Not stopped: {} {e}", if p.name.is_empty() { &p.agent } else { &p.name }))?;
-    Ok(format!("{} {} stopped{}{ungiven}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine)))
+    Ok(format!("{} {} stopped{}{ungiven}", p.name, p.agent, put_away(root, &wt, &base, &on, &machine, &expected)))
 }
 
 /// What git says in a folder, trimmed; "" when it fails.
@@ -2516,7 +2531,7 @@ fn sh(on: &str, line: &str) -> String {
 /// A stopped sub's worktree: taken away with its branch when the sub left nothing in it (no change,
 /// no commit since it began), else kept, and how to take its work said. `on`: its machine's ssh
 /// target, `machine` its name, both "" for one here.
-fn put_away(root: &str, wt: &str, base: &str, on: &str, machine: &str) -> String {
+fn put_away(root: &str, wt: &str, base: &str, on: &str, machine: &str, expected: &str) -> String {
     if wt.is_empty() {
         return String::new();
     }
@@ -2533,10 +2548,19 @@ fn put_away(root: &str, wt: &str, base: &str, on: &str, machine: &str) -> String
     if !on.is_empty() {
         return format!("; its worktree {at} had nothing in it: mallee worktree remove there takes it away");
     }
-    if let Err(e) = mallee_branches::Repo::open(std::path::Path::new(wt)).and_then(|r| r.remove(wt, true)) {
-        return format!("; its worktree {at} stays ({e})");
+    let remove = || -> Result<(), String> {
+        let preview = crate::removal::preview(root, wt)?;
+        if branch != expected || preview.branch.as_deref() != Some(expected) || preview.head != base {
+            return Err("branch or commit changed".into());
+        }
+        crate::removal::remove(root, wt, Some(&preview.stamp), false)?;
+        Ok(())
+    };
+    if let Err(e) = remove() { return format!("; its worktree {at} stays ({e})"); }
+    if !std::process::Command::new("git").current_dir(root)
+        .args(["update-ref","-d",&format!("refs/heads/{branch}"),base]).output().is_ok_and(|out| out.status.success()) {
+        return format!("; removed its empty worktree. Check branch {branch} before reusing it");
     }
-    git(root, &["branch", "-D", &branch]);
     format!("; its worktree had nothing in it, and is gone with branch {branch}")
 }
 
@@ -2674,6 +2698,29 @@ pub(crate) fn answer_wired(pane: &str, shown: &Asks, reply: asks::Reply) -> Resu
     Ok(())
 }
 
+fn trust(rest: &[String]) -> Result<(), String> {
+    use std::io::IsTerminal;
+    let [name] = rest else { return Err("Usage: mallee sub trust <name>".into()) };
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() || by_an_agent() || crate::halt::by_agent() {
+        return Err("Review trust yourself in an interactive Mallee terminal.".into());
+    }
+    let p = sub(&managed_id(name)?)?;
+    let q = observe(&p).1.ok_or(CHANGED)?;
+    let eligible = || p.agent == "claude" && p.machine.is_empty() && p.stream.is_empty()
+        && !tag(&p.id, "pending").is_empty() && tag(&p.id, "sent").is_empty()
+        && mux::cwd(&p.id) == p.folder() && asks::claude_folder(&q.asks, p.folder());
+    if !q.verified() || !eligible() { return Err("No verified Claude startup trust prompt here.".into()); }
+    println!("Mallee · Claude · {}\n\n{}\n\n1  {}\n2  {}\n\nType 1 or 2 and press Enter. Enter alone cancels.", p.name, q.asks.drawn, q.asks.options[0], q.asks.options[1]);
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    let n = match line.trim() { "1" => 1, "2" => 2, _ => return Err("Cancelled. Nothing was sent.".into()) };
+    if !eligible() { return Err(CHANGED.into()); }
+    crate::tmux::check_unattached(&p.id)?;
+    let current = still_asks(&p, &q, vec![])?;
+    println!("{}", answer_to(&p, &current.asks, None, asks::Reply::Choices(vec![n]))?);
+    Ok(())
+}
+
 pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Result<(), String> {
     let (id, words) = rest.split_first().ok_or(HELP)?;
     let p = sub(id)?;
@@ -2702,6 +2749,9 @@ pub(crate) fn answer(rest: &[String], params: Option<&serde_json::Value>) -> Res
 /// A plan's no goes, where it is sure to be one. The person's own screens don't come by here.
 /// ponytail: it stops mistakes and shortcuts, not an agent that sets out to get around it (docs/commands.md, Factory).
 pub(crate) fn by_command(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: &asks::Reply) -> Result<(), String> {
+    if p.agent == "claude" && matches!(a.text.as_str(), "Trust this folder?" | "Trust this repository?") {
+        return Err("Review startup trust yourself with mallee sub trust. Nothing was sent.".into());
+    }
     if asks::manual_only(a) { return Err("Only the person can answer this in the agent's terminal. Nothing was sent.".into()); }
     if of_a_run(p)? { return Err("An agent of a factory run asks this. Only the person can answer it, in mallee: open the Inbox. Nothing was sent.".into()); }
     if !asks_for_plan(p, a, request) { return Ok(()); }
@@ -2754,6 +2804,23 @@ pub fn answer_to(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Re
     answer_as(p, a, request, reply, None)
 }
 
+// Claude can name its first conversation between the trust answer and the held task.
+fn first_session(before: &mux::Pane, after: &mux::Pane) -> bool {
+    before.agent == "claude" && before.pid != 0 && before.conversation().is_empty()
+        && !after.conversation().is_empty() && before.same_process(after)
+}
+
+#[test]
+fn trust_only_follows_the_same_process_to_its_first_session() {
+    let p = mux::Pane { pid: 123, agent: "claude".into(), ..Default::default() };
+    let named = mux::Pane { agent_session: "new".into(), ..p.clone() };
+    assert!(first_session(&p, &named));
+    assert!(!p.same_recipient(&named));
+    assert!(!first_session(&p, &mux::Pane { pid: 124, ..named.clone() }));
+    assert!(!first_session(&p, &mux::Pane { worktree: "another".into(), ..named.clone() }));
+    assert!(!first_session(&named, &mux::Pane { agent_session: "other".into(), ..named.clone() }));
+}
+
 fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply, asked: asks::Asked) -> Result<String, String> {
     p.current(&mux::all_panes())?;
     if let Some(request) = request {
@@ -2775,6 +2842,10 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
     }
     if !p.stream.is_empty() { return Err("Check the agent’s current request.".into()); }
     asks::reply_for(&p.id, &p.agent, a, &reply, asked)?;
+    if p.agent == "claude" && matches!(a.text.as_str(), "Trust this repository?" | "Trust this folder?")
+        && reply == asks::Reply::Choices(vec![1]) && asks::claude_folder(a, p.folder()) {
+        return Ok("Trust declined. No task sent.".into());
+    }
     // a task held back while it asked goes in now, once it is ready for it
     let pending = tag(&p.id, "pending");
     if !pending.is_empty() {
@@ -2783,6 +2854,9 @@ fn answer_as(p: &mux::Pane, a: &Asks, request: Option<&str>, reply: asks::Reply,
         if let Some(a) = asking(&p.id, &p.agent, &mux::capture(&p.id)) {
             return Ok(format!("{} {} asks again:\n{}", p.name, p.agent, said_asks(&p.name, p, &a, None)));
         }
+        let panes = mux::try_all_panes()?;
+        let p = panes.iter().find(|next| first_session(p, next) && asks::claude_folder(a, p.folder())
+            && tag(&p.id, "sent").is_empty()).unwrap_or(p);
         give_held(p, &pending).map_err(|e| after_answer(asks::taken(&p.id), ANSWER_WENT, "Its task was not sent yet.", e))?;
         return Ok(format!("{} {} answered{}; mallee sub wait {}", p.name, p.agent, if tag(&p.id, "pending").is_empty() { ", and given its task" } else { "" }, p.name));
     }
@@ -2880,6 +2954,9 @@ fn said_asks(target: &str, p: &mux::Pane, a: &Asks, request: Option<&str>) -> St
     // settles it; a permission, only the person
     if !p.factory.is_empty() { return format!("{}\n{}\nanswer it: only the person can, in mallee's Inbox: it works for a factory run", a.text, opts.join("\n")); }
     if asks::manual_only(a) { return format!("{}\n{}\nanswer it (only the person can): in the agent's terminal", a.text, opts.join("\n")); }
+    if p.agent == "claude" && asks::claude_folder(a, p.folder()) {
+        return format!("{}\n{}\nReview in this checkout with mallee sub trust {target}", a.drawn, opts.join("\n"));
+    }
     let plan = asks_for_plan(p, a, request);
     let who = if request.is_some() && plan && a.options.len() == 1 { "a plan: no yes can be said from mallee. You can send it back" }
         else if request.is_some() && a.options == ["No"] { "send it back" }
@@ -4325,9 +4402,10 @@ mod tests {
         let (empty, kept) = (empty.to_string_lossy().into_owned(), kept.to_string_lossy().into_owned());
         let base = git(&root_s, &["rev-parse", "HEAD"]);
         std::fs::write(top.join("shop.manly/wip"), "x").unwrap();
-        assert_eq!(put_away(&root_s, &empty, &base, "", ""), "; its worktree had nothing in it, and is gone with branch idle");
+        assert!(put_away(&root_s, &empty, &base, "", "", "another").contains("stays"));
+        assert_eq!(put_away(&root_s, &empty, &base, "", "", "idle"), "; its worktree had nothing in it, and is gone with branch idle");
         assert!(!std::path::Path::new(&empty).exists() && git(&root_s, &["branch", "--list", "idle"]).is_empty());
-        assert!(put_away(&root_s, &kept, &base, "", "").contains("stays, its work in it (0 commits on busy, changes not committed)"));
+        assert!(put_away(&root_s, &kept, &base, "", "", "busy").contains("stays, its work in it (0 commits on busy, changes not committed)"));
         assert_eq!(repo.worktrees().unwrap().iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["shop", "manly"]);
         let _ = std::fs::remove_dir_all(&top);
     }

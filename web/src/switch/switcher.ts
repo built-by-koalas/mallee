@@ -1,10 +1,10 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { Box, Desk } from "../desk.ts";
 import type { Link } from "../link.ts";
 import type { Agent, Row } from "../wire.ts";
 import type { Route } from "../route.ts";
 import type { Open } from "../world.ts";
-import { actsOf, offered, type Choice, type Now } from "./logic.ts";
+import { actsOf, offered, same, type Choice, type Now } from "./logic.ts";
 import type { Above, Switcher } from "./Panel.tsx";
 
 export interface Around { row: Row | undefined; agents: readonly Agent[] | undefined; threads: readonly Row[] | undefined; /** this computer */ host: string | undefined; go: (to: Route) => void }
@@ -13,7 +13,18 @@ export interface Around { row: Row | undefined; agents: readonly Agent[] | undef
 export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], { row, agents: told, threads, host, go }: Around): Switcher | undefined {
   const [refused, setRefused] = useState<{ to: Choice; error: string }>();
   const { thread, state } = open;
-  const agents = offered(told ?? []);
+  const remote = thread.startsWith("@") ? row?.machine : undefined;
+  const [peer, setPeer] = useState<{ name: string; agents: Agent[] }>();
+  useEffect(() => {
+    let current = true;
+    if (remote) void ask("places", {}).then(reply => {
+      if (!current || "error" in reply) return;
+      setPeer(reply.result.machines.slice(1).find(m => m.name === remote && m.state === "ok"));
+    });
+    return () => { current = false; };
+  }, [remote, thread, ask]);
+  const list = remote ? peer?.name === remote ? state?.target ? peer.agents : peer.agents.filter(a => a.name === state?.agent) : [] : told;
+  const agents = offered(list ?? []);
   if (!state || !row || row.parent !== undefined || agents.length === 0) return undefined;
   const { target } = state;
   const now: Now = {
@@ -24,7 +35,7 @@ export function useSwitcher(open: Open, box: Box, desk: Desk, ask: Link["ask"], 
     ...(row.machine !== host && { away: row.machine }),
     ...(box.text.trim() === "" && { empty: true as const }), ...(box.forks && { doing: "fork" as const }),
   };
-  const above: Above | undefined = refused ? { to: refused.to, at: "failed", error: refused.error } : box.chosen && { to: box.chosen.to, at: "message" };
+  const above: Above | undefined = refused && !same(refused.to, now.runs) ? { to: refused.to, at: "failed", error: refused.error } : box.chosen && { to: box.chosen.to, at: "message" };
   return {
     now, agents, commands: [], acts: actsOf(state.agent, row.koala),
     threads: (threads ?? []).map((t) => ({ thread: t.thread, title: t.title || t.name, agent: t.agent, project: t.project })),
