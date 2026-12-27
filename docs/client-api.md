@@ -257,6 +257,14 @@ For Canvas and Chat, use the `workspace.mode` action. Its target is the other mo
 
 After Begin returns a thread that appears in the same checkout's sidebar, send `pane_action` with `{"action":"began","id":"draft-tab-id","thread":{"agent":"claude","id":"example","cwd":"/work/shop"}}`. This replaces only the submitted Begin tab, even if another tab has focus. A repeat never duplicates the thread. For a different checkout close the draft in the original checkout and open the returned conversation in its own checkout.
 
+### Claude folder trust
+
+A managed local Claude session can ask for trust before it has a transcript. Connect the desk, wait for `home`, open the returned thread with `desk.request` method `open`, and read `desk.next` until the matching `state` has `asks`. Show the exact folder, warning and options. Require a complete question with a request ID and an explicit choice and confirmation.
+
+Send a desk request with method `answer`, a fresh action key and parameters `{thread, target: state.target, question: state.asks, n: [choice]}`. Copy the full question unchanged. Choices start at 1 in display order. Never hardcode the trust option. For `changed`, show the current question again and discard the old choice. For `unsupported`, direct the user to the agent terminal.
+
+A successful answer confirms the selection only. Follow the live thread as its permanent ID appears. Keep the draft until delivery is confirmed and avoid automatically resending it. See [the standalone client test](../tests/claude_folder.py) with `TEST_API=1`.
+
 ### New tab and editor position
 
 With New layout enabled, list offers for a registered checkout. Supply the current ThreadKey to include linked runs, documents and edited files. Omit it for a folder without conversations.

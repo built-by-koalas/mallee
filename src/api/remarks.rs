@@ -173,7 +173,7 @@ impl Waiting {
 
 impl Backend {
     fn waiting<T>(
-        &self,
+        &mut self,
         thread: &ThreadKey,
         work: impl FnOnce(&Path, &mut Waiting) -> Result<(T, bool)>,
     ) -> Result<T> {
@@ -181,6 +181,7 @@ impl Backend {
         if !crate::wired::running_thread(thread) && !readers::list(&thread.agent, std::slice::from_ref(&thread.cwd))
             .iter()
             .any(|c| c.id == thread.id && c.agent == thread.agent && c.cwd == thread.cwd)
+            && !(super::side::enabled() && self.side(super::side::group())?.iter().any(|r| r.live_local(thread)))
         {
             return Err("Unknown thread".into());
         }
@@ -203,7 +204,7 @@ impl Backend {
         Ok(value)
     }
 
-    pub fn remarks(&self, thread: &ThreadKey, action: Option<RemarkAction>) -> Result<Vec<Remark>> {
+    pub fn remarks(&mut self, thread: &ThreadKey, action: Option<RemarkAction>) -> Result<Vec<Remark>> {
         self.waiting(thread, |root, waiting| {
             let save = action.is_some();
             if let Some(action) = action {
@@ -215,7 +216,7 @@ impl Backend {
 
     // Serialize selection and acceptance per thread so another client cannot send the same ids.
     pub(crate) fn send_remarks(
-        &self,
+        &mut self,
         mut message: super::composer::Say,
         send: impl FnOnce(super::composer::Say) -> serde_json::Value,
     ) -> Result<serde_json::Value> {

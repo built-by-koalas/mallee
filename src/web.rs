@@ -1097,7 +1097,7 @@ impl Server {
             };
             let send = |message| self.send_message(ask, key, message);
             return if message.remarks.is_empty() {send(message)} else {
-                crate::api::Backend::everywhere().and_then(|b|b.send_remarks(message,send))
+                crate::api::Backend::everywhere().and_then(|mut b|b.send_remarks(message,send))
                     .unwrap_or_else(|e|refused(&e,"changed"))
             };
         }

@@ -423,7 +423,7 @@ impl Backend {
             .find(|r| r.thread.as_ref() == Some(&key) && r.kind == side::Kind::Thread);
         // A startup question can precede the agent's first transcript.
         let Some(c) = c else {
-            if before.is_none() && row.is_some_and(|r| r.remote.is_none() && r.address.is_some()) {
+            if before.is_none() && row.is_some_and(|r| r.live_local(&key)) {
                 return Ok((Vec::new(), false, None));
             }
             return Err("Unknown thread".into());

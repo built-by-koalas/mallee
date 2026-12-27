@@ -273,8 +273,8 @@ impl Backend {
                         true
                     } else {
                         if active.is_none() { active = Some(self.side(side::group())?); }
-                        active.as_ref().is_some_and(|rows| rows.iter().any(|r| r.thread.as_ref() == Some(k)
-                            && (k.id.starts_with("pane:") || r.remote.is_none() && r.address.is_some())))
+                        active.as_ref().is_some_and(|rows| rows.iter().any(|r| r.live_local(k)
+                            || k.id.starts_with("pane:") && r.thread.as_ref() == Some(k)))
                     }
                 }
                 Tab::Begin { .. } | Tab::Chooser => true,

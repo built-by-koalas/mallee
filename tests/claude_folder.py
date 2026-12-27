@@ -64,6 +64,16 @@ exec sleep 60
                 assert not (ui.HOME/"pick").stat().st_size
                 reply=desk("request",method="answer",params=answer,key="trust-folder")
                 assert reply.get("result") is True, reply
+                named=dict(agent="claude",cwd=str(ui.SHOP),id="aaaa0000-bbbb-cccc-dddd-eeeeeeeeeeee")
+                for _ in range(30):
+                    remarks=desk("request",method="remarks",params=dict(thread=named))
+                    if remarks.get("result")==[]:
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError(remarks)
+                missing=dict(named,id="aaaa0000-bbbb-cccc-dddd-ffffffffffff")
+                assert "error" in desk("request",method="remarks",params=dict(thread=missing))
                 desk("close")
         elif terminal:
             screen=ui.Screen(ui.SHOP, "claude", "--new", "--say", "keep this", outside=True)

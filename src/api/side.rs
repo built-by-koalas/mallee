@@ -64,6 +64,11 @@ pub struct Row {
     pub project: String,
 }
 impl Row {
+    pub(super) fn live_local(&self, key: &ThreadKey) -> bool {
+        self.kind == Kind::Thread && self.thread.as_ref() == Some(key)
+            && self.remote.is_none() && self.address.is_some()
+    }
+
     fn new(kind: Kind, depth: u8, project: &str, id: String, name: String) -> Self {
         Self {
             kind,
