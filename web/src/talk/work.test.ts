@@ -46,6 +46,6 @@ test("the person's own layout rules win over the fold", () => {
 });
 
 test("the line counts edits' lines and thoughts", () => {
-  const all = canvas(FOLDED, turn(1, "thought", "Hm."), turn(2, "tool", "Edited a.ts +14 −3"), turn(3, "thought", "So."), turn(4, "said", "Done."));
+  const all = canvas(FOLDED, turn(1, "thought", "Hm."), turn(2, "tool", "Edited a.ts +14 −3", { status: "ok" }), turn(3, "thought", "So."), turn(4, "said", "Done."));
   assert.equal(summary(all[0]!.turns, "").parts.map((p) => p.text).join(""), "Thought twice, edited a.ts +14 −3");
 });
