@@ -563,6 +563,8 @@ impl Home {
             "interrupt" if self.web && self.other_of_two(s, p).is_some() => return self.of_a_switch(s, method, p, id).err().map(Err),
             "say" | "answer" | "interrupt" if thread.is_some() || self.phone.far.is_some() => return self.to_open(s, method, p, id),
             "switch" if self.web && self.phone.far.is_some() => return self.to_open(s, "switch_live", p, id),
+            "handoff" if self.web && self.phone.far.is_some() => return self.to_open(s, "handoff_live", p, id),
+            "handoff_live" if self.peer_models && self.only_here => return self.handoff_live(s, p, id).err().map(Err),
             "switch_live" if self.peer_models && self.only_here => self.switch_live(s, p),
             "switch" => self.may_switch(s, p),
             // (from anywhere else it is the session's own, as `hand` is)
@@ -729,6 +731,28 @@ impl Home {
         Ok((target, model, effort))
     }
 
+    fn handoff_live(&mut self, s: &Session, p: &Value, id: &Value) -> Result<(), Refusal> {
+        let key = p["key"].as_str().filter(|k| crate::web::is_key(k)).ok_or(Refusal::Gone)?;
+        if p["target"]["machine"] != self.host || p["with"]["agent"] == p["from"]["agent"] { return Err(Refusal::Gone); }
+        let text = crate::start::words(p)?;
+        let choice = self.checked_choice(s, p)?.ok_or(Refusal::Gone)?;
+        let over = self.over(s, p, choice)?;
+        s.target().check_phone()?;
+        if mux::in_a_terminal(&over.pane) || s.hand_next.is_some() || s.switch.is_some() {
+            return Err(Refusal::Busy("The thread is in use or already switching. Nothing was sent.".into()));
+        }
+        // Preparing context can take a minute. Keep serving the peer while the new agent starts.
+        let (tx, id, key, pressed) = (s.tx.clone(), id.clone(), key.to_owned(), crate::acts::now());
+        self.phone.work.go(move || {
+            let told = match crate::switching::hand_over(&key, &over, &text, pressed) {
+                Ok(new) => json!({"id":id,"result":{"id":key,"thread":new.thread,"unsaid":new.unsaid}}),
+                Err(e) => crate::serve::not_switched(e).reply(id),
+            };
+            let _ = tx.send(Msg::Home(News::Answered(told)));
+        });
+        Ok(())
+    }
+
     fn switch_live(&self, s: &mut Session, p: &Value) -> Result<Value, Refusal> {
         let key = p["key"].as_str().filter(|k| crate::web::is_key(k)).ok_or(Refusal::Gone)?;
         if p["target"]["machine"] != self.host { return Err(Refusal::Gone); }
@@ -751,6 +775,11 @@ impl Home {
         if p["with"].is_null() { return Ok(None); }
         if !self.web { return no("Its model can't be chosen from here. Nothing was sent."); }
         if self.phone.far.is_some() { return no("That is on another machine. Use Mallee in a terminal for it. Nothing was sent."); }
+        self.checked_choice(s, p)
+    }
+
+    fn checked_choice(&self, s: &Session, p: &Value) -> Result<Option<(String, String)>, Refusal> {
+        let no = |why: &str| Err(Refusal::Unsupported(why.into()));
         s.opened.as_ref().filter(|o| o.is(p["thread"].as_str().unwrap_or(""))).ok_or(Refusal::Gone)?;
         let over = p["with"]["agent"] != p["from"]["agent"];
         // (it runs by now, or did as this was chosen: that one is switched, not started. Another one takes over from either)
@@ -800,7 +829,7 @@ impl Home {
             return Some(Err("The folder is gone. Nothing was sent.".into()));
         }
         // before it goes to another machine: an older mallee there would say the words to a model nobody chose
-        let chosen = match self.chosen(s, p) {
+        let chosen = match if method == "handoff_live" { Ok(None) } else { self.chosen(s, p) } {
             Ok(chosen) => chosen,
             Err(no) => return Some(Err(no)),
         };
@@ -1273,7 +1302,7 @@ impl Home {
         if let Some(thread) = params["thread"].as_str() {
             params["thread"] = json!(thread.strip_prefix(&link.id("")).ok_or(Refusal::Gone)?);
         }
-        if (matches!(method, "answer" | "interrupt" | "switch_live") || method == "say" && !params["target"].is_null()) && params["target"]["machine"] != link.name {
+        if (matches!(method, "answer" | "interrupt" | "switch_live" | "handoff_live") || method == "say" && !params["target"].is_null()) && params["target"]["machine"] != link.name {
             return Err(Refusal::Gone);
         }
         if method == "answer" {
@@ -1937,6 +1966,19 @@ mod tests {
         assert_eq!(next(&box_), json!({"id":33,"method":"switch_live","params":switch}));
         assert!(attic.try_recv().is_err());
         said(&mut home, &mut s, "box", json!({"id":33,"result":{"at":"now","id":"switch-123"}}));
+        let mut hand = json!({"thread":"@box/claude:c","target":state[0]["target"],"key":"handoff-1","with":{"agent":"codex"},"text":"go"});
+        hand["target"]["machine"] = json!("attic");
+        assert_eq!(ask(&mut home, &mut s, 34, "handoff", hand.clone())[0]["code"], "gone");
+        hand["target"]["machine"] = json!("box");
+        hand["thread"] = json!("@box/claude:old");
+        assert_eq!(ask(&mut home, &mut s, 35, "handoff", hand.clone())[0]["code"], "gone");
+        hand["thread"] = json!("@box/claude:c");
+        assert!(ask(&mut home, &mut s, 36, "handoff", hand.clone()).is_empty());
+        hand["thread"] = json!("claude:c");
+        hand["target"]["machine"] = json!("box.local");
+        assert_eq!(next(&box_), json!({"id":36,"method":"handoff_live","params":hand}));
+        assert!(attic.try_recv().is_err());
+        assert_eq!(said(&mut home, &mut s, "box", json!({"id":36,"result":{"thread":"codex:new"}}))[0]["result"]["thread"], "@box/codex:new");
         home.web = false;
         // news of a machine whose thread is not open is dropped
         assert!(said(&mut home, &mut s, "attic", json!({"event": "turn", "turn": {}})).is_empty());
