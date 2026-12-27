@@ -103,8 +103,7 @@ fn plan_of(a: &Attempt) -> Option<(&str, i64)> {
 fn look(run: &Run) -> Result<Live, String> {
     let mut live = Live::default();
     let Some(wt) = run.worktree.as_deref() else { return Ok(live) };
-    if run.setup.workflow.edits() {
-        let branch = run.setup.branch.as_deref().ok_or("This run has no branch")?;
+    if let Some(branch) = run.setup.branch.as_deref() {
         live.head = Some(git(wt, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?);
         live.dirty = mallee_branches::dirty(Path::new(wt))?;
     } else if run.steps.iter().any(|s| s.passed && s.attempts.last().is_some_and(|a| a.seen.is_some())) {

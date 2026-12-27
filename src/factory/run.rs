@@ -520,7 +520,7 @@ pub(crate) fn start_from(dir: &Path, seen: &Preview, origin_thread: Option<crate
     let id = format!("{:016x}", getrandom::u64().map_err(|e| e.to_string())?)[..8].to_owned();
     let store = Store { dir: home.join(&id) };
     std::fs::create_dir(&store.dir).and_then(|()| std::fs::create_dir(store.dir.join("logs"))).map_err(|e| format!("{}: {e}", store.dir.display()))?;
-    let edits = seen.workflow.edits();
+    let isolated = seen.branch.is_some();
     let limits = seen.workflow.limits;
     let steps: Vec<RunStep> = seen.steps.iter().map(|s| RunStep { id: s.step.id.clone(), skipped: s.skipped.clone(), passed: false, attempts: vec![] }).collect();
     let mut run = Run {
@@ -531,14 +531,14 @@ pub(crate) fn start_from(dir: &Path, seen: &Preview, origin_thread: Option<crate
         rules: super::git(&repo.root, &["show", &format!("{}:.mallee/rules.md", seen.base.commit)]),
         mallee: crate::VERSION.into(),
         root: repo.root.to_string_lossy().into_owned(),
-        worktree: (!edits).then(|| here.to_string_lossy().into_owned()),
-        head: edits.then(|| seen.base.commit.clone()),
-        state: if edits { RunState::Preparing } else { RunState::Working },
+        worktree: (!isolated).then(|| here.to_string_lossy().into_owned()),
+        head: isolated.then(|| seen.base.commit.clone()),
+        state: if isolated { RunState::Preparing } else { RunState::Working },
         active_seconds: 0,
         limit_seconds: u64::from(limits.active_minutes) * 60,
         returns_used: 0,
         returns_allowed: limits.automatic_returns,
-        at: if edits { None } else { steps.iter().find(|s| s.skipped.is_none()).map(|s| s.id.clone()) },
+        at: if isolated { None } else { steps.iter().find(|s| s.skipped.is_none()).map(|s| s.id.clone()) },
         steps,
         prepared: vec![], ask: None, answered: vec![], fixed: vec![], path: vec![], pr_draft: None,
         started: now(), changed: now(), returned: None, own_checks: None, stop: false, launched: now(),

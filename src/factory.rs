@@ -186,7 +186,7 @@ pub struct Input {
     pub goal: String,
     /// the answer to `StartRule::if_provided`
     pub provided: bool,
-    /// the new branch, for a workflow that edits
+    /// the new branch, for a workflow that edits or runs checks
     pub branch: Option<String>,
     /// what to review, for one that does not
     pub change: Open,
@@ -384,8 +384,12 @@ pub fn preview(dir: &Path, workflow: &Workflow, input: &Input) -> Result<Preview
     }
 
     let mut branch = None;
-    if edits {
-        if input.goal.trim().is_empty() { gap(None, "Say what to do".into(), "Every step works from this goal".into()); }
+    let tests = workflow.steps.iter().any(|step| matches!(step.gate, Some(Gate::Tests { .. })));
+    if tests && !edits && workflow.steps.iter().any(|step| step.gate == Some(Gate::Review)) {
+        gap(None, "Separate review and test runs".into(), "Tests use a clean copy of the base, which excludes the change under review".into());
+    }
+    if edits || tests {
+        if edits && input.goal.trim().is_empty() { gap(None, "Say what to do".into(), "Every step works from this goal".into()); }
         match input.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
             None => gap(None, "Name a branch".into(), "The run works on a new branch in a worktree of its own".into()),
             Some(name) => {
@@ -412,7 +416,7 @@ pub fn preview(dir: &Path, workflow: &Workflow, input: &Input) -> Result<Preview
     let mut installed: BTreeMap<String, bool> = BTreeMap::new();
     let mut providers: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let (mut steps, mut stops) = (vec![], vec![]);
-    let mut commands = if edits && local && !repo.config.setup.is_empty() {
+    let mut commands = if branch.is_some() && local && !repo.config.setup.is_empty() {
         vec![Command { step: None, purpose: Purpose::Setup, check: None, argv: repo.config.setup.clone(), timeout_s: None }]
     } else { vec![] };
     for (i, step) in workflow.steps.iter().enumerate() {
@@ -580,6 +584,27 @@ mod tests {
         assert_eq!(l.workflows.iter().find(|w| w.id == "bug_fix").unwrap().limits.active_minutes, 20);
         assert_eq!((l.problems.len(), l.problems[0].file.as_str(), l.problems[0].line), (1, FILE, Some(2)));
         assert!(list(p.0.path()).is_err(), "outside a repository");
+    }
+
+    #[test]
+    fn checks_without_an_editor_still_need_an_isolated_branch() {
+        let p = Project::new();
+        let workflow = parse(r#"schema = 1
+[roles]
+tester = { mode = "ask" }
+[checks]
+suite = { argv = ["python3","-m","unittest","discover"], timeout_s = 30 }
+[[workflows.check.steps]]
+id = "verify"
+owner = "tester"
+done = "Return CHECKED as the summary. No tools or edits."
+gate = { kind = "tests", checks = ["suite"] }"#, FILE, Origin::Reviewed).unwrap().remove(0);
+        let mut input = Input::default();
+        assert!(whats(&preview(&p.dir(), &workflow, &input).unwrap()).contains(&"Name a branch"));
+        input.branch = Some("verify".into());
+        let seen = preview(&p.dir(), &workflow, &input).unwrap();
+        assert!(seen.branch.is_some());
+        assert_eq!(seen.ends, "Reviewed");
     }
 
     #[test]
