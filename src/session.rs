@@ -2859,7 +2859,11 @@ impl Session {
             let Some(original) = &target.opened else { return Ok(false) };
             if !original.same_recipient(&pane) || !pane.managed || pane.agent != "claude"
                 || !pane.machine.is_empty() || !pane.stream.is_empty() || pane.terminal.is_some()
-                || pane.conversation() != target.address() || target.address().is_empty() { return Ok(false); }
+                || pane.conversation() != target.address()
+                // Before the first message, only the exact process and pane identify this startup question.
+                || (target.address().is_empty() && !self.opened.as_ref().is_some_and(|o| o.opened_unnamed(&pane))) {
+                return Ok(false);
+            }
             tmux::check_unattached(&target.pane)?;
         }
         let asks = types::Asks { prompt: (!stream).then(|| request.to_owned()), ..a.clone() };

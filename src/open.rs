@@ -33,6 +33,11 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
+    pub(crate) fn opened_unnamed(&self, pane: &mux::Pane) -> bool {
+        pane.pid != 0 && pane.conversation().is_empty() && self.asked == crate::home::unnamed(pane)
+            && self.t.row.thread == self.asked
+    }
+
     fn is(&self, id: &str) -> bool { self.asked == id || self.t.row.is(id) }
 
     /// The machine its agent works on, run from a pane here.

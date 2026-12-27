@@ -136,7 +136,14 @@ impl Home {
                 let koala = (place == Place::Koala).then_some(project);
                 let typed = std::cell::Cell::new(false);
                 let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), pressed, call: Default::default() }, &typed);
-                if begin && let Err(e) = &said {
+                // A verified startup question is a live thread. Keep the unsent words for explicit retry.
+                let trust = begin && !typed.get() && said.is_err() && pane.as_ref().is_some_and(|id| {
+                    mux::all_panes().into_iter().find(|p| &p.id == id && p.managed && p.agent == "claude"
+                        && p.machine.is_empty() && p.stream.is_empty() && p.terminal.is_none())
+                        .and_then(|p| sub::observe(&p).1)
+                        .is_some_and(|q| crate::asks::claude_folder(&q.asks, &mux::cwd(id)))
+                });
+                if begin && !trust && let Err(e) = &said {
                     if typed.get() {
                         return Err(Refusal::Maybe(format!("The message may have reached the agent. Kept {cwd}. {e}")));
                     }
@@ -149,7 +156,9 @@ impl Home {
                     return Err(format!("Could not start the conversation. {e}").into());
                 }
                 let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) };
-                unsaid = said.err().map(|e| (e, typed.get()));
+                unsaid = said.err().map(|e| (if trust {
+                    "Review Claude’s folder question below, then retry your message.".into()
+                } else { e }, typed.get()));
                 // gone again already: its words say why
                 let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or_else(|| {
                     if begin && typed.get() {Refusal::Maybe(format!("The agent closed after the message. Kept {cwd}."))}
