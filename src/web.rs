@@ -1228,6 +1228,7 @@ impl Server {
                     reply["notes"] = json!(d.notes);
                     reply["problems"] = json!(problems);
                     reply["undo_count"] = json!(d.undo_count);
+                    reply["uninstalled"] = json!(d.uninstalled);
                 }
                 Ok(reply)
             });

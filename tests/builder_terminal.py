@@ -121,7 +121,8 @@ def play():
             wait("6 changes, not installed")
             assert ui.run_api(op="draft")["source"]==before
         s.keys("T")
-        wait("No agent runs, and no command either.")
+        wait("Try · simulation only")
+        assert ui.run_api(op="draft")["uninstalled"]
         s.keys("Escape","I")
         wait("Install these changes?")
         assert "› Not now" in s.text()
@@ -143,7 +144,17 @@ def play():
         wait("Send answer")
         s.keys("Enter")
         wait("Finished.")
-        print("Built, tried, installed and ran a three-step app",ui.COLS)
+        def edit(op):
+            return ui.run_api(op="edit",revision=ui.run_api(op="draft")["revision"],edit=op)
+        edit(dict(op="blank"))
+        saved=edit(edits[-1])["source"]
+        name=ui.run_api(op="draft")["uninstalled"][0]
+        edit(dict(op="blank"))
+        assert name in ui.run_api(op="draft")["uninstalled"]
+        ui.run_api(op="pane_action",checkout=str(ui.HOME/"code/sydney"),
+                   action=dict(action="open",tab=dict(kind="page",page=dict(app=name))))
+        assert edit(dict(op="open",id=name))["source"]==saved
+        print("Built, tried, installed and ran a three-step app and reopened a saved draft",ui.COLS)
     finally:
         s.close()
 

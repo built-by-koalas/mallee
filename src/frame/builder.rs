@@ -427,19 +427,19 @@ impl App {
             return false;
         }
         if page == &Page::Apps {
-            let n = d.apps.len();
+            let n = d.apps.len() + d.draft.uninstalled.len();
             l.index = l.index.min(n);
             match key.code {
                 Up | Char('k') => l.index = l.index.saturating_sub(1),
                 Down | Char('j') => l.index = (l.index + 1).min(n),
                 Char('f') => l.write(Input::Folder, "", revision),
-                Char('r') if l.index < n => l.write(Input::Task(d.apps[l.index].manifest.id.clone()), "", revision),
+                Char('r') if l.index < d.apps.len() => l.write(Input::Task(d.apps[l.index].manifest.id.clone()), "", revision),
                 Enter | Char('n' | 'e') => {
                     l.open = true;
                     let op = if l.index == n || key.code == Char('n') {
                         Edit::Blank
                     } else {
-                        Edit::Open { id: d.apps[l.index].manifest.id.clone() }
+                        Edit::Open { id: d.apps.get(l.index).map_or_else(|| d.draft.uninstalled[l.index-d.apps.len()].clone(), |a| a.manifest.id.clone()) }
                     };
                     self.build_request(edit(op));
                 }
@@ -619,7 +619,7 @@ fn popup(f: &mut Frame, r: Rect, l: &Local) {
         Dialog::Sample(lines) => {
             rows.extend(lines.iter().cloned());
             choices.push("Back");
-            "No agent runs, and no command either."
+            "Try · simulation only. No agents or commands run."
         }
         _ => return,
     };
@@ -703,7 +703,7 @@ pub(super) fn settings(app: &App, f: &mut Frame, r: Rect, id: &str) {
                 x,
                 y + 5,
                 w,
-                &format!("g  Agent          {}", s.action.provider().unwrap_or("External worker")),
+                &format!("g  Agent          {}", s.action.provider().unwrap_or("External worker · requires a submitted result")),
                 view::HOME_TEXT,
             )
         }
@@ -746,8 +746,8 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, page: &Page) {
         "↑↓ step  a add below  A beside  J K move  d remove  u undo  : describe  I install"
     };
     if *page == Page::Apps {
-        line(f, x, y, w, if d.apps.is_empty() { "No apps yet" } else { "Apps" }, view::HOME_TEXT.bold());
-        let len = d.apps.len();
+        line(f, x, y, w, if d.apps.is_empty() && d.draft.uninstalled.is_empty() { "No apps yet" } else { "Apps" }, view::HOME_TEXT.bold());
+        let len = d.apps.len() + d.draft.uninstalled.len();
         if len == 0 {
             line(f, x, y + 1, w, "An app is a set of steps your agents follow.", view::HOME_META)
         }
@@ -761,7 +761,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, r: Rect, page: &Page) {
                 let status = if live { "Running".to_string() } else { format!("{count} steps") };
                 format!("▦  {}   {}   {status}", m.name, m.factories.first().map_or("", |f| &f.title))
             } else {
-                "+  New app".into()
+                if i < len { format!("✎  {}   Draft · Enter edit", d.draft.uninstalled[i-d.apps.len()]) } else { "+  New app".into() }
             };
             let active = l.index.min(len) == i;
             line(

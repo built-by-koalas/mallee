@@ -278,6 +278,11 @@ impl Graph {
                 } else if view.state == State::Done {
                     view.state = State::Idle
                 }
+                if view.state == State::Working && task.is_some_and(|t| t.action == Action::Worker && t.route.is_none())
+                    && step.attempts.last().is_some_and(|a| a.state == AttemptState::Waiting && a.ended.is_none())
+                {
+                    view.line = "Waiting for an external worker to submit a result".into();
+                }
                 view.can = available(task, run, step);
             }
             if let Some(to) = &s.on_fail {
@@ -682,6 +687,8 @@ mod tests {
         let mut run = factory::app::Job::new("repair", flow.clone(), "Fix".into(), "source".into(), "stamp".into(), "one".into())
             .unwrap()
             .run;
+        let waiting = Graph::draw(&run.setup.workflow, Some(&flow), None, Some(&run)).unwrap();
+        assert!(waiting.rows[0][0].line.contains("external worker"));
         let a = run.steps[0].attempts.last_mut().unwrap();
         a.state = AttemptState::Failed;
         a.line = "No tests passed\nDetails".into();

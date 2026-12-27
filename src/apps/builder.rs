@@ -20,6 +20,8 @@ pub struct Draft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_count: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uninstalled: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -146,6 +148,7 @@ impl Default for Draft {
             original: String::new(),
             problems: None,
             undo_count: None,
+            uninstalled: vec![],
             notes: vec![],
         }
     }
@@ -432,6 +435,13 @@ impl Registry {
             }
             if edit.is_none() {
                 d.describe(undo.len());
+                d.uninstalled = tx.prepare("SELECT id FROM app_drafts EXCEPT SELECT id FROM apps ORDER BY id")
+                    .map_err(err)?.query_map([], |row| row.get(0)).map_err(err)?
+                    .collect::<rusqlite::Result<_>>().map_err(err)?;
+                if d.base.is_none() && (d.source != BLANK || !undo.is_empty()) {
+                    let id = d.editable()?.id;
+                    if !d.uninstalled.contains(&id) { d.uninstalled.push(id); }
+                }
             }
         } else {
             d.problems = None;

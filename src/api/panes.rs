@@ -277,7 +277,10 @@ impl Backend {
                 }
                 Tab::Begin { .. } | Tab::Chooser => true,
                 Tab::Setup { app } | Tab::Page {page: Page::App(app)}
-                    if self.registry.draft(None)?.editable()?.id == *app => true,
+                    if {
+                        let draft = self.registry.draft(None)?;
+                        draft.uninstalled.contains(app) || draft.editable()?.id == *app
+                    } => true,
                 Tab::Page {
                     page: Page::App(app),
                 }
