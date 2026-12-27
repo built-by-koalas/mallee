@@ -66,18 +66,21 @@ impl Backend {
             },
         ];
         let mut names = std::collections::BTreeMap::new();
-        for (path, _) in crate::session::project_checkouts(project) {
+        for (path, branch) in crate::session::project_checkouts(project) {
             if path != project {
                 let name = crate::home::checkout_name(project, &path);
-                *names.entry(name).or_insert(0usize) += 1;
+                names.entry(name).or_insert_with(Vec::new).push((path, branch));
+            } else {
+                choices[1].explanation = format!("{branch} · {path} · Changes apply here immediately.");
             }
         }
-        for (name, count) in names {
+        for (name, trees) in names {
+            let (path, branch) = &trees[0];
             choices.push(Place {
                 place: WorkPlace::Worktree(name.clone()),
                 name: format!("In {name}"),
-                explanation: format!("Changes show up in {name} right away."),
-                blocked: (count != 1 || name.is_empty())
+                explanation: format!("{branch} · {path} · Changes apply here immediately."),
+                blocked: (trees.len() != 1 || name.is_empty())
                     .then(|| "Two worktrees have that name.".into()),
             });
         }

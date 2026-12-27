@@ -179,7 +179,11 @@ def play():
             screen.wait("In older threads",secs=15)
             screen.keys("C-r")
             screen.wait("Both are done",secs=8)
-            screen.keys("Escape","Escape")
+            screen.keys("Escape")
+            screen.wait("Ctrl+R read only",secs=10)
+            screen.keys("Enter")
+            screen.wait("Koala · selected thread",secs=15)
+            screen.wait("Both are done",gone="Read only · recent messages",secs=15)
             subprocess.run(play,env=env,timeout=90,check=True)
             assert elapsed<100,elapsed
         elif env["BUILD_MODE"]=="all-settings":

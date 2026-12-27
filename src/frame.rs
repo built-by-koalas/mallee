@@ -341,6 +341,7 @@ enum Forget {
 
 #[derive(Default)]
 pub(super) struct Window {
+    pub(super) selected_koala: bool,
     forget: Forget,
     install_help: bool,
     pub(super) missing_folder: bool,
@@ -481,7 +482,7 @@ impl App {
         let checkout = self.checkout().to_string_lossy().into_owned();
         if self.frame.worker.as_ref().is_none_or(|w| w.checkout != checkout) {
             self.frame =
-                Window { worker: Some(Worker::start(checkout.clone())), hidden: !self.layout.sidebar_open,
+                Window { selected_koala: self.frame.selected_koala, worker: Some(Worker::start(checkout.clone())), hidden: !self.layout.sidebar_open,
                     loading_since: Some(std::time::Instant::now()), ..Default::default() };
             if self.session.conv.as_ref().is_none_or(|c| c.cwd != checkout) {
                 self.request_frame(Request::Refresh);
@@ -554,6 +555,12 @@ impl App {
                     continue;
                 }
             }
+            // Koala lives outside the project. Keep its selected conversation in front of
+            // saved project tabs without writing a foreign thread into that checkout.
+            if self.frame.opening.is_some() { self.frame.selected_koala = false; }
+            if self.frame.selected_koala {
+                data.panes.left = PaneSide::default();
+            }
             let changed = self.frame.data.as_ref().is_none_or(|old| old.panes != data.panes);
             let tools_changed = self
                 .frame
@@ -578,7 +585,7 @@ impl App {
             if changed && !tools_changed {
                 self.frame.zoom = false;
             }
-            if !self.frame.program.show && self.frame.focus.menu.is_none() && (tools_changed
+            if !self.frame.program.show && self.frame.focus.menu.is_none() && (tools_changed && !(self.frame.selected_koala && self.frame.data.is_none())
                 || (self.frame.right
                     && self.tabs.typing.is_none()
                     && !self.frame.pending_shell
@@ -872,6 +879,7 @@ impl App {
                     if !self.leave_page() {
                         return;
                     }
+                    self.frame.selected_koala = false;
                     self.frame.right = false;
                     send(self, Action::Open { tab });
                     return;
@@ -1489,6 +1497,7 @@ impl App {
                 self.page_scroll(down);
                 return true;
             }
+            if self.scroll_models(down) { return true; }
         }
         false
     }
@@ -1653,6 +1662,10 @@ fn tabs(window: &mut Window, f: &mut Frame, area: Rect, right: bool, pane: Optio
         window.targets.push((Rect::new(x+w-6,y,5,1), Target::Focus));
         w-7
     } else { w };
+    if !right && window.selected_koala {
+        line(f, x + 1, y, w.saturating_sub(9), "Koala · selected thread", view::HOME_TEXT.bold());
+        at += 24;
+    }
     if let Some(p) = pane {
         let available = w.saturating_sub(if window.zoom { 16 } else { 8 });
         let span = (available / p.tabs.len().max(1) as u16).clamp(12, 38).min(available);

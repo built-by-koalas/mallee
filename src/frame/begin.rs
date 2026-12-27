@@ -23,6 +23,8 @@ pub(super) struct Draft {
 }
 
 struct Models {
+    all: Vec<(String, String)>,
+    query: String,
     rows: Vec<(String, String)>,
     selected: usize,
 }
@@ -204,6 +206,13 @@ impl App {
         }
     }
 
+    pub(super) fn scroll_models(&mut self, down: bool) -> bool {
+        let Some(menu) = self.beginning().and_then(|id| self.frame.drafts.get_mut(&id)?.picker.as_mut()) else { return false };
+        menu.selected = menu.selected.saturating_add_signed(if down { 3 } else { -3 }).min(menu.rows.len().saturating_sub(1));
+        self.session.dirty = true;
+        true
+    }
+
     fn beginning(&self) -> Option<String> {
         if !self.uses_frame() || self.frame.right || self.frame.cursor.is_some() {
             return None;
@@ -255,7 +264,21 @@ impl App {
         if let Some(menu) = &mut d.picker {
             match k.code {
                 Up => menu.selected = menu.selected.saturating_sub(1),
-                Down | Tab => menu.selected = (menu.selected + 1) % menu.rows.len(),
+                Down | Tab if !menu.rows.is_empty() => menu.selected = (menu.selected + 1) % menu.rows.len(),
+                Home => menu.selected = 0,
+                End => menu.selected = menu.rows.len().saturating_sub(1),
+                PageUp => menu.selected = menu.selected.saturating_sub(10),
+                PageDown => menu.selected = (menu.selected + 10).min(menu.rows.len().saturating_sub(1)),
+                Char(_) | Backspace if (k.modifiers - Mods::SHIFT).is_empty() => {
+                    if let Char(c) = k.code { menu.query.push(c) } else { menu.query.pop(); }
+                    let lower = menu.query.to_lowercase();
+                    menu.rows = menu.all.iter().filter(|(agent, model)| {
+                        let name = format!("{agent} {model}").to_lowercase();
+                        lower.split_whitespace().all(|word| name.contains(word))
+                    }).cloned().collect();
+                    menu.selected = 0;
+                }
+                Enter if menu.rows.is_empty() => {},
                 Enter => {
                     let i = menu.selected;
                     d.pick(i)
@@ -360,7 +383,7 @@ impl App {
                 }
                 if !list.is_empty() {
                     let selected = list.iter().position(|(a, m)| *a == d.agent && *m == d.model).unwrap_or(0);
-                    d.picker = Some(Models { rows: list, selected });
+                    d.picker = Some(Models { all: list.clone(), query: String::new(), rows: list, selected });
                     return true;
                 }
             }
@@ -412,6 +435,10 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, area: Rect, id: &str, front: bo
         f.set_cursor_position((x + 3 + (c as u16).min(w.saturating_sub(1)), y + (r - skip) as u16));
     }
     let under = y + n as u16 + 1;
+    if d.places.is_none() {
+        line(f, x + 3, under, w, if d.message.is_empty() { "Loading agent and checkout…" } else { &d.message }, view::HOME_META);
+        return;
+    }
     let model = if d.model.is_empty() { String::new() } else { format!(" · {}", d.model) };
     if let Some(menu) = &d.picker {
         let height = area.bottom().saturating_sub(under + 1) as usize;
@@ -426,7 +453,7 @@ pub(super) fn draw(app: &mut App, f: &mut Frame, area: Rect, id: &str, front: bo
                 app.frame.targets.push((Rect::new(x + 3, py, w, 1), Target::Model(id.to_owned(), i)));
             }
         }
-        line(f, x, area.bottom() - 1, w + 3, "↑ ↓ choose  Enter select  Esc back", view::HOME_META);
+        line(f, x, area.bottom() - 1, w + 3, &format!("Filter: {} · {} matches · PgUp/PgDn  Enter select  Esc back", menu.query, menu.rows.len()), view::HOME_META);
         return;
     }
     let mut at = x + 3;

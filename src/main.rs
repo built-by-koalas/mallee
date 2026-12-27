@@ -9169,6 +9169,7 @@ fn run() -> Result<(), String> {
     (app.repo, app.place, app.opened_in, app.koala_first, app.inbox_checking) = (repo, place, opened_in.clone(), koala_first, args.dash);
 
     if let Some(id) = &args.thread {
+        app.frame.selected_koala = app.opened_in.is_some();
         let roots = [app.session.root.to_string_lossy().into_owned()];
         match readers::find(args.agent.as_deref(), &roots, id) {
             Some(c) => {
