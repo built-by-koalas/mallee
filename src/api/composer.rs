@@ -287,6 +287,22 @@ pub struct Begin {
 
 impl Begin {
     pub(crate) fn prepare(&self, host: &str) -> Result<Value> {
+        if let Some(address) = self.project.strip_prefix('@') {
+            let (machine, project) = address.split_once('/').ok_or("Choose a remote project.")?;
+            if !side::enabled() || !self.scoped || machine == host || machine == "local" || machine.is_empty()
+                || !Path::new(project).is_absolute() || project == "/" || !self.pictures.is_empty()
+            {
+                return Err("Choose a remote project and send text without attachments.".into());
+            }
+            // Only the owner can validate its registered projects, worktrees and installed agents.
+            let tree = match &self.place {
+                WorkPlace::Folder => "",
+                WorkPlace::Worktree(name) if !name.is_empty() => name,
+                _ => return Err("Choose an existing remote checkout.".into()),
+            };
+            return Ok(json!({"machine":machine,"project":project,"worktree":tree,"agent":self.agent,
+                "model":self.model,"effort":self.effort,"text":self.text,"files":[]}));
+        }
         let places = Backend::everywhere()?.places(&self.project)?;
         let selected = places
             .choices
@@ -308,6 +324,7 @@ impl Begin {
     }
 
     pub(crate) fn remember(self) -> Result<()> {
+        if self.project.starts_with('@') { return Ok(()); }
         let selection = Selection {
             place: self.place,
             agent: self.agent,

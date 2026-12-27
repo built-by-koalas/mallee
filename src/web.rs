@@ -1303,7 +1303,8 @@ impl Server {
         // The owner checks the conversation, pane and process again before delivery.
         let remote = thread.strip_prefix('@').and_then(|s| s.split_once('/')).is_some_and(|(name, _)|
             machine == name && (matches!(method, "answer" | "interrupt") || method == "say" && !files && !waited && params["with"].is_null()));
-        if !remote && (method == "start" || !params["target"].is_null()) && machine != host {
+        let remote_start = begin.as_ref().is_some_and(|b| b.project.starts_with('@'));
+        if !remote && !remote_start && (method == "start" || !params["target"].is_null()) && machine != host {
             let there = machine.as_str().filter(|name| !name.is_empty()).unwrap_or("the other machine");
             return refused(&format!("Use Mallee’s terminal on {there} for this action. Nothing was sent."), "unsupported");
         }

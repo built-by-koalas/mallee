@@ -1853,6 +1853,23 @@ mod tests {
     }
 
     #[test]
+    fn remote_start_uses_the_selected_owner_and_returns_its_address() {
+        let (mut home, mut s) = (Home::new("/project".into()), session());
+        (home.watched, home.read) = (true, true);
+        home.links = vec![Link::new("box".into()), Link::new("attic".into())];
+        let (peer, other) = (far(&mut home, &mut s, "box"), far(&mut home, &mut s, "attic"));
+        let p = json!({"machine":"box","project":"/srv/shop","worktree":"","key":"start-123","text":"hello","agent":"codex","model":""});
+        assert!(ask(&mut home, &mut s, 2, "start", p).is_empty());
+        let sent: Value = serde_json::from_str(&peer.try_recv().unwrap()).unwrap();
+        assert_eq!(sent["params"]["machine"], "box.local");
+        assert_eq!(sent["params"]["project"], "/srv/shop");
+        assert_eq!(sent["params"]["key"], "start-123");
+        assert!(other.try_recv().is_err());
+        home.news(&mut s, News::There("box".into(), Word::Said(json!({"id":2,"result":{"thread":"codex:new"}}))));
+        assert_eq!(home.tick(&mut s).0[0]["result"]["thread"], "@box/codex:new");
+    }
+
+    #[test]
     fn another_machines_thread_is_passed_on_in_order_and_to_no_other() {
         let dir = tempfile::tempdir().unwrap();
         let (mut home, mut s) = (Home::new("/project".into()), session());

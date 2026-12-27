@@ -370,7 +370,7 @@ impl Words {
     pub fn leaves(&self, thread: &str, p: &Value, key: &str, text: &str, stream: &str, may: May) -> Result<Option<Value>, Value> {
         self.change_if(thread, may, |k, now| {
             if k.doubtful(key) { return Ok(Some(super::maybe())); }
-            if k.never.iter().any(|n| n == key) { return Err(super::refused(GIVEN_BACK, if thread == "new" || thread.starts_with("new:/") { "not_started" } else { "changed" })); }
+            if k.never.iter().any(|n| n == key) { return Err(super::refused(GIVEN_BACK, if thread == "new" || thread.starts_with("new:/") || thread.starts_with("new:@") { "not_started" } else { "changed" })); }
             // once from each place, whoever says it, also while nobody knows whether that arrived
             let with = p.get("with").and_then(|c| Choice::deserialize(c).ok());
             let goes_on = p["goes_on"].as_str().map(|at| (at.to_owned(), key.to_owned()));
