@@ -418,14 +418,17 @@ impl Backend {
         };
         let c = readers::list(&key.agent, std::slice::from_ref(&key.cwd))
             .into_iter()
-            .find(|c| c.agent == key.agent && c.id == key.id && c.cwd == key.cwd)
-            .ok_or("Unknown thread")?;
-        let state = self
-            .side(side::group())?
-            .into_iter()
-            .find(|r| r.thread.as_ref() == Some(&key) && r.kind == side::Kind::Thread)
-            .and_then(|r| r.state)
-            .unwrap_or_default();
+            .find(|c| c.agent == key.agent && c.id == key.id && c.cwd == key.cwd);
+        let row = self.side(side::group())?.into_iter()
+            .find(|r| r.thread.as_ref() == Some(&key) && r.kind == side::Kind::Thread);
+        // A startup question can precede the agent's first transcript.
+        let Some(c) = c else {
+            if before.is_none() && row.is_some_and(|r| r.remote.is_none() && r.address.is_some()) {
+                return Ok((Vec::new(), false, None));
+            }
+            return Err("Unknown thread".into());
+        };
+        let state = row.and_then(|r| r.state).unwrap_or_default();
         let mut items = transcript(&key.agent, readers::read_checked(&c), state);
         if let Of::Step { run, .. } = of
             && let Some(r) = runs.iter().find(|r| &r.id == run)

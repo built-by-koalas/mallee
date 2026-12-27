@@ -266,13 +266,15 @@ impl Backend {
         let mut exists = |tab: &Tab| -> Result<bool> {
             Ok(match tab {
                 Tab::Thread(k) => {
-                    if k.id.starts_with("pane:") {
-                        if active.is_none() { active = Some(self.side(side::group())?); }
-                        active.as_ref().is_some_and(|rows| rows.iter().any(|r| r.thread.as_ref() == Some(k)))
+                    // Both the app-server and Claude can name a live session before its first transcript.
+                    if !k.id.starts_with("pane:") && (crate::wired::running_thread(k)
+                        || heads.get_or_insert_with(|| readers::list_all(&roots))
+                            .iter().any(|h| h.id == k.id && h.agent == k.agent && h.cwd == cwd)) {
+                        true
                     } else {
-                        // The app-server assigns an ID before it writes the first transcript record.
-                        crate::wired::running_thread(k) || heads.get_or_insert_with(|| readers::list_all(&roots))
-                            .iter().any(|h| h.id == k.id && h.agent == k.agent && h.cwd == cwd)
+                        if active.is_none() { active = Some(self.side(side::group())?); }
+                        active.as_ref().is_some_and(|rows| rows.iter().any(|r| r.thread.as_ref() == Some(k)
+                            && (k.id.starts_with("pane:") || r.remote.is_none() && r.address.is_some())))
                     }
                 }
                 Tab::Begin { .. } | Tab::Chooser => true,
