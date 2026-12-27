@@ -168,12 +168,22 @@ pub fn search(convs: &[Conversation], words: &[String]) -> Vec<(String, Vec<Turn
 
 /// Keep each match with its source, even for copies of the same session in other folders.
 pub fn search_limited<'a>(convs: &'a [Conversation], words: &[String], per_thread: usize) -> Vec<(&'a Conversation, Vec<Turn>)> {
+    search_each(convs, words, |c, words| {
+        let hits: Vec<_> = said(c, words, per_thread).into_iter().take(per_thread).map(Spoken::turn).collect();
+        (!hits.is_empty()).then_some(hits)
+    })
+}
+
+/// The last matching turn in each conversation, in conversation order.
+pub fn search_latest<'a>(convs: &'a [Conversation], words: &[String]) -> Vec<(&'a Conversation, Turn)> {
+    search_each(convs, words, |c, words| matching(c, words, Selection::Latest).pop().map(Spoken::turn))
+}
+
+fn search_each<'a, T: Send>(convs: &'a [Conversation], words: &[String],
+    select: impl Fn(&Conversation, &[String]) -> Option<T> + Sync,
+) -> Vec<(&'a Conversation, T)> {
     let words: Vec<_> = words.iter().map(|w| w.to_lowercase()).collect();
-    let find = |c: &'a Conversation| {
-        let hits: Vec<_> = said(c, &words, per_thread).into_iter().take(per_thread)
-            .map(|t| Turn { n: t.n, kind: t.kind, at: t.at, text: t.text, ..Default::default() }).collect();
-        (!hits.is_empty()).then_some((c, hits))
-    };
+    let find = |c: &'a Conversation| select(c, &words).map(|hits| (c, hits));
     std::thread::scope(|s| {
         let each = convs.len().div_ceil(4).max(1);
         let reads: Vec<_> = convs.chunks(each).map(|cs| s.spawn(move || cs.iter().filter_map(find).collect::<Vec<_>>())).collect();
@@ -187,6 +197,12 @@ struct Spoken {
     kind: String,
     at: String,
     text: String,
+}
+
+impl Spoken {
+    fn turn(self) -> Turn {
+        Turn { n: self.n, kind: self.kind, at: self.at, text: self.text, ..Default::default() }
+    }
 }
 
 /// One index per transcript. A new reply rewrites only its own index.
@@ -269,12 +285,26 @@ fn index(c: &Conversation, words: &[String]) -> Index {
 }
 
 fn said(c: &Conversation, words: &[String], per_thread: usize) -> Vec<Spoken> {
+    matching(c, words, Selection::First(per_thread))
+}
+
+enum Selection { First(usize), Latest }
+
+fn matching(c: &Conversation, words: &[String], selection: Selection) -> Vec<Spoken> {
     let mut index = index(c, words);
     if !words.is_empty() {
         // One hit beyond the cache limit proves the set is too large to reuse.
         const CACHE_HITS: usize = 16;
-        index.words = index.words.into_iter().filter(|t| contains(&t.text, words))
-            .take(per_thread.max(CACHE_HITS + 1)).collect();
+        let hits = index.words.into_iter().filter(|t| contains(&t.text, words));
+        index.words = match selection {
+            Selection::First(limit) => hits.take(limit.max(CACHE_HITS + 1)).collect(),
+            Selection::Latest => {
+                let mut recent: Vec<_> = hits.rev().take(CACHE_HITS + 1).collect();
+                // A subsequent forward search can reuse the complete small set.
+                recent.reverse();
+                recent
+            }
+        };
         // Limit the working set even for common words and projects with years of history.
         if index.stamp.2.is_some() && index.words.len() <= CACHE_HITS
             && words.len() <= 16 && words.iter().map(String::len).sum::<usize>() <= 256
@@ -291,12 +321,13 @@ fn said(c: &Conversation, words: &[String], per_thread: usize) -> Vec<Spoken> {
     if c.agent == "pi" {
         let mut live = crate::Ctx::default();
         crate::pi::add_live(&c.file, &mut live);
-        for t in live.turns.into_vec() {
-            if words.is_empty() || contains(&t.text, words) {
-                index.add(t);
-            } else {
-                index.count += 1;
-            }
+        let saved = index.count;
+        let mut pending = live.turns.into_vec().into_iter().enumerate()
+            .filter(|(_, t)| !t.text.is_empty() && (words.is_empty() || contains(&t.text, words)))
+            .map(|(i, t)| Spoken { n: saved + i as u64 + 1, kind: t.kind, at: t.at, text: t.text });
+        match selection {
+            Selection::Latest => index.words.extend(pending.next_back()),
+            Selection::First(_) => index.words.extend(pending),
         }
     }
     index.words
@@ -470,8 +501,15 @@ mod tests {
         let msg = serde_json::json!({"type":"message","message":{"role":"assistant","content":"pending"}});
         std::fs::write(&live, format!("{{\"size\":-1}}\n{msg}\n")).unwrap();
         assert_eq!(turns(&c)[0].text, "pending");
+        let latest = || search_latest(std::slice::from_ref(&c), &["pend".into()]);
+        assert_eq!(latest()[0].1.text, "pending");
+        let other = serde_json::json!({"type":"message","message":{"role":"user","content":"other"}});
+        writeln!(std::fs::OpenOptions::new().append(true).open(&live).unwrap(), "{other}\n{msg}\n{other}").unwrap();
+        assert_eq!(latest()[0].1.n, 3);
         std::fs::remove_file(live).unwrap();
+        assert!(latest().is_empty());
         assert!(turns(&c).is_empty());
+        forget(&c);
     }
 
     #[test]
@@ -531,6 +569,28 @@ mod tests {
         assert_eq!(find(&["redd"]), [4]);
         assert_eq!(find(&["brown"]), [2]);
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn latest_keeps_rare_hits_in_order_and_never_caches_a_suffix() {
+        let file = std::env::temp_dir().join(format!("mallee-latest-{}.jsonl", std::process::id()));
+        let c = Conversation { agent: "claude", id: "latest".into(), file, ..Default::default() };
+        let mut out = std::fs::File::create(&c.file).unwrap();
+        for text in ["Éclair", "École"].into_iter().chain(std::iter::repeat_n("Été", 20)).chain(["other"]) {
+            writeln!(out, "{}", serde_json::json!({"type":"user","message":{"content":text}})).unwrap();
+        }
+        let threads = std::slice::from_ref(&c);
+        let latest = |word: &str| search_latest(threads, &[word.into()]).pop().unwrap().1;
+        assert_eq!(latest("é").n, 22);
+        let hit = latest("ÉC");
+        assert_eq!((hit.n, hit.text.as_str()), (2, "École"));
+        let key = index_of(&c).0;
+        assert_eq!(HITS.lock().unwrap().get(&key).map(|(_, i)| i.words.len()), Some(2));
+        assert_eq!(search_limited(threads, &["éc".into()], 1)[0].1[0].n, 1);
+        assert_eq!(latest("écl").n, 1);
+        assert_eq!(latest("é").n, 22);
+        forget(&c);
+        std::fs::remove_file(&c.file).unwrap();
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::{
     Msg,
     home::{Home, News, State, Thread, latest},
     kept, mux,
-    readers::{Conversation, thread::{contains, search_limited}},
+    readers::{Conversation, thread::{contains, search_latest}},
     serve::Refusal,
     session::Session,
     sub,
@@ -79,8 +79,8 @@ fn around(text: &str, words: &[String]) -> String {
 pub(crate) fn look(all: &[Conversation], words: &[String], time: Duration) -> (Vec<(usize, Value)>, usize) {
     let (began, mut said, mut looked) = (Instant::now(), vec![], 0);
     for some in all.chunks(AT_ONCE) {
-        for (conv, hits) in search_limited(some, words, usize::MAX) {
-            let (Some(n), Some(hit)) = (some.iter().position(|c| std::ptr::eq(c, conv)), hits.last()) else { continue };
+        for (conv, hit) in search_latest(some, words) {
+            let Some(n) = some.iter().position(|c| std::ptr::eq(c, conv)) else { continue };
             said.push((looked + n, json!({"who": if hit.kind == "asked" { "person" } else { "agent" }, "text": around(&hit.text, words)})));
         }
         looked += some.len();
