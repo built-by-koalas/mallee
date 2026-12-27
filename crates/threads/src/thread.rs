@@ -170,7 +170,7 @@ pub fn search(convs: &[Conversation], words: &[String]) -> Vec<(String, Vec<Turn
 pub fn search_limited<'a>(convs: &'a [Conversation], words: &[String], per_thread: usize) -> Vec<(&'a Conversation, Vec<Turn>)> {
     let words: Vec<_> = words.iter().map(|w| w.to_lowercase()).collect();
     let find = |c: &'a Conversation| {
-        let hits: Vec<_> = said(c, &words).into_iter().take(per_thread)
+        let hits: Vec<_> = said(c, &words, per_thread).into_iter().take(per_thread)
             .map(|t| Turn { n: t.n, kind: t.kind, at: t.at, text: t.text, ..Default::default() }).collect();
         (!hits.is_empty()).then_some((c, hits))
     };
@@ -268,12 +268,15 @@ fn index(c: &Conversation, words: &[String]) -> Index {
     index
 }
 
-fn said(c: &Conversation, words: &[String]) -> Vec<Spoken> {
+fn said(c: &Conversation, words: &[String], per_thread: usize) -> Vec<Spoken> {
     let mut index = index(c, words);
     if !words.is_empty() {
-        index.words.retain(|t| contains(&t.text, words));
+        // One hit beyond the cache limit proves the set is too large to reuse.
+        const CACHE_HITS: usize = 16;
+        index.words = index.words.into_iter().filter(|t| contains(&t.text, words))
+            .take(per_thread.max(CACHE_HITS + 1)).collect();
         // Limit the working set even for common words and projects with years of history.
-        if index.stamp.2.is_some() && index.words.len() <= 16
+        if index.stamp.2.is_some() && index.words.len() <= CACHE_HITS
             && words.len() <= 16 && words.iter().map(String::len).sum::<usize>() <= 256
             && index.words.iter().map(|t| t.text.len() + t.at.len()).sum::<usize>() <= 4096
         {
@@ -477,13 +480,13 @@ mod tests {
         let line = |text: &str| format!(r#"{{"type":"user","timestamp":"t1","message":{{"content":"{text}"}}}}"#) + "\n";
         std::fs::write(&f, line("the board, please")).unwrap();
         let mut c = Conversation { agent: "claude", id: format!("g{}", std::process::id()), file: f.clone(), active: 1, turns: 1, ..Default::default() };
-        assert_eq!(said(&c, &[]).len(), 1);
+        assert_eq!(said(&c, &[], usize::MAX).len(), 1);
         std::fs::OpenOptions::new().append(true).open(&f).unwrap().write_all(line("and the kettle").as_bytes()).unwrap();
         c.active = 2;
-        let t = said(&c, &[]);
+        let t = said(&c, &[], usize::MAX);
         assert_eq!(t.iter().map(|t| (t.n, t.text.as_str())).collect::<Vec<_>>(), [(1, "the board, please"), (2, "and the kettle")], "the new turn alone read, numbered on");
         c.active = 3;
-        assert_eq!(said(&c, &[]).len(), 2, "nothing read twice");
+        assert_eq!(said(&c, &[], usize::MAX).len(), 2, "nothing read twice");
         std::fs::remove_file(&f).unwrap();
     }
 
@@ -496,14 +499,14 @@ mod tests {
         let line = |text: &str| serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":text}]}}).to_string();
         std::fs::write(&c.file, format!("{}\n{}", line("first"), line("next"))).unwrap();
         std::fs::write(&other.file, format!("{}\n", line("elsewhere"))).unwrap();
-        assert_eq!(said(&c, &[]).len(), 1);
-        assert_eq!(said(&other, &[])[0].text, "elsewhere");
+        assert_eq!(said(&c, &[], usize::MAX).len(), 1);
+        assert_eq!(said(&other, &[], usize::MAX)[0].text, "elsewhere");
         let mut file = std::fs::OpenOptions::new().append(true).open(&c.file).unwrap();
         writeln!(file).unwrap();
-        let got = said(&c, &[]);
+        let got = said(&c, &[], usize::MAX);
         assert_eq!((got.len(), got[1].n, got[1].text.as_str()), (2, 2, "next"));
         std::fs::write(&c.file, format!("{}\n", line("replaced"))).unwrap();
-        assert_eq!(said(&c, &[])[0].text, "replaced");
+        assert_eq!(said(&c, &[], usize::MAX)[0].text, "replaced");
         assert!(!crate::TAILS.lock().unwrap().as_ref().is_some_and(|tails| tails.contains_key(&c.file)));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -516,7 +519,7 @@ mod tests {
         let mut out = std::fs::File::create(&file).unwrap();
         let msg = |s: &str| serde_json::json!({"type":"user","message":{"content":s}});
         writeln!(out, "{}\n{}\n{}", msg("blue board"), msg("brown boots"), msg("blue velvet")).unwrap();
-        let find = |ws: &[&str]| said(&c, &ws.iter().map(|w| w.to_string()).collect::<Vec<_>>()).into_iter().map(|t| t.n).collect::<Vec<_>>();
+        let find = |ws: &[&str]| said(&c, &ws.iter().map(|w| w.to_string()).collect::<Vec<_>>(), usize::MAX).into_iter().map(|t| t.n).collect::<Vec<_>>();
         let hits = search_limited(std::slice::from_ref(&c), &["bo".into()], 1);
         assert_eq!(hits[0].1.len(), 1);
         assert_eq!(hits[0].1[0].n, 1);
@@ -528,6 +531,26 @@ mod tests {
         assert_eq!(find(&["redd"]), [4]);
         assert_eq!(find(&["brown"]), [2]);
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn limited_search_never_caches_a_partial_result() {
+        let file = std::env::temp_dir().join(format!("mallee-limit-{}.jsonl", std::process::id()));
+        let c = Conversation { agent: "claude", id: "limit".into(), file, ..Default::default() };
+        let mut out = std::fs::File::create(&c.file).unwrap();
+        for i in 1..=20 {
+            let text = if i == 20 { "boardwalk" } else { "board" };
+            writeln!(out, "{}", serde_json::json!({"type":"user","message":{"content":text}})).unwrap();
+        }
+        let words = ["board".to_string()];
+        assert_eq!(said(&c, &words, 1).len(), 17);
+        let threads = std::slice::from_ref(&c);
+        let hits = search_limited(threads, &words, 19);
+        assert_eq!(hits[0].1.iter().map(|t| t.n).collect::<Vec<_>>(), (1..=19).collect::<Vec<_>>());
+        let narrowed = search_limited(threads, &["boardw".into()], 1);
+        assert_eq!(narrowed[0].1[0].n, 20);
+        forget(&c);
+        std::fs::remove_file(&c.file).unwrap();
     }
 
     #[test]
