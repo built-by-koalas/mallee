@@ -3307,7 +3307,7 @@ impl Session {
                 for n in gone { changed(n, self.live.remove(&n).map(|b| *b)); }
                 // with no transcript, mallee's own record is what says that what was sent arrived
                 if self.pending.as_deref().is_some_and(|words| turns.iter().any(|t| t.kind == "asked" && t.n > self.sent_after && t.text.trim().ends_with(words.trim()))) {
-                    (self.pending, self.sent) = (None, None);
+                    self.pending = None; // the echo confirms delivery, not the end of the turn
                 }
                 for t in turns { changed(t.n, self.live.insert(t.n, Box::new(t)).map(|b| *b)); }
                 (self.unwritten, self.dirty) = (true, true);
@@ -4906,6 +4906,8 @@ impl Session {
             (Some(_), _) if just_sent => true,
             // (refused at its limit, by its file: then its screen says "Working" of a turn that has ended)
             _ if self.agent == "codex" && self.state.working && self.at_limit().is_none() => true,
+            // The stream reports work before the next pane poll replaces the previous turn's done hook.
+            _ if self.unwritten && self.state.working && self.agent != "codex" => true,
             (_, Some(on)) => {
                 if !on {
                     self.sent = None;
@@ -6452,11 +6454,19 @@ mod tests {
         let e = s.target().epoch;
         let asked = |n, text: &str| Turn { n, kind: "asked".into(), text: text.into(), ..Default::default() };
         s.take(Msg::Unwritten(e, vec![asked(0, "again")]));
+        s.take(Msg::Pane(e, "done".into(), String::new()));
         s.record_send("again", None, false);
         s.take(Msg::Unwritten(e, vec![asked(0, "again")]));
         assert_eq!(s.pending.as_deref(), Some("again"), "the same words said before are not this one");
         s.take(Msg::Unwritten(e, vec![asked(0, "again"), asked(1, "again")]));
         assert_eq!(s.pending, None);
+        s.settle();
+        assert!(s.busy, "the echo precedes the first working update");
+        s.sent = Some(Instant::now() - SENT_GRACE);
+        s.see(WindowState { working: true, ..Default::default() });
+        assert!(s.busy, "the previous turn's done hook must not release a queued message");
+        s.see(WindowState::default());
+        assert!(!s.busy, "release the queue once the agent rests");
     }
 
     #[test]
