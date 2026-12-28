@@ -349,6 +349,7 @@ struct Step {
     title: String,
     status: Status,
     command: String,
+    files: Option<Vec<String>>,
     questions: Vec<(String, Option<String>)>,
     before: String,
 }
@@ -406,7 +407,13 @@ impl Heard {
                     self.writing = format!("…{}", &self.writing[cut..]);
                 }
             }
-            Event::Step { id, title, detail, status } => {
+            Event::Patch { id, files } => {
+                if self.ended || id.is_empty() { return; }
+                if let Some(step) = self.steps.iter_mut().find(|s| s.id == id && s.files.is_some() && matches!(s.status, Status::Pending | Status::Running)) {
+                    step.files = Some(files);
+                }
+            }
+            Event::Step { id, title, detail, files, status } => {
                 // a call that begins after a turn's end is the next turn's, also under an id used before; a late word
                 // of one that ran is not
                 if self.ended && (matches!(status, Status::Pending | Status::Running) || !self.steps.iter().any(|s| s.id == id)) {
@@ -418,11 +425,13 @@ impl Heard {
                     .or_else(|| (title == "Ran").then_some(detail));
                 let at = self.steps.iter().position(|s| s.id == id).unwrap_or_else(|| {
                     let before = std::mem::take(&mut self.writing);
-                    self.steps.push(Step { id: id.clone(), title: String::new(), status, command: String::new(), questions: Vec::new(), before });
+                    self.steps.push(Step { id: id.clone(), title: String::new(), status, command: String::new(), files: None, questions: Vec::new(), before });
                     self.steps.len() - 1
                 });
                 let step = &mut self.steps[at];
                 step.status = status;
+                // A decline can omit the changes. Keep the last patch the person saw.
+                if let Some(paths) = files && (!paths.is_empty() || step.files.is_none()) { step.files = Some(paths); }
                 if title == "AskUserQuestion" && !id.is_empty() {
                     step.questions = crate::readers::claude::questions(&input).map(|(_, q, _)| (q.to_owned(), None)).collect();
                 } else if !step.questions.is_empty() && title.is_empty() && status == Status::Done {
@@ -505,7 +514,7 @@ fn turn(kind: &str, text: String) -> crate::types::Turn {
 }
 
 /// A step of turn `turns` as it is drawn, or None where the card or nothing says it.
-fn drawn(Step { id, title, status, command, .. }: &Step, turns: usize, ended: bool, asking: Option<&str>, notes: &[Note]) -> Option<crate::types::Turn> {
+fn drawn(Step { id, title, status, command, files, .. }: &Step, turns: usize, ended: bool, asking: Option<&str>, notes: &[Note]) -> Option<crate::types::Turn> {
     let noted = || notes.iter().filter(|n| n.0 == turns && n.1 == *id);
     let (said, status) = (noted().filter_map(|n| n.2).next_back(), *status);
     let done = status == Status::Done;
@@ -532,6 +541,16 @@ fn drawn(Step { id, title, status, command, .. }: &Step, turns: usize, ended: bo
         None => turn("tool", format!("{words}{what}")),
     };
     t.status = how.into();
+    if how == "rejected" && command.is_empty() && let Some(files) = files.as_ref().filter(|f| !f.is_empty()) {
+        t.note = files.join("\n");
+        if let [file] = files.as_slice() {
+            t.text = "Rejected edit".into();
+            t.file = file.clone();
+        } else {
+            t.text = format!("Not edited: {} files", files.len());
+            t.files = files.clone();
+        }
+    }
     Some(t)
 }
 
@@ -964,9 +983,80 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn heard_from(agent: &str, lines: &[serde_json::Value]) -> Heard {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("out.jsonl"), lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        let mut h = Heard::default();
+        for event in wire::of(agent).unwrap().events(dir.path(), 0).0 { h.take(event); }
+        h
+    }
+
+    #[test]
+    fn refused_edits_keep_the_files_the_agent_named() {
+        use serde_json::json;
+        let path = "/shop/plum, red.txt";
+        let item = |method: &str, status: &str, paths: &[&str]| json!({"method":method,"params":{"item":{
+            "id":"f","type":"fileChange","status":status,"changes":paths.iter().map(|p| json!({"path":p})).collect::<Vec<_>>()}}});
+        let start = item("item/started", "inProgress", &[path]);
+        let h = heard_from("codex", std::slice::from_ref(&start));
+        assert!(h.turns(String::new(), "", Some("f"), &[], &[]).is_empty());
+        let mut h = heard_from("codex", &[start, item("item/completed", "declined", &[path])]);
+        h.take(Event::Ended { failed: None });
+        let refused = |h: Heard| {
+            let turns = h.turns(String::new(), "", None, &[], &[]);
+            assert_eq!(turns.len(), 1);
+            let t = &turns[0];
+            assert_eq!((t.text.as_str(), t.file.as_str(), t.status.as_str()), ("Rejected edit", path, "rejected"));
+            assert_eq!(t.note, path);
+        };
+        refused(h);
+        let h = heard_from("codex", &[item("item/completed", "declined", &[path, "/shop/pear.txt"])]);
+        let turns = h.turns(String::new(), "", None, &[], &[]);
+        assert!(turns[0].file.is_empty());
+        assert_eq!(turns[0].text, "Not edited: 2 files");
+        assert_eq!(turns[0].status, "rejected");
+        assert_eq!(turns[0].files, [path, "/shop/pear.txt"]);
+        assert_eq!(turns[0].note, format!("{path}\n/shop/pear.txt"));
+        let h = heard_from("codex", &[
+            json!({"method":"item/started","params":{"item":{"id":"m","type":"mcpToolCall","tool":"Edit","server":path}}}),
+            json!({"method":"item/fileChange/patchUpdated","params":{"itemId":"m","changes":[{"path":"unrelated"}]}}),
+            json!({"method":"item/completed","params":{"item":{"id":"m","type":"mcpToolCall","tool":"Edit","server":path,"status":"declined"}}}),
+            json!({"method":"item/completed","params":{"item":{"id":"c","type":"commandExecution","command":"printf Edit","status":"completed"}}}),
+        ]);
+        let turns = h.turns(String::new(), "", None, &[], &[]);
+        assert_eq!(turns[0].text, "You refused Edit");
+        assert!(turns[0].file.is_empty());
+        assert_eq!(turns[1].text, "Ran printf Edit");
+        for tool in ["Write", "Edit"] {
+            refused(heard_from("claude", &[
+                json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"e","name":tool,"input":{"content":"x".repeat(5000),"file_path":path}}]}}),
+                json!({"type":"user","tool_use_result":"User rejected tool use","message":{"content":[{"type":"tool_result","tool_use_id":"e","is_error":true}]}}),
+            ]));
+        }
+    }
+
+    #[test]
+    fn a_patch_update_only_replaces_targets_of_its_open_edit() {
+        use serde_json::json;
+        let update = |id, path| json!({"method":"item/fileChange/patchUpdated","params":{"itemId":id,
+            "changes":[{"path":path,"kind":{"type":"update","move_path":"/shop/new, name.txt"}}]}});
+        let h = heard_from("codex", &[
+            update("missing", "orphan"),
+            json!({"method":"item/started","params":{"item":{"id":"f","type":"fileChange","changes":[{"path":"stale"}]}}}),
+            update("f", "/shop/old.txt"),
+            json!({"method":"item/completed","params":{"item":{"id":"f","type":"fileChange","status":"declined"}}}),
+            update("f", "late"),
+        ]);
+        let turns = h.turns(String::new(), "", None, &[], &[]);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].files, ["/shop/old.txt", "/shop/new, name.txt"]);
+        assert_eq!(turns[0].note, "/shop/old.txt\n/shop/new, name.txt");
+        assert_eq!(turns[0].status, "rejected");
+    }
+
     #[test]
     fn a_command_is_a_step_in_the_words_of_what_became_of_it() {
-        let step = |title: &str, detail: &str, status| Event::Step { id: "c".into(), title: title.into(), detail: detail.into(), status };
+        let step = |title: &str, detail: &str, status| Event::Step { id: "c".into(), title: title.into(), detail: detail.into(), files: None, status };
         let told = |h: &Heard, asking: Option<&str>, notes: &[Note]| {
             h.turns("count".into(), "", asking, notes, &[]).iter().skip(1).map(|t| format!("{} / {}", t.text, t.status)).collect::<Vec<_>>()
         };
@@ -990,10 +1080,10 @@ mod tests {
         h.take(Event::Ended { failed: None });
         assert_eq!(told(&h, None, &[(0, "c".into(), None)]), ["Not run: make shop / interrupted"]);
         // the next turn's steps stand under the turn before's, which keeps what became of it
-        h.take(Event::Step { id: "d".into(), title: "Read x".into(), detail: String::new(), status: Status::Done });
+        h.take(Event::Step { id: "d".into(), title: "Read x".into(), detail: String::new(), files: None, status: Status::Done });
         assert_eq!(told(&h, None, &[(0, "c".into(), None)]), ["Not run: make shop / interrupted", "Read x / ok"]);
         // a no is of its call: the same command run after it, in the same turn or a later one, ran
-        let again = |id: &str, status| Event::Step { id: id.into(), title: "Run".into(), detail: r#"{"command":"echo stand-1"}"#.into(), status };
+        let again = |id: &str, status| Event::Step { id: id.into(), title: "Run".into(), detail: r#"{"command":"echo stand-1"}"#.into(), files: None, status };
         let mut h = Heard::default();
         h.take(again("c", Status::Pending));
         h.take(again("e", Status::Done));
@@ -1003,14 +1093,14 @@ mod tests {
         assert_eq!(told(&h, None, &said(false)), ["You refused echo stand-1 / rejected", "Ran echo stand-1 / ok", "Running echo stand-1 / running"]);
         // so is one that runs no command
         let mut h = Heard::default();
-        h.take(Event::Step { id: "c".into(), title: "Write".into(), detail: r#"{"file_path":"hello.txt"}"#.into(), status: Status::Failed });
+        h.take(Event::Step { id: "c".into(), title: "Write".into(), detail: r#"{"file_path":"hello.txt"}"#.into(), files: None, status: Status::Failed });
         assert_eq!(told(&h, None, &said(false)), ["You refused Write / rejected"]);
     }
 
     #[test]
     fn a_refused_call_that_is_no_command_says_so_too() {
         let mut h = Heard::default();
-        h.take(Event::Step { id: "w".into(), title: "write".into(), detail: r#"{"path":"/shop/hello.txt"}"#.into(), status: Status::Failed });
+        h.take(Event::Step { id: "w".into(), title: "write".into(), detail: r#"{"path":"/shop/hello.txt"}"#.into(), files: None, status: Status::Failed });
         let told = h.turns("t".into(), "", None, &[(0, "w".into(), Some(false))], &[]);
         assert_eq!((told[1].text.as_str(), told[1].status.as_str()), ("You refused write", "rejected"));
     }
@@ -1048,7 +1138,7 @@ mod tests {
     /// mallee sent them, so every one of the person's messages is there, with what each got, transcript or none.
     #[test]
     fn every_turn_stands_under_its_own_prompt() {
-        let step = |id: &str| Event::Step { id: id.into(), title: "read".into(), detail: String::new(), status: Status::Done };
+        let step = |id: &str| Event::Step { id: id.into(), title: "read".into(), detail: String::new(), files: None, status: Status::Done };
         let mut h = Heard::default();
         h.take(step("a"));
         h.take(Event::Words("One.".into()));
@@ -1067,7 +1157,7 @@ mod tests {
     #[test]
     fn fallback_history_keeps_a_refused_command_out_of_the_next_reply() {
         let mut h = Heard::default();
-        h.take(Event::Step { id: "t".into(), title: "Ran".into(), detail: "pwd".into(), status: Status::Failed });
+        h.take(Event::Step { id: "t".into(), title: "Ran".into(), detail: "pwd".into(), files: None, status: Status::Failed });
         h.take(Event::Ended { failed: None });
         h.take(Event::Words("Two.".into()));
         h.take(Event::Ended { failed: None });
@@ -1078,7 +1168,7 @@ mod tests {
     #[test]
     fn fallback_history_keeps_words_around_tools() {
         let mut h = Heard::default();
-        let step = |status| Event::Step { id: "a".into(), title: "Read".into(), detail: String::new(), status };
+        let step = |status| Event::Step { id: "a".into(), title: "Read".into(), detail: String::new(), files: None, status };
         h.take(Event::Words("Warning. ".into()));
         h.take(step(Status::Running));
         h.take(Event::Words("Do".into()));
@@ -1143,7 +1233,7 @@ mod tests {
 
     #[test]
     fn what_it_does_is_gathered() {
-        let step = |id: &str, title: &str, status| Event::Step { id: id.into(), title: title.into(), detail: String::new(), status };
+        let step = |id: &str, title: &str, status| Event::Step { id: id.into(), title: title.into(), detail: String::new(), files: None, status };
         let mut h = Heard::default();
         for e in [Event::Words("one".into()), step("a", "Read x", Status::Running), Event::Words("two".into())] { h.take(e); }
         assert_eq!((h.writing.as_str(), h.doing.as_str()), ("two", "Read x"));

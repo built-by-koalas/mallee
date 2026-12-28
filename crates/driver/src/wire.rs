@@ -157,8 +157,10 @@ pub enum Event {
     /// added to the reply being written
     Words(String),
     Thought(String),
-    /// a tool: the latest with an `id` stands; "" keeps what was said before
-    Step { id: String, title: String, detail: String, status: Status },
+    /// a tool: the latest with an `id` stands; an empty title or list of edit targets keeps the earlier one
+    Step { id: String, title: String, detail: String, files: Option<Vec<String>>, status: Status },
+    /// new targets for a file call already in progress, never a call on its own
+    Patch { id: String, files: Vec<String> },
     /// the whole plan, replacing the last
     Plan(Vec<(String, Status)>),
     /// the context's fill, and the session's cost where told

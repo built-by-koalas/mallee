@@ -213,6 +213,10 @@ fn events(e: &Value) -> Vec<Event> {
             id: text(&b["id"]),
             title: text(&b["name"]),
             detail: if b["name"] == "AskUserQuestion" { question_data(&b["input"]) } else { clean(&b["input"].to_string(), 4000) },
+            files: match (b["name"].as_str(), b["input"]["file_path"].as_str()) {
+                (Some("Write" | "Edit"), Some(path)) if !path.is_empty() => Some(vec![super::one_line(path)]),
+                _ => None,
+            },
             status: Status::Running,
         }).collect(),
         "user" => {
@@ -227,7 +231,7 @@ fn events(e: &Value) -> Vec<Event> {
                 let detail = if single && status == Status::Done && result["answers"].is_object() {
                     question_data(result)
                 } else { String::new() };
-                Event::Step { id: text(&b["tool_use_id"]), title: String::new(), detail, status }
+                Event::Step { id: text(&b["tool_use_id"]), title: String::new(), detail, files: None, status }
             }).collect()
         }
         "result" => vec![Event::Ended { failed: (e["is_error"] == true).then(|| text(&e["result"])) }],

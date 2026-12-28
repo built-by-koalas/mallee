@@ -925,6 +925,7 @@ fn event(l: &Value, prompts: &[u64]) -> Option<Event> {
             id: text(&u["toolCallId"]),
             title: clean(u["title"].as_str().unwrap_or(""), 500),
             detail: u.get("rawInput").filter(|v| !v.is_null()).map_or_else(String::new, |v| clean(&v.to_string(), 4000)),
+            files: None,
             status: status(&u["status"]),
         },
         "plan" => Event::Plan(u["entries"].as_array()?.iter().take(100).map(|e| (clean(e["content"].as_str().unwrap_or(""), 500), status(&e["status"]))).collect()),
