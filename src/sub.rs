@@ -2200,6 +2200,8 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
     // the thread said to it with the task
     let (mut then, mut forked) = (Vec::new(), String::new());
     let mut shown = headline(&task);
+    // Keep the person's words before a brief, history or startup rules can be added.
+    let opening = (wired && !resume && task != shown).then(|| task.clone());
     if !from.is_empty() {
         let fetched;
         let c = match from_thread.as_ref() {
@@ -2334,6 +2336,9 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
             mux::open_with_parent(root, &local, agent, &argv, Some((&parent, &name)), "", who)?
         };
         let stream = if wired { Some(crate::wired::dir(&pane)) } else { stream };
+        if !queued && let (Some(text), Some(dir)) = (opening, &stream) {
+            crate::wired::remember_opening(dir, text);
+        }
         // whoever tells it something meanwhile waits for `ready` below
         if given {
             mux::tag(&pane, "sent", &now().to_string());
