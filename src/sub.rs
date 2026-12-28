@@ -944,6 +944,12 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
     going.try_lock().map_err(|_| "It is being taken up already.")?;
     let labels = crate::wired::past(old).ok_or("it runs already, or is no thread that had a protocol")?;
     let of = |k: &str| labels.get(&format!("mallee_{k}")).cloned().unwrap_or_default();
+    let detached = of("parent") == mux::SWITCHING;
+    if detached && (crate::wired::there(old) || of("replaced_by").is_empty() || of("parent_was").is_empty()) {
+        return Err(crate::switching::GOING.into());
+    }
+    // Its task belongs in the history. Its name, checkout and place under a lead belong to the successor.
+    let task = of("task");
     let (agent, cwd, dir) = (of("agent"), of("cwd"), crate::wired::dir(old));
     let taken = (|| {
         let wire = mallee_driver::wire::at(&dir);
@@ -953,7 +959,7 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
         let (model, effort) = chosen.unwrap_or_else(|| (of("model"), of("effort")));
         let argv = crate::agents::argv(&agent, &model, &effort, &[]);
         let mut env = if agent == "claude" { vec![("CLAUDE_CODE_ENTRYPOINT".into(), "mallee".into())] } else { Vec::new() };
-        env.extend(Some(of("koala_project")).filter(|p| !p.is_empty()).map(|p| ("MALLEE_KOALA_PROJECT".to_string(), p)));
+        env.extend(Some(of("koala_project")).filter(|p| !detached && !p.is_empty()).map(|p| ("MALLEE_KOALA_PROJECT".to_string(), p)));
         let remote = if agent == "codex" && !of("machine").is_empty() {
             let host = crate::remote::machine::target(&of("machine"))?;
             if host.ssh != of("ssh") || of("worktree").is_empty() { return Err("The remote workspace changed.".into()); }
@@ -961,11 +967,12 @@ pub(crate) fn go_on_wired(old: &str, chosen: Option<(String, String)>, who: Who)
         } else { None };
         let start = mallee_driver::wire::Start { cwd: cwd.as_str().into(), agent: agent.clone(), model, effort, argv, mode: mode.clone(), remote, resume: Some(id.clone()),
             rules: wired_rules(&agent, &crate::memory::facts_here()), env, ..Default::default() };
+        let of = |k: &str| if detached && !matches!(k, "model" | "effort" | "machine" | "ssh") { String::new() } else { of(k) };
         let name = Some(of("name")).filter(|n| !n.is_empty() && mux::try_all_panes().is_ok_and(|p| names::available(&p, n).is_ok())).unwrap_or_default();
         let pane = mux::open_wired(&cwd, &of("parent"), &name, start, who)?;
         // A helper's working directory may be a sibling checkout. Its manager still owns the session.
         if !of("parent").is_empty() && !of("space").is_empty() { mux::tag(&pane, "space", &of("space")); }
-        crate::wired::carry(old, &crate::wired::dir(&pane), of("task"));
+        crate::wired::carry(old, &crate::wired::dir(&pane), task);
         for k in MOVES { if !of(k).is_empty() { mux::tag(&pane, k, &of(k)); } }
         mux::tag(&pane, "conv", &id);
         // (the label from before may say a looser one)
@@ -4531,6 +4538,24 @@ mod tests {
         let kept = |who, set: &str| super::resumed_in(who, set.into());
         assert_eq!([kept(Who::Itself, "auto"), kept(Who::Itself, "edits"), kept(Who::Itself, ""), kept(Who::Itself, "plan")], ["ask", "ask", "ask", "plan"]);
         assert_eq!([kept(Who::now(), "auto"), kept(Who::now(), "plan")], ["auto", "plan"]);
+    }
+
+    #[test]
+    fn a_switching_protocol_pane_is_never_taken_up_or_marked_for_terminal_fallback() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        std::fs::write(dir.join("wire"), "acp").unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "grok"), ("mallee_parent", crate::mux::SWITCHING),
+            ("mallee_parent_was", "-"), ("mallee_replaced_by", "%43")]).unwrap();
+        let blocked = || {
+            assert_eq!(super::go_on_wired(&id, None, crate::halt::Who::now()).unwrap_err(), crate::switching::GOING);
+            assert!(crate::wired::past(&id).is_some());
+            assert!(!dir.join("in.jsonl").exists());
+        };
+        blocked();
+        crate::mux::untag(&id, "replaced_by");
+        crate::wired::close(&id);
+        blocked();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Two that ask at once (words in the thread, `sub resume`): one starts it, never two on one session.

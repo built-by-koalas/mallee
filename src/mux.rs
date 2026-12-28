@@ -1579,44 +1579,84 @@ mod tests {
 
     #[test]
     fn offline_delivery_resumes_agys_saved_session_and_sends_once() {
-        apart("offline_delivery_resumes_agys_saved_session_and_sends_once", || {
-            use crate::delivery;
-            use std::{fs, os::unix::fs::PermissionsExt, path::Path};
-            let here = std::env::var("HOME").unwrap();
-            let home = Path::new(&here);
-            assert_eq!(std::env::var("MALLEE_NO").unwrap(), here);
-            fs::create_dir(home.join("bin")).unwrap();
-            fs::write(home.join("stand.py"), include_str!("../tests/acp_stand.py")).unwrap();
-            let program = home.join("bin/agy");
-            fs::write(&program, "#!/bin/sh\nexec python3 \"$HOME/stand.py\" --play agy --home \"$HOME/stand\" \"$@\"\n").unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        apart("offline_delivery_resumes_agys_saved_session_and_sends_once", || resume_saved(None));
+    }
 
-            let start = mallee_driver::wire::Start { agent: "agy".into(), cwd: home.into(), mode: "ask".into(), ..Default::default() };
-            let old = open_wired(&here, "-", "shop", start, Who::now()).unwrap();
-            let id = tagged(&old, "session");
+    #[test]
+    fn a_switched_protocol_source_resumes_at_top_level() {
+        apart("a_switched_protocol_source_resumes_at_top_level", || resume_saved(Some("-")));
+    }
+
+    #[test]
+    fn a_switched_protocol_helper_resumes_without_the_successors_place() {
+        apart("a_switched_protocol_helper_resumes_without_the_successors_place", || resume_saved(Some("%42")));
+    }
+
+    #[test]
+    fn a_switching_protocol_agent_blocks_a_second_start_while_hidden() {
+        apart("a_switching_protocol_agent_blocks_a_second_start_while_hidden", || resume_saved(Some(SWITCHING)));
+    }
+
+    fn resume_saved(switched: Option<&str>) {
+        use crate::delivery;
+        use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+        let here = std::env::var("HOME").unwrap();
+        let home = Path::new(&here);
+        assert_eq!(std::env::var("MALLEE_NO").unwrap(), here);
+        fs::create_dir(home.join("bin")).unwrap();
+        fs::write(home.join("stand.py"), include_str!("../tests/acp_stand.py")).unwrap();
+        let program = home.join("bin/agy");
+        fs::write(&program, "#!/bin/sh\nexec python3 \"$HOME/stand.py\" --play agy --home \"$HOME/stand\" \"$@\"\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let start = mallee_driver::wire::Start { agent: "agy".into(), cwd: home.into(), mode: "ask".into(), ..Default::default() };
+        let old = open_wired(&here, switched.unwrap_or("-"), "shop", start, Who::now()).unwrap();
+        let id = tagged(&old, "session");
+        if switched == Some(SWITCHING) {
+            let hidden = !try_all_panes().unwrap().iter().any(|p| p.id == old);
+            let source = wired::last_of("agy", &id);
+            let blocked = crate::sub::go_on_wired(&old, None, Who::now()).is_err();
             wired::try_close(&old).unwrap();
-            let file = home.join("transcript_full.jsonl");
-            fs::write(&file, "").unwrap();
-            let head = crate::session::head(Conversation { agent: "agy", cwd: here, id: id.clone(), file, ..Default::default() }, &[]);
-            let mut s = delivery::session(&head, None);
-            let mut pane = None;
-            let sent = delivery::resume(&mut s, &head, &mut pane, |s, _| {
-                s.say("And the plums?");
-                delivery::finish(s)
-            });
-            let new = s.pane();
-            if wired::is(&new) { wired::try_close(&new).unwrap(); }
-            sent.unwrap();
-            assert_ne!(new, old);
-            assert_eq!(pane.unwrap().agent_session, id);
-            let input = fs::read_to_string(wired::dir(&new).join("in.jsonl")).unwrap();
-            let calls: Vec<serde_json::Value> = input.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-            assert_eq!(calls.iter().filter(|c| c["method"] == "session/resume" && c["params"]["sessionId"] == id).count(), 1);
-            let prompts: Vec<_> = calls.iter().filter(|c| c["method"] == "session/prompt").collect();
-            assert_eq!(prompts.len(), 1);
-            assert_eq!(prompts[0]["params"]["sessionId"], id);
-            assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "And the plums?");
+            assert!(hidden && blocked);
+            assert_eq!(source.as_deref(), Some(old.as_str()), "never fall through to a terminal");
+            return;
+        }
+        if let Some(parent) = switched {
+            for (key, value) in [("parent_was", parent), ("parent", SWITCHING), ("replaced_by", "%43"),
+                ("worktree", &here), ("task", "the cart"), ("boards", "[\"/shop\"]"), ("branch", "cart")] {
+                tag(&old, key, value);
+            }
+        }
+        wired::try_close(&old).unwrap();
+        let file = home.join("transcript_full.jsonl");
+        fs::write(&file, "").unwrap();
+        let head = crate::session::head(Conversation { agent: "agy", cwd: here, id: id.clone(), file, ..Default::default() }, &[]);
+        let mut s = delivery::session(&head, None);
+        let mut pane = None;
+        let sent = delivery::resume(&mut s, &head, &mut pane, |s, _| {
+            s.say("And the plums?");
+            delivery::finish(s)
         });
+        let new = s.pane();
+        let labels = wired::labels(&new).unwrap_or_default();
+        if wired::is(&new) { wired::try_close(&new).unwrap(); }
+        sent.unwrap();
+        if switched.is_some() {
+            for k in ["parent", "name", "worktree", "task", "branch", "boards"] {
+                assert!(!labels.contains_key(&key(k)), "inherited {k}");
+            }
+        } else {
+            assert_eq!(labels[&key("name")], "shop");
+        }
+        assert_ne!(new, old);
+        assert_eq!(pane.unwrap().agent_session, id);
+        let input = fs::read_to_string(wired::dir(&new).join("in.jsonl")).unwrap();
+        let calls: Vec<serde_json::Value> = input.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(calls.iter().filter(|c| c["method"] == "session/resume" && c["params"]["sessionId"] == id).count(), 1);
+        let prompts: Vec<_> = calls.iter().filter(|c| c["method"] == "session/prompt").collect();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0]["params"]["sessionId"], id);
+        assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "And the plums?");
     }
 
     #[test]

@@ -24,7 +24,13 @@ impl Wire for Claude {
         let mut argv = s.argv.clone();
         if let Some(id) = &s.resume {
             argv.extend(["--resume".into(), id.clone()]);
-            if s.fork { argv.push("--fork-session".into()); }
+            if s.fork {
+                argv.push("--fork-session".into());
+            } else {
+                // Claude otherwise reports no session until it gets the first words. This hook only emits its start event.
+                let hook = json!({"matcher":"resume","hooks":[{"type":"command","command":"true"}]});
+                argv.extend(["--settings".into(), json!({"hooks":{"SessionStart":[hook]}}).to_string()]);
+            }
         }
         if !s.rules.is_empty() { argv.extend(["--append-system-prompt".into(), s.rules.clone()]); }
         argv.extend(headless::FLAGS.map(String::from));
@@ -32,6 +38,20 @@ impl Wire for Claude {
         std::fs::write(s.dir.join("mode"), &s.mode).map_err(|e| e.to_string())?;
         // the folder it runs in, for its requests to say (claude's own words about it are not asked)
         std::fs::write(s.dir.join("cwd"), s.cwd.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+        if let Some(id) = s.resume.as_deref().filter(|_| !s.fork) {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let (lines, _) = read(&s.dir.join("out.jsonl"), 0);
+                if let Some(start) = lines.iter().find(|e| e["type"] == "system" && e["subtype"] == "hook_started" && e["hook_name"] == "SessionStart:resume") {
+                    if !id.is_empty() && start["session_id"] == id && self.session(&s.dir).as_deref() == Some(id) { break; }
+                    return Err("Claude opened a different session".into());
+                }
+                if !super::alive(&s.dir) || std::time::Instant::now() >= until {
+                    return Err("Claude did not confirm the resumed session".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
         if !s.task.is_empty() { self.tell(&s.dir, &s.task, &s.images).map_err(Untold::why)?; }
         Ok(pid)
     }
@@ -242,6 +262,24 @@ fn events(e: &Value) -> Vec<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_resume_waits_for_its_own_session_before_sending() {
+        let root = std::env::temp_dir().join(format!("mallee-claude-resume-{}", std::process::id()));
+        for (reported, ok) in [("old", true), ("other", false), ("", false)] {
+            let dir = root.join(format!("stream-{reported}"));
+            let line = json!({"type":"system","subtype":"hook_started","hook_name":"SessionStart:resume","session_id":reported});
+            let script = format!(r#"case "$*" in *SessionStart*) echo '{line}';; esac; cat >/dev/null"#);
+            let start = Start { dir: dir.clone(), cwd: root.clone(), argv: vec!["sh".into(), "-c".into(), script, "x".into()],
+                resume: Some("old".into()), task: "the pears".into(), ..Default::default() };
+            let result = Claude.start(&start);
+            headless::stop(&dir).unwrap();
+            assert_eq!(result.is_ok(), ok, "{result:?}");
+            let sent = std::fs::read_to_string(dir.join("in.jsonl")).unwrap();
+            assert_eq!(sent.matches("the pears").count(), usize::from(ok));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn what_it_asks_unknown_is_refused_and_its_terminal_has_the_mode_it_is_in() {
