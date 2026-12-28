@@ -453,7 +453,9 @@ fn part_tool(part: &Value, at: &str, ctx: &mut Ctx) {
     }
     let s = |k: &str| input[k].as_str().unwrap_or("");
     let first = |a: &str, b: &str| if s(a).is_empty() { s(b).to_string() } else { s(a).to_string() };
-    let t = if !s("patchText").is_empty() {
+    let t = if said.eq_ignore_ascii_case("todowrite") || said.eq_ignore_ascii_case("todo") {
+        tool_turn(said, &input, at)
+    } else if !s("patchText").is_empty() {
         super::codex::patch(s("patchText"), at)
     } else {
         Turn { name: name.into(), ..tool_turn(said, &json!({ "path": first("path", "filePath"), "command": s("command"), "description": s("description"),

@@ -357,6 +357,7 @@ struct Step {
     command: String,
     files: Option<Vec<String>>,
     questions: Vec<(String, Option<String>)>,
+    todos: Option<Vec<crate::readers::turn::Todo>>,
     before: String,
 }
 
@@ -374,6 +375,9 @@ pub(crate) struct Heard {
     steps: Vec<Step>,
     /// each ended turn's steps and its last words
     done: Vec<(Vec<Step>, String)>,
+    /// Codex and ACP give a replacement list, independently of tool calls.
+    plans: BTreeMap<usize, Vec<crate::readers::turn::Todo>>,
+    tasks: crate::readers::claude::Tasks,
     /// Follow-ups typed in the attached Codex client don't pass through note_said.
     echoes: Vec<(usize, String)>,
     saw_codex_prompt: bool,
@@ -450,11 +454,19 @@ impl Heard {
                     .or_else(|| (title == "Ran").then_some(detail));
                 let at = self.steps.iter().position(|s| s.id == id).unwrap_or_else(|| {
                     let before = std::mem::take(&mut self.writing);
-                    self.steps.push(Step { id: id.clone(), title: String::new(), status, command: String::new(), files: None, questions: Vec::new(), before });
+                    self.steps.push(Step { id: id.clone(), title: String::new(), status, command: String::new(), files: None, questions: Vec::new(), todos: None, before });
                     self.steps.len() - 1
                 });
-                let step = &mut self.steps[at];
+                let (step, later) = self.steps[at..].split_first_mut().unwrap();
                 step.status = status;
+                if !title.is_empty() {
+                    step.todos = crate::readers::todos(&title, &input);
+                } else if status == Status::Done && !id.is_empty() && let Some(list) = self.tasks.changed(&step.title, &input) {
+                    if let Some(last) = later.iter_mut().rfind(|s| s.todos.is_some() && matches!(s.title.as_str(), "TaskCreate" | "TaskUpdate")) {
+                        last.todos = Some(list.clone());
+                    }
+                    step.todos = Some(list);
+                }
                 // A decline can omit the changes. Keep the last patch the person saw.
                 if let Some(paths) = files && (!paths.is_empty() || step.files.is_none()) { step.files = Some(paths); }
                 if title == "AskUserQuestion" && !id.is_empty() {
@@ -482,7 +494,21 @@ impl Heard {
                 (self.writing, self.doing, self.failed, self.ended) = (String::new(), String::new(), failed, true);
                 self.turn += 1;
             }
-            Event::Thought(_) | Event::Plan(_) | Event::Limit { .. } | Event::Settings(_) | Event::Notice(_) => {}
+            Event::Plan(rows) => {
+                use crate::readers::turn::{Todo, TodoStatus};
+                let rows = rows.into_iter().map(|(text, state)| {
+                    if text.trim().is_empty() { return None; }
+                    let status = match state {
+                        Status::Pending => TodoStatus::Pending,
+                        Status::Running => TodoStatus::InProgress,
+                        Status::Done => TodoStatus::Completed,
+                        Status::Failed | Status::Declined => return None,
+                    };
+                    Some(Todo { text, status })
+                }).collect::<Option<Vec<_>>>();
+                self.plans.insert(self.turn, rows.unwrap_or_default());
+            }
+            Event::Thought(_) | Event::Limit { .. } | Event::Settings(_) | Event::Notice(_) => {}
         }
     }
 }
@@ -533,6 +559,11 @@ impl Heard {
                     }
                 }
             }
+            if let Some(rows) = self.plans.get(&k).filter(|rows| !rows.is_empty()) {
+                all.push(crate::types::Turn {
+                    todos: Some(rows.clone()), status: "ok".into(), ..turn("tool", "Updated its to-do list".into())
+                });
+            }
             if !words.is_empty() { all.push(turn("said", words.to_string())); }
         }
         all.iter_mut().zip(0..).for_each(|(t, n)| t.n = n);
@@ -545,7 +576,7 @@ fn turn(kind: &str, text: String) -> crate::types::Turn {
 }
 
 /// A step of turn `turns` as it is drawn, or None where the card or nothing says it.
-fn drawn(Step { id, title, status, command, files, .. }: &Step, turns: usize, ended: bool, asking: Option<&str>, notes: &[Note]) -> Option<crate::types::Turn> {
+fn drawn(Step { id, title, status, command, files, todos, .. }: &Step, turns: usize, ended: bool, asking: Option<&str>, notes: &[Note]) -> Option<crate::types::Turn> {
     let noted = || notes.iter().filter(|n| n.0 == turns && n.1 == *id);
     let (said, status) = (noted().filter_map(|n| n.2).next_back(), *status);
     let done = status == Status::Done;
@@ -572,6 +603,10 @@ fn drawn(Step { id, title, status, command, files, .. }: &Step, turns: usize, en
         None => turn("tool", format!("{words}{what}")),
     };
     t.status = how.into();
+    if how == "ok" && todos.is_some() {
+        t.text = "Updated its to-do list".into();
+        t.todos = todos.clone();
+    }
     if how == "rejected" && command.is_empty() && let Some(files) = files.as_ref().filter(|f| !f.is_empty()) {
         t.note = files.join("\n");
         if let [file] = files.as_slice() {
@@ -1028,6 +1063,49 @@ mod tests {
         let mut h = Heard::default();
         for event in wire::of(agent).unwrap().events(dir.path(), 0).0 { h.take(event); }
         h
+    }
+
+    #[test]
+    fn todos_replace_within_a_turn_and_never_reappear_in_the_next() {
+        use serde_json::json;
+        let update = |step: &str| json!({"method":"turn/plan/updated","params":{"plan":[{"step":step,"status":"inProgress"}]}});
+        let mut heard = heard_from("codex", &[update("first"), update("second")]);
+        heard.take(Event::Ended { failed: None });
+        heard.take(Event::You("next".into()));
+        let ts = heard.turns(String::new(), "next reply", None, &[], &[]);
+        assert_eq!(ts.iter().filter(|t| t.todos.is_some()).count(), 1);
+        let rows = ts[0].todos.as_ref().unwrap();
+        assert_eq!(rows[0].text, "second");
+        assert_eq!(rows[0].status, crate::readers::turn::TodoStatus::InProgress);
+        let mut h = heard_from("claude", &[json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"TodoWrite","input":{"todos":[{"content":"Cart","status":"completed"}]}}]}})]);
+        assert!(h.turns(String::new(), "", None, &[], &[])[0].todos.is_none());
+        h.take(Event::Step { id:"t".into(), title:String::new(), detail:String::new(), files:None, status:Status::Done });
+        assert_eq!(h.turns(String::new(), "", None, &[], &[])[0].todos.as_ref().unwrap()[0].text, "Cart");
+    }
+
+    #[test]
+    fn claude_tasks_change_only_on_their_own_successful_results() {
+        use serde_json::json;
+        let call = |id: &str, name: &str| json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":name,"input":{}}]}});
+        let result = |id: &str, data: serde_json::Value, failed: bool| json!({"type":"user","tool_use_result":data,
+            "message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":failed}]}});
+        let update = |n: &str, status: &str| json!({"success":true,"taskId":n,"updatedFields":["status"],"statusChange":{"from":"pending","to":status}});
+        let h = heard_from("claude", &[
+            call("make", "TaskCreate"), result("make", json!({"task":{"id":"7","subject":"Check totals"}}), false),
+            json!({"type":"result","is_error":false}),
+            call("other", "TaskUpdate"), result("other", update("1", "completed"), false),
+            call("failed", "TaskUpdate"), result("failed", update("7", "completed"), true),
+            call("start", "TaskUpdate"), result("start", update("7", "in_progress"), false),
+            call("remove", "TaskUpdate"), result("remove", json!({"success":true,"taskId":"7","updatedFields":["deleted"],
+                "statusChange":{"from":"in_progress","to":"deleted"}}), false),
+        ]);
+        let turns = h.turns(String::new(), "", None, &[], &[]);
+        let lists: Vec<_> = turns.iter().filter_map(|t| t.todos.as_ref()).collect();
+        assert_eq!(serde_json::to_value(lists).unwrap(), json!([
+            [{"text":"Check totals","status":"pending"}],
+            [{"text":"Check totals","status":"in_progress"}],
+            []
+        ]));
     }
 
     #[test]

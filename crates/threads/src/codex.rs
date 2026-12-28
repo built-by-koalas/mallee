@@ -248,6 +248,8 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
                 ctx.outcome(id, "rejected");
             } else if let Some(failed) = status(&output, exit) {
                 ctx.result(id, failed);
+            } else if output.trim() == "Plan updated" && ctx.calls.get(id).is_some_and(|&i| ctx.turns[i].name == "update_plan") {
+                ctx.result(id, false);
             } else if ctx.calls.get(id).is_some_and(|&i| ctx.turns[i].name == "request_user_input") {
                 // answered: a question that has no end yet is one it still asks
                 ctx.result(id, false);
@@ -307,6 +309,7 @@ fn call(p: &Value, at: &str) -> Turn {
         return tool_turn(name, &json!({}), at);
     }
     let args: Value = serde_json::from_str(p["arguments"].as_str().unwrap_or("")).unwrap_or_default();
+    if name == "update_plan" { return tool_turn(name, &args, at); }
     let mut command = args["cmd"].as_str().unwrap_or("").to_string();
     let argv: Vec<&str> = args["command"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if !argv.is_empty() {

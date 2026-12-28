@@ -210,10 +210,14 @@ fn refuse_unknown(dir: &Path) {
 
 const WORDS: usize = 1 << 20;
 
-// Keep the question keys exact until their answers are matched. The display escapes the decoded strings.
-fn question_data(value: &Value) -> String {
-    let raw = json!({"questions":value["questions"], "answers":value["answers"]}).to_string();
+// Keep structured data whole until decoded, including question keys that must match the answers.
+fn step_data(value: Value) -> String {
+    let raw = value.to_string();
     if raw.len() <= WORDS { raw } else { String::new() }
+}
+
+fn question_data(value: &Value) -> String {
+    step_data(json!({"questions":value["questions"], "answers":value["answers"]}))
 }
 
 fn events(e: &Value) -> Vec<Event> {
@@ -248,8 +252,17 @@ fn events(e: &Value) -> Vec<Event> {
                 let status = if b["is_error"] != true { Status::Done }
                     else if single && result == "User rejected tool use" { Status::Declined }
                     else { Status::Failed };
-                let detail = if single && status == Status::Done && result["answers"].is_object() {
+                let detail = if !single || status != Status::Done {
+                    String::new()
+                } else if result["answers"].is_object() {
                     question_data(result)
+                } else if !e["parent_tool_use_id"].is_null() {
+                    String::new() // A helper has its own task list.
+                } else if result["task"]["id"].is_string() {
+                    let task = &result["task"];
+                    step_data(json!({"task":{"id":task["id"],"subject":task["subject"]}}))
+                } else if result["taskId"].is_string() {
+                    step_data(json!({"taskId":result["taskId"],"success":result["success"],"statusChange":result["statusChange"]}))
                 } else { String::new() };
                 Event::Step { id: text(&b["tool_use_id"]), title: String::new(), detail, files: None, status }
             }).collect()

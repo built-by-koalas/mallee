@@ -2,6 +2,23 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+pub struct Todo {
+    #[serde(alias = "content", alias = "step")]
+    pub text: String,
+    pub status: TodoStatus,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    #[serde(alias = "inProgress")]
+    InProgress,
+    Completed,
+    Cancelled,
+}
+
 #[derive(Deserialize, Serialize, Clone, Default, Debug, PartialEq)]
 #[serde(default)]
 pub struct Turn {
@@ -69,6 +86,9 @@ pub struct Turn {
     /// the plan it gives the person to approve, whole, where the agent says one is (never a to-do list)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<Box<str>>,
+    /// A progress update, never a plan for approval. An empty list clears the last task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todos: Option<Vec<Todo>>,
 }
 
 impl Turn {
