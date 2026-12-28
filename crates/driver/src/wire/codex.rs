@@ -36,7 +36,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const SHOWN: usize = 20_000;
 /// The row of a question that has no options: `asks::own_key` knows it.
 const WRITE: &str = "Type your own answer";
-const WORDS: usize = 1 << 20;
+pub const WORDS: usize = 1 << 20;
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
 const FILES: &str = "item/fileChange/requestApproval";

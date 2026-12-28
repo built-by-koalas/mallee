@@ -370,6 +370,7 @@ pub(crate) struct Heard {
     done: Vec<(Vec<Step>, String)>,
     /// Follow-ups typed in the attached Codex client don't pass through note_said.
     echoes: Vec<(usize, String)>,
+    saw_codex_prompt: bool,
     ended: bool,
     /// the turns it has ended: what is noted of a command is of its turn
     turn: usize,
@@ -395,9 +396,14 @@ impl Heard {
         let news = at != self.from;
         self.from = at;
         for e in events {
-            // Never show the raw opening prompt. It can include private startup instructions.
-            if self.turn > 0 && driver.name() == "codex" && let Event::You(text) = &e && !text.is_empty() {
-                self.echoes.push((self.turn, text.clone()));
+            if let Event::You(text) = &e && driver.name() == "codex" {
+                let steer = self.saw_codex_prompt && !self.ended;
+                self.saw_codex_prompt = true;
+                // Only the opening can contain private startup instructions.
+                if (self.turn > 0 || steer) && !text.is_empty() {
+                    self.echoes.push((self.turn, text.clone()));
+                }
+                if steer { continue; } // The same turn keeps its words and steps.
             }
             self.take(e);
         }
@@ -488,8 +494,13 @@ impl Heard {
         for k in 0..=current {
             if k == 0 && !task.is_empty() { all.push(turn("asked", task.clone())); }
             // ponytail: one said while a turn works heads that turn, as a steer does; a queued one only early
-            let prompts = if said.iter().any(|s| s.0 == k) { said } else { &self.echoes };
-            all.extend(prompts.iter().filter(|s| s.0 == k).map(|s| turn("asked", s.1.clone())));
+            // One echo accounts for one local send. A steer from Terminal can share its turn.
+            let mut local = said.iter().filter(|s| s.0 == k).map(|s| &s.1).peekable();
+            for (_, echo) in self.echoes.iter().filter(|s| s.0 == k) {
+                let own = local.next_if(|s| *s == echo || wire::clean(s, wire::codex::WORDS) == *echo);
+                all.push(turn("asked", own.unwrap_or(echo).clone()));
+            }
+            all.extend(local.map(|text| turn("asked", text.clone())));
             let (steps, ended, asking, words) = if k < current {
                 let Some((steps, words)) = self.done.get(k) else { continue };
                 (steps, true, None, words.as_str())
@@ -1212,16 +1223,21 @@ mod tests {
         let user = |text| json!({"method":"item/started","params":{"item":{"type":"userMessage","content":[{"type":"text","text":text}]}}});
         let lines = [user("Private instructions. Count pears."),
             json!({"method":"item/agentMessage/delta","params":{"delta":"Two."}}),
+            user("Count only ripe ones."),
             json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}),
-            user("And plums?")];
+            user("And plums?"), user("And plums?"), user("And figs?")];
         std::fs::write(dir.join("out.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
         let mut h = Heard::default();
         assert!(h.hear(&pane));
         assert!(!h.hear(&pane));
-        for said in [vec![], vec![(1, "And plums?".into())]] {
+        for said in [vec![], vec![(1, "And plums?".into())], vec![(1, "And figs?".into())]] {
             let shown = h.turns("Count pears.".into(), "Three.", None, &[], &said);
-            assert_eq!(shown.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Count pears.", "Two.", "And plums?", "Three."]);
+            assert_eq!(shown.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+                ["Count pears.", "Count only ripe ones.", "Two.", "And plums?", "And plums?", "And figs?", "Three."]);
         }
+        let waiting = [(1, "And plums?".into()), (1, "More?".into())];
+        let shown = h.turns("Count pears.".into(), "", None, &[], &waiting);
+        assert_eq!(shown.last().unwrap().text, "More?");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
