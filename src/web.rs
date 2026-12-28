@@ -459,7 +459,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 #[serde(rename_all = "snake_case")]
 pub enum Call { Stacks, Settings, Set, UndoSetting, Find, Suggest, Apply, Installing, Graph, GraphAnswer, GraphStart, GraphControl, Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Looks, News, Popups, Popup, Inbox, Tasks, Task, Side, SideSet, Terminals, AgentReady, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, Used, Limits, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
-    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File, CodexHooks, CodexHookApprove }
+    StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File, CodexHooks, CodexHookApprove, StackAction }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
@@ -489,7 +489,7 @@ impl Call {
             | Call::Switch | Call::Fork | Call::TakeBack | Call::Keep
             | Call::Rename | Call::Mark | Call::ThreadEnd | Call::ThreadDelete
             | Call::Mode | Call::PlanStart | Call::PlanComment
-            | Call::SwitchMarked | Call::StopWork | Call::StopClose | Call::Lift | Call::BackAnswer | Call::CodexHookApprove => Does::Acts,
+            | Call::SwitchMarked | Call::StopWork | Call::StopClose | Call::Lift | Call::BackAnswer | Call::CodexHookApprove | Call::StackAction => Does::Acts,
         }
     }
 }
@@ -1098,6 +1098,15 @@ impl Server {
             ("start", &prepared)
         } else { (method,p) };
         let thread = p["thread"].as_str().unwrap_or("");
+        if method == "stack_action" {
+            let project = self.local_project(&ask.stream, p, "Choose a local project with New layout on.");
+            return match project.and_then(|root| crate::stack::action(root, p)) {
+                Ok(message) => json!({"result": message}),
+                Err(e) if e.starts_with("Stopped at ") && e.ends_with(" Nothing changed.") => refused(&e, "stack_conflict"),
+                Err(e) if e.contains("has uncommitted changes — commit or stash them first") => refused(&e, "stack_dirty"),
+                Err(e) => refused(&e, "changed"),
+            };
+        }
         if method == "stacks" {
             return match self.local_project(&ask.stream, p, "Choose a local project with New layout on.").and_then(crate::stack::project_stacks) {
                 Ok(stacks) => json!({"result": stacks}),
@@ -1857,6 +1866,7 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
             let mut hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
             hello["layout"] = current_layout();
             hello["stacks"] = json!(!OFF.contains(&"stacks"));
+            hello["stack_action"] = json!(!OFF.contains(&"stack_action") && !OFF.contains(&"stacks"));
             // A standalone client must explicitly request configured machines.
             let local = !remote || hello["layout"]["new_layout"] != true;
             if !offer(hello.to_string()) || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": local, "changes": true, "marks": true}})) { return; }
@@ -2012,6 +2022,8 @@ mod tests {
         let params = json!({"machine": "there", "project": "shop"});
         assert_eq!(server.codex_hooks("one", false, &params).unwrap_err(), "Hook review is available for Codex on this computer with New layout on.");
         let denied = server.ask(&Ask { stream: "one".into(), key: None, method: "stacks".into(), params });
+        assert_eq!(denied["error"], "Choose a local project with New layout on.");
+        let denied = server.ask(&Ask { stream: "one".into(), key: Some("one-press".into()), method: "stack_action".into(), params: json!({"machine":"there","project":"shop"}) });
         assert_eq!(denied["error"], "Choose a local project with New layout on.");
     }
 
@@ -2747,7 +2759,7 @@ mod tests {
         let all: Vec<(&str, Does)> = names.map(|n| (n, Call::of(n).unwrap_or_else(|| panic!("the page has {n}, and Call hasn't")).does())).collect();
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
-        assert_eq!(acts, ["codex_hook_approve", "graph_answer", "graph_control", "graph_start", "open_offer", "popup", "task", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "suggest", "app_edit", "app_act", "factory_answer", "limits", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
+        assert_eq!(acts, ["stack_action", "codex_hook_approve", "graph_answer", "graph_control", "graph_start", "open_offer", "popup", "task", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "suggest", "app_edit", "app_act", "factory_answer", "limits", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
         assert_eq!(those(Does::Reads), ["stacks", "codex_hooks", "settings", "find", "graph", "documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "news", "popups", "inbox", "tasks", "side", "terminals", "agent_ready", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "installing", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "used", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["set", "undo_setting", "note", "design", "resolve_finding", "remark", "do", "pane_action", "save_panes", "looks", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd", "apply"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off

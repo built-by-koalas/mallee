@@ -866,7 +866,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             ) {
                 assert!(answer.get("result").is_some(), "{method}: {answer}");
             }
-            if method == "stacks" {
+            if matches!(method, "stacks" | "stack_action") {
                 assert!(answer["error"].is_string(), "no project was specified: {answer}");
             }
             if method == "stop" {
@@ -875,7 +875,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 102);
+    assert_eq!(count, 103);
 }
 
 #[test]

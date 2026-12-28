@@ -370,7 +370,7 @@ export interface LayoutTold { new_layout?: boolean; notices?:{asks:boolean; fail
 /** One line of the stream. An event with another name is passed over. */
 export type FromServer =
   /** first, on each connection: `stream` goes with everything the page sends */
-  | { event: "hello"; stacks?: boolean; stream: string; host: string; version: string; os: "mac" | "linux"; /** of tui.toml, what the page follows too */ layout?: LayoutTold }
+  | { event: "hello"; stacks?: boolean; stack_action?: boolean; stream: string; host: string; version: string; os: "mac" | "linux"; /** of tui.toml, what the page follows too */ layout?: LayoutTold }
   /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer in it: that says nothing
    *  of the thread, which can be open here. `machines`, whole each time and this computer first, says how many aren't in it,
    *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
@@ -595,7 +595,8 @@ export type CodexHook = {
 };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
-  stacks: {params:{machine:string;project:string};result:{position:number;branch:string;parent:string;worktree?:string;open_elsewhere?:boolean;behind?:boolean}[][]};
+  stacks: {params:{machine:string;project:string};result:{position:number;branch:string;parent:string;tip?:string;parent_tip?:string;worktree?:string;open_elsewhere?:boolean;behind?:boolean}[][]};
+  stack_action: {params:{machine:string;project:string;checkout:string;branch:string;layers:{branch:string;parent:string;tip:string;parent_tip:string}[];action:{op:"switch";target:string}|{op:"restack"}|{op:"new";name:string;insert:boolean}};result:string};
   codex_hooks: {params:CodexHookScope;result:CodexHook[]};
   codex_hook_approve: {params:CodexHookScope & {hook:Pick<CodexHook,"key"|"currentHash">};result:CodexHook[]};
   settings: {params:{words?:string};result:Settings};
