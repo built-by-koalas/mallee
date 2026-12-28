@@ -523,6 +523,7 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
         let machine = pane.map_or("", |p| p.machine.as_str());
         let parent = pane.map(|p| p.parent.as_str()).filter(|p| *p != "-").unwrap_or("");
         if parent == mux::SWITCHING { continue; }
+        if let Some(p) = pane.filter(|p| !p.moving.is_empty() && machine.is_empty()) { crate::switching::named_move(p, &h.conv); }
         let koala = parent.is_empty() && (h.cwd == sources.home || pane.is_some_and(|p| p.session == home));
         let placed = if koala { None } else { sources.placed(&sessions, &h.cwd, pane) };
         if placed.is_none() && !koala && !by_id.contains_key(parent) { continue; }

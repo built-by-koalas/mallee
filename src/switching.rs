@@ -734,6 +734,32 @@ pub(crate) struct Over {
     pub effort: String,
 }
 
+/// The handoff file is used for forks too. Only a successful move leaves this on the new agent
+/// until it names its conversation. Don't bind a later /resume in that pane to this move.
+#[derive(Serialize, Deserialize)]
+struct Moving { pid: u32, agent: String, from: String, first: String }
+
+fn keep_move(to: &str, from: &str) -> Result<(), String> {
+    if to == from || [to, from].iter().any(|id| id.chars().any(char::is_whitespace)) { return Ok(()); }
+    // Two different sources for one destination leave it ambiguous, even if one is reported again.
+    crate::kept::settle_value("moves", to, |had| {
+        Some(if had.is_some_and(|old| old != from) { "-".into() } else { from.into() })
+    })
+}
+
+pub(crate) fn named_move(p: &mux::Pane, conv: &readers::Conversation) {
+    let Ok(note) = serde_json::from_str::<Moving>(&p.moving) else { return };
+    if note.pid != p.pid || note.agent != p.agent || !crate::session::matches_conversation(p, conv) { return; }
+    let turns = readers::read(conv);
+    let Some(first) = turns.iter().find(|t| t.kind == "asked") else { return };
+    if note.first == crate::notes::hash(first.text.trim().as_bytes())
+        && let Err(e) = keep_move(&format!("{}:{}", conv.agent, conv.id), &note.from) {
+        crate::session::log(format!("The move wasn't kept: {e}"));
+        return;
+    }
+    if mux::tagged(&p.id, "moving") == p.moving { mux::untag(&p.id, "moving"); }
+}
+
 /// The new agent has the conversation, as this thread. `unsaid`: all it was to be told, why nobody can say that it has it, and
 /// whether surely none of it went. In place of a living agent it is never sure: both are there then, and a person chooses.
 #[derive(Debug, PartialEq)]
@@ -839,6 +865,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
         &brief
     } else { text };
     s.conv = conv;
+    let moves = !hand.fork && !over.conv.is_empty() && !switch.is_some_and(|s| s.fresh);
     s.pass_to(hand, &over.agent, &over.model, &over.effort);
     s.say(text);
     // the recap as well: from the moment the new one has the place, whoever has the thread in hand waits for these words
@@ -865,9 +892,9 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
         // (half a minute went by: it can have been spoken to, or be in another conversation)
         if !over.pane.is_empty() { sub::closable_now(&over.pane, Some(&over.conv))?; }
         if stream { crate::wired::may_hand_over(over)?; }
-        Ok(())
+        Ok((pane.pid, pane.conversation().to_owned()))
     };
-    ready().inspect_err(|_| mux::close(&new))?;
+    let (pid, started) = ready().inspect_err(|_| mux::close(&new))?;
     // before anyone can follow to it
     names(&new, &over.model, &over.effort, switch.map(|s| s.browser));
     let (old, since) = (Some(over.pane.as_str()).filter(|p| !p.is_empty()), s.hand_began.unwrap_or(0));
@@ -902,6 +929,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
         if old.is_none() || !crate::acts::stopped_since(&new, seen) { return; }
         if mux::all_panes().iter().find(|p| p.id == new).is_some_and(|p| sub::stop_turn(p).is_ok()) { seen = crate::acts::held_at(&new) + 1; }
     };
+    let mut replaced = false;
     let unsaid = match (old, told) {
         (None, told) => told.err().map(|why| { let sure = why.contains(crate::acts::STOPPED_FIRST); (words, why, sure) }),
         (Some(_), Err(why)) if why.contains("Nothing was sent") && !sub::maybe_sent(&why) => return back(why),
@@ -909,13 +937,13 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
             stops();
             let has = taken(&new, over, stream, &all, &before, began, &mut stops);
             // (spoken to meanwhile, the old one isn't closed: both stand, and a person chooses)
-            let placed = has && match sub::replace(&over.folder, old, &new, &over.model, None, since) {
+            replaced = has && match sub::replace(&over.folder, old, &new, &over.model, None, since) {
                 Ok(()) => { for k in [MADE_FOR, TOLD] { mux::untag(&new, k); } true }
                 Err(why) => { crate::session::log(format!("switch: {why}")); sub::both_listed(old, &new); false }
             };
             // told, and it ended: only the old one is left, and nothing is to be chosen. (no answer from tmux is no end)
             let ended = |panes: Vec<mux::Pane>| panes.iter().find(|p| p.id == new).is_none_or(|p| p.alive == Some(false));
-            if !placed && mux::try_all_panes().is_ok_and(ended) {
+            if !replaced && mux::try_all_panes().is_ok_and(ended) {
                 if let Err(e) = sub::not_replaced(old, &new) { crate::session::log(format!("switch: {e}")); }
                 mux::close(&new);
                 return Err(NotSwitched::Maybe(format!("{} ended, and your message may already be in its thread. {} is still here.", over.agent, over.from)));
@@ -926,8 +954,19 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
             }
         }
     };
-    let thread = mux::all_panes().into_iter().find(|p| p.id == new)
-        .map_or_else(|| format!("pane:{}:{new}", mux::pid(&new).unwrap_or_default()), |p| crate::home::named(&p));
+    let pane = mux::all_panes().into_iter().find(|p| p.id == new);
+    let thread = pane.as_ref().map_or_else(|| format!("pane:{}:{new}", mux::pid(&new).unwrap_or_default()), crate::home::named);
+    if moves && unsaid.is_none() && (old.is_none() || replaced)
+        && let Some(p) = pane.filter(|p| pid != 0 && p.pid == pid && p.agent == over.agent && (started.is_empty() || started == p.conversation())) {
+        let from = format!("{}:{}", over.from, over.conv);
+        if replaced && !p.conversation().is_empty() {
+            if let Err(e) = keep_move(&thread, &from) { crate::session::log(format!("The move wasn't kept: {e}")); }
+        } else {
+            // From rest we also wait for the agent's own record: typing alone doesn't confirm a move.
+            let note = Moving { pid, agent: p.agent, from, first: crate::notes::hash(all.trim().as_bytes()) };
+            if let Ok(note) = serde_json::to_string(&note) { mux::tag(&new, "moving", &note); }
+        }
+    }
     mux::release(&new);
     stops();
     Ok(HandedOver { pane: new, thread, words: all, unsaid })

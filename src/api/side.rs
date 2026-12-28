@@ -62,6 +62,10 @@ pub struct Row {
     pub folded: bool,
     pub hidden: bool,
     pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsent: bool,
     pub count: u32,
     pub project: String,
 }
@@ -88,6 +92,8 @@ impl Row {
             folded: false,
             hidden: false,
             address: None,
+            moved_from: None,
+            unsent: false,
             count: 0,
         }
     }

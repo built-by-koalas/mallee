@@ -26,6 +26,7 @@ pub struct Pane {
     pub model: String,
     pub effort: String,
     pub conv: String,
+    pub moving: String,
     pub state: String,
     /// someone is looking at it now
     pub watched: bool,
@@ -640,7 +641,7 @@ fn wired_panes(keys: &[&str]) -> Vec<mallee_mux::Pane> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "turn", "model_at", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "turn", "model_at", "moving", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -700,7 +701,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 turn: l(20),
                 limit: String::new(),
                 model_at: l(21).parse().unwrap_or(0),
-                task: if lost { tagged(&p.id, "task") } else { l(22) },
+                moving: l(22),
+                task: if lost { tagged(&p.id, "task") } else { l(23) },
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
@@ -1890,6 +1892,7 @@ mod tests {
             tag(&new.id, "starting", &crate::session::now().to_string());
             let other = crate::threads::Fork { lead: lead.id.clone(), conv: "t1".into(), folder: dir.to_string_lossy().into_owned(), agent: "claude".into(), model: "sonnet".into(), effort: String::new(), mode: "ask".into() };
             let compared = (crate::threads::fork_with(&mallee, &keys, "window-four", &other, words).is_ok(), runs() - before);
+            assert!(by_label("moving").unwrap().is_empty() && crate::kept::values("moves").is_empty());
             let _ = tmux::run(&["kill-server"]);
             let same = || Ok("claude:t2".to_string());
             assert_eq!((both, one), ([same(), same()], 1));
@@ -4625,6 +4628,7 @@ while True:
             std::fs::write(dir.join("mute"), "").unwrap();
             let unsure = switching::hand_over_with("h10", &Over { pane: quiet.clone(), pid: pid(&quiet).unwrap(), ..over.clone() }, "Go on", find);
             let both = switching::choice(&quiet).unwrap().map(|(_, sides)| sides.map(|s| (alive(&s.pane), s.untold)));
+            assert!(by_label("moving").unwrap().is_empty() && crate::kept::values("moves").is_empty());
             let unsure = (matches!(&unsure, Ok(HandedOver { unsaid: Some((_, why, false)), .. }) if why.contains("claude stays too")), both, read_all("told").lines().count());
             for name in ["mute", "argv", "told"] { std::fs::remove_file(dir.join(name)).unwrap(); }
             // told, and it ends: the old one is alone again, and whoever sent the words hears that they may have gone
@@ -4684,6 +4688,24 @@ while True:
             let new = by_label("handed").unwrap();
             let (argv, told) = (read_all("argv"), read_all("told"));
             let labels = new.first().map(|(p, by)| (by.clone(), tagged(p, "model"), tagged(p, switching::MADE_FOR), tagged(p, "follower"), alive(p)));
+            // Its first turn is saved after the old agent ended. A different conversation can't claim the move.
+            let handed = said.as_ref().unwrap();
+            let mut p = all_panes().into_iter().find(|p| p.id == handed.pane).unwrap();
+            assert!(!p.moving.is_empty());
+            let file = dir.join("x2.jsonl");
+            std::fs::write(&file, format!("{}\n", serde_json::json!({"type": "user", "uuid": "u2", "sessionId": "x2", "cwd": here,
+                "message": {"role": "user", "content": handed.words}}))).unwrap();
+            let next = Conversation { agent: "claude", id: "x2".into(), file, cwd: here.clone(), ..Default::default() };
+            p.conv = "elsewhere".into();
+            switching::named_move(&p, &next);
+            p.conv = next.id.clone();
+            p.pid += 1;
+            switching::named_move(&p, &next);
+            assert!(crate::kept::values("moves").is_empty());
+            p.pid -= 1;
+            switching::named_move(&p, &next);
+            assert_eq!(crate::kept::values("moves"), [("claude:x2".into(), "claude:x1".into())]);
+            assert!(tagged(&p.id, "moving").is_empty());
             let again = matches!(switching::hand_over_with("h4", &over, "Go on", find), Err(NotSwitched::Gone(_)));
             let closed = !alive(&old);
             // at rest: nobody is replaced, and never beside one who wakes it in that moment

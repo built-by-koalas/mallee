@@ -1159,7 +1159,10 @@ impl Server {
                     crate::api::Reply::Popup(open) => Ok(json!(open)),
                     crate::api::Reply::Inbox(rows) => Ok(json!(rows)),
                     crate::api::Reply::Tasks(rows) => Ok(json!(rows)),
-                    crate::api::Reply::Side(rows) => Ok(json!(rows)),
+                    crate::api::Reply::Side(mut rows) => {
+                        self.words.moves(&mut rows, crate::kept::values("moves"));
+                        Ok(json!(rows))
+                    }
                     crate::api::Reply::Accepted => Ok(json!(true)),
                     _ => Err("Expected a layout reply".into()),
                 }

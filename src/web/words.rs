@@ -583,6 +583,22 @@ impl Words {
 
     pub fn waits(&self, thread: &str) -> bool { read(&self.file(thread)).map_or(true, |k| !k.queue.is_empty()) }
 
+    /// Look only in boxes whose rows could be folded. Asking for "kept" here would settle keys on the window's behalf.
+    pub fn moves(&self, rows: &mut [crate::api::side::Row], moves: Vec<(String, String)>) {
+        if moves.is_empty() { return; }
+        let moves: HashMap<_, _> = moves.into_iter().collect();
+        let sources: HashSet<_> = moves.values().collect();
+        for row in rows {
+            let Some(id) = &row.address else { continue };
+            row.moved_from = moves.get(id).filter(|from| from.contains(':')).cloned();
+            if sources.contains(id) {
+                row.unsent = read(&self.file(id)).map_or(true, |k|
+                    !k.draft.trim().is_empty() || !k.files.is_empty() || !k.queue.is_empty()
+                        || k.sent.iter().any(|s| s.through.is_none() || s.failed.is_some()));
+            }
+        }
+    }
+
     /// How many messages wait for it, whether words or files stand in its box, and a mark that is another once either is; can they not
     /// be read, some may.
     pub fn left(&self, thread: &str) -> (usize, bool, String) {
@@ -977,6 +993,28 @@ mod tests {
     fn page(dir: &tempfile::TempDir) -> Page { Page { words: Words::new(dir.path().join("words"), "today".into()), thread: "claude:c1" } }
 
     const GO: Value = Value::Null;
+
+    #[test]
+    fn moving_a_conversation_keeps_a_draft_or_failed_send_visible_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = page(&dir);
+        let listed = |p: &Page| {
+            let mut rows = [p.thread, "codex:c1", "codex:c2"].map(|id| serde_json::from_value(json!({
+                "kind":"thread", "depth":1, "id":id, "name":"Cart", "project":"shop", "note":"",
+                "pinned":false, "folded":false, "hidden":false, "count":0, "address":id
+            })).unwrap());
+            p.words.moves(&mut rows, vec![("codex:c2".into(), p.thread.into())]);
+            assert_eq!(rows[2].moved_from.as_deref(), Some(p.thread));
+            assert!(rows[0].moved_from.is_none() && rows[1].moved_from.is_none() && !rows[1].unsent);
+            rows[0].unsent
+        };
+        assert!(!listed(&p));
+        p.ask("", "draft", "", json!({"text":"Keep this"})).unwrap();
+        assert!(listed(&p));
+        p.ask("", "say", "cart-123", json!({"text":"Keep this"})).unwrap();
+        p.words.failed(p.thread, "cart-123", "Not sent", &Value::Null).unwrap();
+        assert!(listed(&p.again()));
+    }
 
     #[test]
     fn words_that_were_sent_stand_beside_the_draft_until_the_page_takes_them_out() {
