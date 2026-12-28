@@ -1036,6 +1036,9 @@ fn events(dir: &Path, l: &Value) -> Vec<Event> {
         "item/agentMessage/delta" => vec![Event::Words(text(&p["delta"]))],
         "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => vec![Event::Thought(text(&p["delta"]))],
         "item/started" | "item/completed" => item(&p["item"], method == "item/completed"),
+        "item/fileChange/patchUpdated" if p["changes"].is_array() => {
+            vec![Event::Patch { id: clean(p["itemId"].as_str().unwrap_or(""), 4000), files: targets(&p["changes"]) }]
+        }
         "turn/plan/updated" => vec![Event::Plan(p["plan"].as_array().into_iter().flatten().map(|s| {
             let status = match s["status"].as_str() { Some("completed") => Status::Done, Some("inProgress") => Status::Running, _ => Status::Pending };
             (text(&s["step"]), status)
@@ -1053,8 +1056,14 @@ fn events(dir: &Path, l: &Value) -> Vec<Event> {
     }
 }
 
+fn targets(changes: &Value) -> Vec<String> {
+    changes.as_array().into_iter().flatten().flat_map(|c| [c["path"].as_str(), c["kind"]["move_path"].as_str()])
+        .flatten().filter(|p| !p.is_empty()).map(super::one_line).collect()
+}
+
 fn item(i: &Value, done: bool) -> Vec<Event> {
     let text = |v: &Value| clean(v.as_str().unwrap_or(""), 4000);
+    let mut files = None;
     let (title, detail) = match i["type"].as_str() {
         // (told here, or in its own terminal)
         Some("userMessage") if !done => {
@@ -1062,7 +1071,10 @@ fn item(i: &Value, done: bool) -> Vec<Event> {
             return vec![Event::You(clean(&words.join("\n"), WORDS))];
         }
         Some("commandExecution") => ("Ran".to_string(), text(&i["command"])),
-        Some("fileChange") => ("Edit".to_string(), clean(&i["changes"].as_array().into_iter().flatten().filter_map(|c| c["path"].as_str()).collect::<Vec<_>>().join(", "), 4000)),
+        Some("fileChange") => {
+            files = Some(targets(&i["changes"]));
+            ("Edit".to_string(), String::new())
+        }
         Some("mcpToolCall") => (text(&i["tool"]), text(&i["server"])),
         Some("webSearch") => ("Search".to_string(), text(&i["query"])),
         Some("collabAgentToolCall") => (text(&i["tool"]), text(&i["prompt"])),
@@ -1075,7 +1087,7 @@ fn item(i: &Value, done: bool) -> Vec<Event> {
         _ if done => Status::Done,
         _ => Status::Running,
     };
-    vec![Event::Step { id: text(&i["id"]), title, detail, status }]
+    vec![Event::Step { id: text(&i["id"]), title, detail, files, status }]
 }
 
 fn limits(r: &Value) -> Vec<Event> {

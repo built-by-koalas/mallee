@@ -124,6 +124,14 @@ fn only_this_threads_requests_can_be_shown_or_answered() {
 }
 
 #[test]
+fn a_rename_names_both_ends_of_the_edit() {
+    let change = json!({"type":"fileChange","id":"f","status":"declined","changes":[
+        {"path":"a, b","kind":{"type":"update","move_path":"c"}},{"path":"d","kind":{"type":"delete"}}]});
+    let events = item(&change, true);
+    assert!(matches!(events.as_slice(), [Event::Step { files: Some(files), status: Status::Declined, .. }] if files == &["a, b", "c", "d"]));
+}
+
+#[test]
 fn a_foreign_patch_or_resolution_cannot_change_a_local_file_card() {
     let (_run, dir, mut out) = stream("patch");
     let changes = |path| json!([{"path":path,"kind":{"type":"add"},"diff":"+line"}]);
