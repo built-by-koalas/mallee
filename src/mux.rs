@@ -1576,6 +1576,48 @@ mod tests {
     }
 
     #[test]
+    fn offline_delivery_resumes_agys_saved_session_and_sends_once() {
+        apart("offline_delivery_resumes_agys_saved_session_and_sends_once", || {
+            use crate::delivery;
+            use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+            let here = std::env::var("HOME").unwrap();
+            let home = Path::new(&here);
+            assert_eq!(std::env::var("MALLEE_NO").unwrap(), here);
+            fs::create_dir(home.join("bin")).unwrap();
+            fs::write(home.join("stand.py"), include_str!("../tests/acp_stand.py")).unwrap();
+            let program = home.join("bin/agy");
+            fs::write(&program, "#!/bin/sh\nexec python3 \"$HOME/stand.py\" --play agy --home \"$HOME/stand\" \"$@\"\n").unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let start = mallee_driver::wire::Start { agent: "agy".into(), cwd: home.into(), mode: "ask".into(), ..Default::default() };
+            let old = open_wired(&here, "-", "shop", start, Who::now()).unwrap();
+            let id = tagged(&old, "session");
+            wired::try_close(&old).unwrap();
+            let file = home.join("transcript_full.jsonl");
+            fs::write(&file, "").unwrap();
+            let head = crate::session::head(Conversation { agent: "agy", cwd: here, id: id.clone(), file, ..Default::default() }, &[]);
+            let mut s = delivery::session(&head, None);
+            let mut pane = None;
+            let sent = delivery::resume(&mut s, &head, &mut pane, |s, _| {
+                s.say("And the plums?");
+                delivery::finish(s)
+            });
+            let new = s.pane();
+            if wired::is(&new) { wired::try_close(&new).unwrap(); }
+            sent.unwrap();
+            assert_ne!(new, old);
+            assert_eq!(pane.unwrap().agent_session, id);
+            let input = fs::read_to_string(wired::dir(&new).join("in.jsonl")).unwrap();
+            let calls: Vec<serde_json::Value> = input.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+            assert_eq!(calls.iter().filter(|c| c["method"] == "session/resume" && c["params"]["sessionId"] == id).count(), 1);
+            let prompts: Vec<_> = calls.iter().filter(|c| c["method"] == "session/prompt").collect();
+            assert_eq!(prompts.len(), 1);
+            assert_eq!(prompts[0]["params"]["sessionId"], id);
+            assert_eq!(prompts[0]["params"]["prompt"][0]["text"], "And the plums?");
+        });
+    }
+
+    #[test]
     fn a_pane_of_tmux_says_whom_it_took() {
         apart("a_pane_of_tmux_says_whom_it_took", || {
             let here = std::env::var("HOME").unwrap();

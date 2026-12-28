@@ -522,18 +522,26 @@ pub fn matches_conversation(p: &mux::Pane, c: &Conversation) -> bool {
     p.agent == c.agent && !c.id.is_empty() && p.conversation() == c.id && p.in_directory(&c.cwd)
 }
 
+fn same_stream(p: &mux::Pane, c: &Conversation) -> bool {
+    p.factory.is_empty() && p.alive == Some(true)
+        && Path::new(&p.stream) == crate::wired::dir(&p.id) && matches_conversation(p, c)
+}
+
 /// An offline local thread may only rejoin its own top-level agent.
 pub fn resume_recipient(p: &mux::Pane, c: &Conversation, launched: bool) -> bool {
+    if crate::wired::is(&p.id) {
+        // Only the stream this delivery started. Check the reported session because we set conv ourselves.
+        return launched && p.managed && !p.helper() && p.agent_session == c.id && same_stream(p, c);
+    }
     p.parent.is_empty() && p.stream.is_empty() && p.alive != Some(false)
         && p.agent == c.agent && p.in_directory(&c.cwd)
         && (p.conversation() == c.id || (launched && p.conversation().is_empty()))
 }
 
-// Only interactive recovery can rejoin a protocol stream. Offline delivery stays stricter.
+// Interactive recovery may also rejoin a stream that is already running.
 fn recoverable(p: &mux::Pane, c: &Conversation) -> bool {
-    resume_recipient(p, c, false) || (crate::wired::is(&p.id)
-        && p.parent.is_empty() && p.factory.is_empty() && p.alive == Some(true)
-        && Path::new(&p.stream) == crate::wired::dir(&p.id) && matches_conversation(p, c))
+    if crate::wired::is(&p.id) { return p.parent.is_empty() && same_stream(p, c); }
+    resume_recipient(p, c, false)
 }
 
 /// A conversation as the timeline lists it, with the pane of mallee's that has it open. tmux keeps the panes of
@@ -6012,6 +6020,36 @@ mod tests {
         assert!(!codex_locked(menu));
         assert!(!codex_locked(&format!("{banner}\n{menu}\n› Ask me anything")));
         assert!(!codex_locked(&format!("{banner}\n{menu}\n{}› Ask me anything", "reply\n".repeat(10))));
+    }
+
+    #[test]
+    fn offline_delivery_only_joins_the_wire_it_started_on_that_session() {
+        let c = Conversation { agent: "agy", id: "shop".into(), cwd: "/shop".into(), ..Default::default() };
+        let id = "w-Abc123";
+        let wire = mux::Pane {
+            id: id.into(), agent: c.agent.into(), cwd: c.cwd.clone(), agent_session: c.id.clone(), conv: c.id.clone(),
+            stream: crate::wired::dir(id).display().to_string(), managed: true, alive: Some(true), ..Default::default()
+        };
+        assert!(resume_recipient(&wire, &c, true));
+        assert!(resume_recipient(&mux::Pane { parent: "-".into(), ..wire.clone() }, &c, true));
+        assert!(!resume_recipient(&wire, &c, false));
+        for other in [
+            mux::Pane { parent: "%7".into(), ..wire.clone() },
+            mux::Pane { factory: "run".into(), ..wire.clone() },
+            mux::Pane { machine: "away".into(), ..wire.clone() },
+            mux::Pane { cwd: "/other".into(), ..wire.clone() },
+            mux::Pane { agent: "grok".into(), ..wire.clone() },
+            mux::Pane { agent_session: "other".into(), ..wire.clone() },
+            // The tag alone is set optimistically before delivery.
+            mux::Pane { agent_session: String::new(), ..wire.clone() },
+            mux::Pane { managed: false, ..wire.clone() },
+            mux::Pane { stream: String::new(), ..wire.clone() },
+            mux::Pane { stream: format!("{}-other", wire.stream), ..wire.clone() },
+            mux::Pane { alive: None, ..wire.clone() },
+            mux::Pane { alive: Some(false), ..wire },
+        ] {
+            assert!(!resume_recipient(&other, &c, true), "{other:?}");
+        }
     }
 
     #[test]
