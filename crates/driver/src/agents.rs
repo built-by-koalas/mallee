@@ -66,6 +66,10 @@ pub fn found(program: &str) -> Result<bool, String> {
 
 /// A model list an agent gives itself (`opencode models`, `agy models`, `pi --list-models`), kept for an hour.
 pub fn asked(program: &str) -> Vec<Model> {
+    ask_models(program, None)
+}
+
+fn ask_models(program: &str, retry: Option<mallee_threads::opencode::Discovery>) -> Vec<Model> {
     static KEPT: Mutex<Vec<(String, Instant, Vec<Model>)>> = Mutex::new(Vec::new());
     if let Some((_, at, m)) = KEPT.lock().unwrap().iter().find(|(p, ..)| p == program)
         && at.elapsed() < Duration::from_secs(3600) {
@@ -76,13 +80,25 @@ pub fn asked(program: &str) -> Vec<Model> {
     let here = crate::at::At::now().prefix.is_empty();
     let file = cache_dir().join(format!("models-{program}.json"));
     let fresh = |f: &std::path::Path| f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(86400));
-    let cached = if here && fresh(&file) { std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<Model>>(&b).ok()) } else { None };
-    let list: Vec<Model> = cached.unwrap_or_else(|| {
+    let cached = || if here && fresh(&file) { std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<Model>>(&b).ok()) } else { None };
+    let list = if let Some(list) = cached() { list } else {
+        let discovery = if here && program == "opencode" {
+            let Some(lock) = retry.or_else(mallee_threads::opencode::Discovery::models) else { return Vec::new() };
+            if let Some(list) = cached() { return list; }
+            Some(lock)
+        } else { None };
         let pi = program == "pi";
-        let mut list: Vec<Model> = crate::at::command(Command::new(program).arg(if pi { "--list-models" } else { "models" }))
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(if pi { pi_line } else { model_line }).collect())
-            .unwrap_or_default();
+        let output = if let Some(lock) = &discovery {
+            lock.list_models()
+        } else {
+            crate::at::command(Command::new(program).arg(if pi { "--list-models" } else { "models" }))
+                .output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let mut list: Vec<Model> = output.unwrap_or_default().lines().filter_map(if pi { pi_line } else { model_line }).collect();
+        if list.is_empty() && let Some(lock) = discovery {
+            lock.failed();
+            return list; // don't keep a failure for an hour
+        }
         // If grok puts `*` on every line, none of them uniquely marks the default.
         if program == "grok" && list.iter().filter(|m| m.default).count() > 1 {
             for m in &mut list {
@@ -93,7 +109,7 @@ pub fn asked(program: &str) -> Vec<Model> {
             let _ = std::fs::create_dir_all(cache_dir()).and_then(|_| std::fs::write(&file, serde_json::to_vec(&list).unwrap_or_default()));
         }
         list
-    });
+    };
     let mut kept = KEPT.lock().unwrap();
     kept.retain(|(p, ..)| p != program);
     kept.push((program.to_string(), Instant::now(), list.clone()));
@@ -328,6 +344,14 @@ pub const AGENTS: &[&str] = &["claude", "codex", "pi", "opencode", "agy", "grok"
 /// installed.
 pub fn all() -> Vec<AgentInfo> {
     listed(|name| Ok(installed(name)), models_for).unwrap_or_default()
+}
+
+/// Retry a failed OpenCode lookup on the caller's worker, keeping the reservation until the cache is ready.
+pub fn requested(retry: Option<mallee_threads::opencode::Discovery>) -> Vec<AgentInfo> {
+    if let Some(lock) = retry && installed("opencode") {
+        ask_models("opencode", Some(lock));
+    }
+    all()
 }
 
 /// Report usable defaults first, then replace the catalog as each installed provider responds.

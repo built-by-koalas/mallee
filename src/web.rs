@@ -503,6 +503,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         "picture" => json!({"thread": p["thread"], "path": p["path"], "before": p["before"] == true}),
         "file" => json!({"thread": p["thread"], "path": p["path"]}),
         "thread_end" | "thread_delete" => json!({"thread": p["thread"], "stamp": p["stamp"]}),
+        "places" if p["models"] == true => json!({"models":true}),
         "home" | "places" => json!({}),
         "older" => json!({"of": p["of"], "next": p["next"]}),
         "search" => {

@@ -11,6 +11,7 @@
 
 use std::collections::VecDeque;
 use std::io::Read;
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -203,8 +204,6 @@ impl Asked {
 }
 
 static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
-/// When it last failed to give all of it (ms).
-static FAILED: AtomicU64 = AtomicU64::new(0);
 
 /// Where the last answer is kept for the other programs here, written whole.
 fn shared() -> PathBuf {
@@ -213,7 +212,54 @@ fn shared() -> PathBuf {
 
 /// Whether `at` was a moment ago (ms); not when it is later than `now`, from before the clock went back.
 fn just(at: u64, now: u64) -> bool {
-    now.checked_sub(at).is_some_and(|age| age < EVERY.as_millis() as u64)
+    now.checked_sub(at).is_some_and(|age| age < 60_000)
+}
+
+/// Both `models` and `api` can start the same server. Keep the last failure inside
+/// the existing lock so a second window sees it without replacing a good answer.
+pub struct Discovery(std::fs::File);
+
+impl Discovery {
+    fn open(create: bool) -> Option<Self> {
+        let path = shared().with_extension("lock");
+        if create { std::fs::create_dir_all(path.parent()?).ok()?; }
+        let file = std::fs::File::options().read(true).write(true).create(create).truncate(false).open(path).ok()?;
+        Some(Self(file))
+    }
+
+    /// A model worker needs the answer another window is fetching. A session
+    /// poll must instead return the last full answer immediately.
+    pub fn models() -> Option<Self> {
+        let lock = Self::open(true)?;
+        lock.0.lock().ok()?;
+        lock.ready()
+    }
+
+    fn ready(self) -> Option<Self> {
+        let mut at = [0; 8];
+        if self.0.read_exact_at(&mut at, 0).is_ok() {
+            if just(u64::from_le_bytes(at), now_ms()) { return None; }
+            self.0.set_len(0).ok()?;
+        }
+        Some(self)
+    }
+
+    pub fn list_models(&self) -> Option<String> {
+        ask(&["models"])
+    }
+
+    pub fn failed(&self) {
+        let _ = self.0.write_all_at(&now_ms().to_le_bytes(), 0);
+    }
+
+    /// A person asked again. Leave an in-flight lookup and successful caches alone.
+    pub fn retry() -> Option<Self> {
+        let lock = Self::open(false)?;
+        lock.0.try_lock().ok()?;
+        if lock.0.metadata().ok()?.len() != 8 { return None; }
+        lock.0.set_len(0).ok()?;
+        Some(lock) // a session poll must not take the model request's turn
+    }
 }
 
 /// Every session opencode has, subagents' left out.
@@ -239,21 +285,14 @@ fn sessions_for(polling: bool) -> Vec<Session> {
     }
     // the last whole answer stands in for one that fails, which is asked again soon but not at once
     let last = |asked: &Option<Asked>| asked.as_ref().filter(|a| a.of == of).map(|a| a.all.clone());
-    if just(FAILED.load(Relaxed), now_ms()) {
-        return last(&asked).unwrap_or_default();
-    }
-    // Only one program asks at a time.
-    let lock = shared().with_extension("lock");
-    let _ = lock.parent().map(std::fs::create_dir_all);
-    let lock = std::fs::File::options().write(true).create(true).truncate(false).open(lock);
     let theirs = shared_answer();
     if let Some(a) = theirs.as_ref().filter(|a| a.will_do(&of, &now)) {
         return asked.insert(a.clone()).all.clone();
     }
     // Do not make another window wait for a slow provider. Use its last complete answer.
-    if !lock.as_ref().is_ok_and(|file| file.try_lock().is_ok()) {
+    let Some(lock) = Discovery::open(true).filter(|lock| lock.0.try_lock().is_ok()).and_then(Discovery::ready) else {
         return last(&asked).or_else(|| theirs.map(|a| a.all)).unwrap_or_default();
-    }
+    };
     if let Some(a) = shared_answer().filter(|a| a.will_do(&of, &now)) {
         return asked.insert(a).all.clone();
     }
@@ -262,7 +301,7 @@ fn sessions_for(polling: bool) -> Vec<Session> {
         let at = now_ms();
         let (all, whole) = ask_all();
         if !whole {
-            FAILED.store(now_ms(), Relaxed);
+            lock.failed();
             return Err(all);
         }
         let answer = Asked { at, of, written: settled(now, at), all };
@@ -272,7 +311,6 @@ fn sessions_for(polling: bool) -> Vec<Session> {
     if polling {
         // Keep the cross-process lock until the complete answer is ready for the next frame.
         std::thread::spawn(move || {
-            let _lock = lock;
             if let Ok(answer) = refresh() && let Ok(mut slot) = ASKED.lock() {
                 *slot = Some(answer);
             }
@@ -583,8 +621,8 @@ mod tests {
 
     #[test]
     fn a_failure_is_waited_on_a_moment_and_not_until_a_clock_catches_up() {
-        assert!(just(10_000, 10_000) && just(10_000, 12_999));
-        assert!(!just(10_000, 13_000) && !just(10_000, 9_999));
+        assert!(just(10_000, 10_000) && just(10_000, 69_999));
+        assert!(!just(10_000, 70_000) && !just(10_000, 9_999));
     }
 
     #[test]

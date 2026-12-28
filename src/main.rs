@@ -2708,6 +2708,7 @@ impl App {
 
     /// tab on an empty prompt: the ribbon, on the agent and model in hand.
     fn open_ribbon(&mut self) {
+        self.session.retry_opencode();
         if self.left_at.is_none() { self.sidebar.switching.clear(); }
         // (typing there finds these too)
         self.tabs.read_designs(&self.session.common);
@@ -3791,6 +3792,7 @@ impl App {
             }
             None => {
                 (self.plan_sent, self.plan_words) = (None, None);
+                if self.session.agent == "opencode" { self.session.retry_opencode(); }
                 self.session.say(text)
             }
         }
@@ -7185,6 +7187,7 @@ impl App {
         } else if !b.send.is_empty() {
             // words go straight to the agent, leaving the draft (and its recovery) alone
             if self.session.state.asks.is_some() { return self.session.note = "Answer the question first".into(); }
+            if self.session.agent == "opencode" { self.session.retry_opencode(); }
             self.session.say(&b.send);
         } else if let Some(c) = keys::workspace_action(&b.action) {
             self.leader_key(c);
