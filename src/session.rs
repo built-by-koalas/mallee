@@ -830,18 +830,29 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
     let (mut asked, mut closed) = (false, String::new());
     let (mut told, mut reply) = (Vec::new(), String::new());
     let mut model = String::new();
+    let mut effort = None;
     let earlier = crate::wired::earlier(std::path::Path::new(&dir));
     while target.lock().unwrap().epoch == t.epoch {
         let news = heard.hear(&t.pane);
         // what it was given and said last, for one whose transcript isn't read: never an empty talk
         let working = mux::tagged(&t.pane, "state") == "busy";
-        if news {
-            let (wire, at) = (mallee_driver::wire::at(std::path::Path::new(&dir)), std::path::Path::new(&dir));
-            reply = wire.last_said(at);
-            // what its agent last confirmed it runs on, whoever changed it
-            if let Some(now) = wire.settings(at).into_iter().find(|s| s.kind == mallee_driver::wire::Kind::Model).map(|s| s.current) && !now.is_empty() && now != model {
-                tx.send(Msg::Model(t.epoch, now.clone(), 0)).map_err(drop)?;
-                model = now;
+        // Codex keeps a switch locally until the next turn. Check on the existing heartbeat too.
+        let heartbeat = sent.elapsed() > Duration::from_secs(1);
+        if news || t.agent == "codex" && heartbeat {
+            use mallee_driver::wire::Kind;
+            let at = std::path::Path::new(&dir);
+            let wire = mallee_driver::wire::at(at);
+            if news { reply = wire.last_said(at); }
+            let settings = wire.settings(at);
+            let current = |kind| settings.iter().find(|s| s.kind == kind && !s.current.is_empty()).map(|s| s.current.clone());
+            if let Some(now) = current(Kind::Model) {
+                let level = current(Kind::Effort);
+                if t.agent == "codex" && !model.is_empty() && (now != model || level != effort) {
+                    tx.send(Msg::Switched(t.epoch, now.clone(), level.clone())).map_err(drop)?;
+                } else if now != model {
+                    tx.send(Msg::Model(t.epoch, now.clone(), 0)).map_err(drop)?;
+                }
+                (model, effort) = (now, level);
             }
         }
         let pending = sub::wire_pending(&dir);
@@ -882,7 +893,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         };
         let now = format!("{state:?}");
         // (once a second too: a question answered elsewhere and asked again alike is told apart by when)
-        if now != last || sent.elapsed() > Duration::from_secs(1) {
+        if now != last || heartbeat {
             tx.send(Msg::State(t.epoch, state)).map_err(drop)?;
             if heard.full.is_some() { tx.send(Msg::Full(t.epoch, heard.full)).map_err(drop)?; }
             (last, sent) = (now, Instant::now());
@@ -5578,6 +5589,30 @@ mod tests {
         assert_eq!(s.live.keys().copied().collect::<Vec<_>>(), [7]);
         s.take(super::Msg::Unwritten(e, vec![turn(0, "asked", "count the apples")]));
         assert_eq!(s.live.keys().copied().collect::<Vec<_>>(), [7]);
+    }
+
+    #[test]
+    fn an_idle_codex_reports_model_and_effort_without_waiting_for_output() {
+        let (pane, dir) = crate::wired::fresh().unwrap();
+        std::fs::write(dir.join("wire"), "codex").unwrap();
+        std::fs::write(dir.join("out.jsonl"), concat!(
+            "{\"id\":\"open-1\",\"result\":{\"model\":\"old\"}}\n",
+            "{\"id\":\"models-1\",\"result\":{\"data\":[{\"model\":\"new\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"}]}]}}\n"
+        )).unwrap();
+        let t = super::Target { pane: pane.clone(), agent: "codex".into(), epoch: 1, ..Default::default() };
+        let target = std::sync::Mutex::new(t.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| super::wired_screen(&target, &t, &tx));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let mut received = std::iter::from_fn(|| rx.recv_timeout(until.checked_duration_since(std::time::Instant::now())?).ok());
+            let opened = received.any(|m| matches!(m, super::Msg::Model(1, ref model, _) if model == "old"));
+            let switched = crate::wired::set_model(&pane, "new", "low");
+            let shown = received.any(|m| matches!(m, super::Msg::Switched(1, ref model, Some(ref level)) if model == "new" && level == "low"));
+            target.lock().unwrap().epoch = 2;
+            assert!(opened && switched.is_ok() && shown);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
