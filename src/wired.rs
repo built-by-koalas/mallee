@@ -136,6 +136,19 @@ fn told(pane: &str, key: &str) -> Option<String> {
     }
 }
 
+/// The model list this Codex actually returned, scoped to its own stream.
+pub(crate) fn live_codex(agent: &str, pane: &str) -> Option<crate::agents::AgentInfo> {
+    if agent != "codex" || !is(pane) { return None; }
+    let dir = dir(pane);
+    let wire = wire::at(&dir);
+    if wire.name() != "codex" { return None; }
+    let offered = wire.settings(&dir).into_iter().find(|s| s.kind == Kind::Model)?;
+    let models = offered.choices.into_iter().map(|c| crate::agents::Model {
+        id: c.value, label: c.name, about: c.about, ..Default::default()
+    }).collect();
+    Some(crate::agents::AgentInfo { name: agent.into(), models, ..Default::default() })
+}
+
 #[derive(Debug)]
 pub(crate) enum SetError {
     Unchanged(String),
@@ -160,13 +173,18 @@ pub(crate) fn set_model(pane: &str, model: &str, effort: &str) -> Result<(), Set
             .ok_or_else(|| format!("it offers no {label} {word}"))?;
         wire.set(&dir, &setting.id, &choice.value)
     };
-    if !base.is_empty() { set(Kind::Model, base, "model").map_err(Unchanged)?; }
     let mark = |name: &str, effort: &str| {
         let _ = change(pane, false, |labels| {
             if !name.is_empty() { labels.insert("mallee_model".into(), name.into()); }
             if !level.is_empty() { labels.insert("mallee_effort".into(), effort.into()); }
         });
     };
+    if wire.name() == "codex" {
+        wire::codex::set_model(&dir, base, level).map_err(Unchanged)?;
+        mark(model, level);
+        return Ok(());
+    }
+    if !base.is_empty() { set(Kind::Model, base, "model").map_err(Unchanged)?; }
     if !level.is_empty() && let Err(why) = set(Kind::Effort, level, "effort") {
         if base.is_empty() { return Err(Unchanged(why)); }
         mark(base, "");

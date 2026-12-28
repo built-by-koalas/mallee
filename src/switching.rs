@@ -911,7 +911,8 @@ pub fn choose(pane: &str, s: Switch) -> Result<Option<Job>, NotSwitched> {
     if crate::wired::is(pane) {
         if !s.agent.is_empty() { return Err(NotSwitched::Unsupported("Not switched: this thread can't be handed to another agent yet.".into())); }
         let agent = crate::wired::labelled(pane, "mallee_agent");
-        crate::models::may_switch(&agent, &s.model, &s.effort, Some(&s.was.0)).map_err(NotSwitched::NotOffered)?;
+        let live = crate::wired::live_codex(&agent, pane);
+        crate::models::may_start_session(live.as_slice(), &agent, &s.model, &s.effort, Some(&s.was.0), None).map_err(NotSwitched::NotOffered)?;
         crate::wired::set_model(pane, &s.model, &s.effort).map_err(|e| match e {
             crate::wired::SetError::Unchanged(why) => NotSwitched::Unsupported(format!("Not switched: {why}")),
             crate::wired::SetError::ModelOnly { why, .. } => NotSwitched::Failed(why),

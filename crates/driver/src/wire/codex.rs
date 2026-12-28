@@ -309,20 +309,7 @@ impl Wire for Codex {
     }
 
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
-        let _f = lock(dir)?;
-        let all = self.settings(dir);
-        let s = all.iter().find(|s| s.id == setting).ok_or_else(|| format!("codex has no {setting} to set"))?;
-        if !s.choices.iter().any(|c| c.value == value) {
-            return Err(format!("codex has no {setting} \"{value}\""));
-        }
-        let mut now = kept_settings(dir);
-        now.insert(setting.into(), json!(value));
-        if setting == "mode" {
-            keep_mode(dir, value)?;
-            // what its own terminal said up to now is older than this
-            std::fs::write(dir.join("mode_after"), Seen::of(dir).moves.to_string()).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(dir.join("settings.json"), Value::Object(now).to_string()).map_err(|e| e.to_string())
+        set_choices(dir, [(setting, value)])
     }
 
     fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64) {
@@ -476,6 +463,31 @@ fn keep(dir: &Path, values: [(&str, &String); 3]) -> Result<(), String> {
 fn keep_mode(dir: &Path, mode: &str) -> Result<(), String> {
     let held = match mode { "" => "", "edits" => "edits", "auto" => "auto", "plan" => "plan", _ => "ask" };
     std::fs::write(dir.join("mode"), held).map_err(|e| e.to_string())
+}
+
+/// Validate the effort against the proposed model before saving either for the next turn.
+pub fn set_model(dir: &Path, model: &str, effort: &str) -> Result<(), String> {
+    set_choices(dir, [("model", model), ("effort", effort)].into_iter().filter(|(_, v)| !v.is_empty()))
+}
+
+fn set_choices<'a>(dir: &Path, changes: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
+    let _f = lock(dir)?;
+    let seen = Seen::of(dir);
+    let mut now = kept_settings(dir);
+    for (setting, value) in changes {
+        let all = choices(&seen.models, &seen.opened, &now);
+        let s = all.iter().find(|s| s.id == setting && !seen.models.is_null()).ok_or_else(|| format!("codex has no {setting} to set"))?;
+        if !s.choices.iter().any(|c| c.value == value) {
+            return Err(format!("codex has no {setting} \"{value}\""));
+        }
+        now.insert(setting.into(), json!(value));
+        if setting == "mode" {
+            keep_mode(dir, value)?;
+            // what its own terminal said up to now is older than this
+            std::fs::write(dir.join("mode_after"), seen.moves.to_string()).map_err(|e| e.to_string())?;
+        }
+    }
+    std::fs::write(dir.join("settings.json"), Value::Object(now).to_string()).map_err(|e| e.to_string())
 }
 
 fn kept_settings(dir: &Path) -> Map<String, Value> {
