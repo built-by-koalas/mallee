@@ -44,7 +44,30 @@ pub fn start(dir: &Path, argv: &[String], cwd: &Path, task: &str) -> Result<u32,
     crate::wire::hold(dir, &argv, cwd, &[])
 }
 
+// comm may contain whitespace and closing parentheses. Fields 5 and 22 are pgrp and starttime.
+#[cfg(any(target_os = "linux", test))]
+fn group_and_start(stat: &str) -> Option<(u32, u64)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+    Some((fields.nth(2)?.parse().ok()?, fields.nth(16)?.parse().ok()?))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn members(group: u32, leader: bool) -> Result<Vec<String>, String> {
+    use std::fs;
+    // A wall-clock start date changes when the boot time is recalculated.
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| e.to_string())?;
+    let member = |pid: u32| {
+        let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+        let (pgid, ticks) = group_and_start(&String::from_utf8_lossy(&stat))?;
+        (pgid == group).then(|| format!("{pid} {} {ticks}", boot.trim()))
+    };
+    if leader { return Ok(member(group).into_iter().collect()); }
+    let entries = fs::read_dir("/proc").map_err(|e| e.to_string())?;
+    Ok(entries.filter_map(|e| member(e.ok()?.file_name().to_str()?.parse().ok()?)).collect())
+}
+
 /// The group's members by pid and start time. At launch only the leader is needed.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn members(group: u32, leader: bool) -> Result<Vec<String>, String> {
     let mut ps = Command::new("ps");
     if leader { ps.args(["-p", &group.to_string()]); } else { ps.arg("-A"); }
@@ -58,6 +81,33 @@ pub(crate) fn members(group: u32, leader: bool) -> Result<Vec<String>, String> {
     }).collect())
 }
 
+// Older holders had no saved start time. Check only this group's leader and this exact input.
+fn follows(dir: &Path, group: u32) -> bool {
+    let Ok(out) = Command::new("ps").args(["-ww", "-p", &group.to_string(), "-o", "command="]).output() else { return false };
+    let command = String::from_utf8_lossy(&out.stdout);
+    let input = dir.join("in.jsonl");
+    let Some(input) = input.to_str() else { return false };
+    out.status.success() && ["tail -n +1 -f ", "tail -s.1 -n +1 -f "].iter().any(|prefix| {
+        command.trim_end_matches('\n').strip_prefix(prefix) == Some(input)
+    })
+}
+
+fn verified(dir: &Path, group: u32, before: &[String]) -> bool {
+    use std::fs::{File, TryLockError};
+    use std::io::{ErrorKind, Read};
+    if dir.join("exit").exists() { return false; }
+    let mut owner = String::new();
+    match File::open(dir.join("held")) {
+        Ok(mut held) => {
+            if !matches!(held.try_lock_shared(), Err(TryLockError::WouldBlock)) || held.read_to_string(&mut owner).is_err() { return false; }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) => return false,
+    }
+    if owner.is_empty() && !follows(dir, group) { return false; }
+    members(group, true).is_ok_and(|leader| leader.iter().any(|id| before.contains(id) && (owner.is_empty() || *id == owner)))
+}
+
 /// Ends what start started on a stream folder. Only an absent group is proof that it stopped.
 pub fn stop(dir: &Path) -> Result<(), String> {
     use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
@@ -66,10 +116,9 @@ pub fn stop(dir: &Path) -> Result<(), String> {
     let id = id.trim().parse::<i32>().ok().filter(|id| *id > 1).and_then(Pid::from_raw).ok_or("Invalid agent pid")?;
     let gone = || test_kill_process_group(id) == Err(rustix::io::Errno::SRCH);
     if !gone() {
-        let owner = std::fs::read_to_string(dir.join("held")).map_err(|e| e.to_string())?;
         let group = id.as_raw_pid() as u32;
         let before = members(group, false)?;
-        if crate::wire::ended(dir) || !before.contains(&owner) {
+        if !verified(dir, group, &before) {
             return Err("Couldn't verify the agent's process and start time. Nothing was sent.".into());
         }
         for signal in [Signal::TERM, Signal::KILL] {
@@ -291,6 +340,52 @@ fn send(dir: &Path, line: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proc_start_ticks_follow_the_last_parenthesis() {
+        let stat = "82 (a [job] ) (two)) S 1 54 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 4294967299 22";
+        assert_eq!(group_and_start(stat), Some((54, 4294967299)));
+        assert_eq!(group_and_start("82 (a [job]) S 1 54"), None);
+    }
+
+    #[test]
+    fn older_holders_need_their_lock_or_their_own_stream() {
+        use std::fs;
+        for missing in [false, true] {
+            let dir = std::env::temp_dir().join(format!("mallee old holder {} {missing}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let pid = crate::wire::hold(&dir, &["cat".into()], Path::new("/"), &[]).unwrap();
+            write(&mut lock(&dir).unwrap(), &json!({"ready": true})).unwrap();
+            let ready = || fs::read_to_string(dir.join("out.jsonl")).unwrap_or_default().contains("ready");
+            for _ in 0..300 {
+                if ready() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let held = dir.join("held");
+            let identity = fs::read(&held).unwrap();
+            // Main created this file empty and passed its locked descriptor to the holder.
+            fs::write(&held, []).unwrap();
+            if missing {
+                let other = dir.join("other");
+                fs::create_dir(&other).unwrap();
+                fs::write(other.join("pid"), pid.to_string()).unwrap();
+                assert!(stop(&other).is_err() && other.join("pid").exists());
+                fs::rename(&held, dir.join("original")).unwrap();
+                fs::write(&held, []).unwrap();
+                assert!(stop(&dir).is_err(), "empty but unlocked");
+                fs::remove_file(&held).unwrap();
+            }
+            let result = stop(&dir);
+            if result.is_err() {
+                if missing { fs::rename(dir.join("original"), &held).unwrap(); }
+                fs::write(held, identity).unwrap();
+                stop(&dir).unwrap();
+            }
+            assert!(ready() && !dir.join("pid").exists());
+            fs::remove_dir_all(dir).unwrap();
+            result.unwrap();
+        }
+    }
 
     #[test]
     fn its_last_result_is_what_it_said() {
