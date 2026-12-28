@@ -552,7 +552,12 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
         };
         let folder = pane.filter(|p| !p.machine.is_empty()).map_or(h.cwd.as_str(), |p| p.folder());
         let title = if koala { koala::title(&h.conv.asked) }
-            else if let Some(p) = pane.filter(|p| !p.parent.is_empty() && !p.task.is_empty()) { koala::short(&p.task) }
+            else if let Some(p) = pane.filter(|p| !p.parent.is_empty() && !p.task.is_empty()) {
+                // A refresh can land between the two labels of a reassignment.
+                if !p.task_title.is_empty() && p.task_title.starts_with(&crate::readers::one_line(&p.task)) {
+                    p.task_title.clone()
+                } else { koala::short(&p.task) }
+            }
             else if let Some(short) = pane.filter(|p| h.title() == p.task).and_then(mux::Pane::left_over_row) { short }
             else if let Some(name) = work_name(h.title()) { koala::short(name) }
             else if let Some(p) = pane.filter(|p| machine.is_empty() && crate::wired::is(&p.id)) { koala::short(&mux::tagged(&p.id, "first_title")) }
@@ -883,6 +888,22 @@ mod tests {
         assert_eq!(home.links[0].offline_since, Some(since));
         home.hear(News::There("box".into(), Word::Up(channel().0, "fedora".into())));
         assert_eq!(home.links[0].offline_since, None);
+    }
+
+    #[test]
+    fn a_helper_row_uses_only_the_title_of_its_current_task() {
+        let mut p = pane("%2", "/src/shop", "done");
+        p.parent = "-".into();
+        p.name = "cart".into();
+        p.task = format!("{}cal", "é".repeat(77));
+        let row = |p: &Pane| list(&sources(vec![p.clone()]), vec![], 100, &mut Seen::default()).remove(0);
+        assert_eq!(row(&p).title, p.task);
+        p.task_title = format!("{}culate the total", p.task);
+        let full = row(&p);
+        assert_eq!(full.title, p.task_title);
+        assert_eq!(full.name, "cart");
+        p.task = "Check the refund".into();
+        assert_eq!(row(&p).title, "Check the refund");
     }
 
     #[test]
