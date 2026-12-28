@@ -127,6 +127,20 @@ pub fn tool_skipped(t: &Turn) -> bool {
     matches!(t.status.as_str(), "rejected" | "interrupted")
 }
 
+/// A saved tool label describes the request in the past tense, even after No.
+pub(crate) fn rejected_tool(t: &Turn) -> String {
+    if let Some(command) = t.text.strip_prefix("Ran ") {
+        return format!("Not run: {command}");
+    }
+    if t.is_edit() {
+        return match std::path::Path::new(&t.file).file_name() {
+            Some(file) => format!("Rejected edit: {}", file.to_string_lossy()),
+            None => "Rejected edit".into(),
+        };
+    }
+    if t.name.is_empty() { t.text.clone() } else { format!("Rejected: {}", t.text) }
+}
+
 /// Codex can record the wrapper without an extractable shell command.
 pub fn tool_label(t: &Turn) -> &str {
     match t.text.as_str() {

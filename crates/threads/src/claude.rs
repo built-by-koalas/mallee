@@ -380,8 +380,14 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                     ctx.push(Turn { kind: "image".into(), at: at.clone(), text: path, ..Default::default() });
                 }
             }
+            // A protocol refusal can carry the person's own words. The decision belongs to
+            // the message, so it identifies the call only when there is one result.
+            let content = e["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let decision = &e["permissionDecision"];
+            let refused = decision["decision"] == "reject" && decision["source"] == "user_reject"
+                && content.iter().filter(|b| b["type"] == "tool_result").count() == 1;
             // what tools gave back, a picture pasted beside it or not
-            for b in e["message"]["content"].as_array().into_iter().flatten() {
+            for b in content {
                 if b["type"] == "tool_result" {
                     let id = b["tool_use_id"].as_str().unwrap_or("");
                     let out = match &b["content"] {
@@ -390,7 +396,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                         _ => String::new(),
                     };
                     let failed = b["is_error"] == true;
-                    if failed && (e["toolUseResult"] == "User rejected tool use" || out.starts_with("The user doesn't want to proceed with this tool use.")) {
+                    if failed && (refused || e["toolUseResult"] == "User rejected tool use" || out.starts_with("The user doesn't want to proceed with this tool use.")) {
                         ctx.outcome(id, if corrects(e) && out.contains(CORRECTION) { "interrupted" } else { "rejected" });
                     } else {
                         ctx.result(id, failed);
@@ -901,6 +907,25 @@ mod tests {
         for old in [json!("2.1.350"), json!("2.1.99"), json!("2.0.400"), json!("2.1"), json!("new"), Value::Null] {
             assert_eq!((status(old.clone(), ""), status(old.clone(), stopped)), ("interrupted".into(), "interrupted".into()), "{old}");
         }
+    }
+
+    #[test]
+    fn a_protocol_refusal_is_a_decision_not_an_error_message() {
+        let result = |id: &str| json!({"type":"tool_result","tool_use_id":id,"is_error":true,"content":"Please leave it alone."});
+        let mut ctx = Ctx::default();
+        for id in ["no", "failed", "other", "accepted"] {
+            ctx.call(id, Turn { kind: "tool".into(), ..Default::default() });
+        }
+        let mut row = json!({"type":"user","permissionDecision":{"decision":"reject","source":"user_reject"},
+            "message":{"content":[result("no")]}});
+        line(&row, &mut ctx);
+        // A decision on a whole message cannot identify one of several calls.
+        row["message"]["content"] = json!([result("failed"), result("other")]);
+        line(&row, &mut ctx);
+        row["permissionDecision"] = json!({"decision":"accept","source":"user_temporary"});
+        row["message"]["content"] = json!([result("accepted")]);
+        line(&row, &mut ctx);
+        assert_eq!(ctx.turns.iter().map(|t| t.status.as_str()).collect::<Vec<_>>(), ["rejected", "error", "error", "error"]);
     }
 
     #[test]

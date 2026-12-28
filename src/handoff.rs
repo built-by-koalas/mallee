@@ -61,6 +61,7 @@ fn written(agent: &str, t: &Turn) -> String {
     match t.kind.as_str() {
         "asked" => format!("\n### You\n\n{}\n", cut(&t.text)),
         "said" => format!("\n### {agent}\n\n{}\n", cut(&t.text)),
+        "tool" | "did" if t.status == "rejected" => format!("- {}\n", crate::transcript::rejected_tool(t)),
         "tool" | "did" => format!("- {}{}\n", t.text, if t.status == "error" { " (it failed)" } else { "" }),
         "question" => format!("\n{agent} asked: {} ({})\n", t.text, t.options.join(" / ")),
         "answer" => format!("You chose: {}\n", t.text),
@@ -161,6 +162,50 @@ pub fn dir(root: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn claude_protocol_tools() -> Vec<Turn> {
+        use serde_json::json;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let call = |id: &str, command: &str| json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","name":"Bash","id":id,"input":{"command":command}}
+        ]}});
+        for row in [
+            call("a", "printf stock"),
+            json!({"type":"user","entrypoint":"mallee","toolDenialKind":"permission-rule","holdsPersonsWords":true,
+                "permissionDecision":{"decision":"reject","source":"user_reject","reasonCode":"bashMiss:no-rule-match"},
+                "toolUseResult":"Error: The user said no.",
+                "message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"The user said no."}]}}),
+            call("b", "false"),
+            json!({"type":"user","permissionDecision":{"decision":"accept","source":"user_temporary"},
+                "message":{"content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"Exit code 1"}]}}),
+        ] {
+            writeln!(file, "{row}").unwrap();
+        }
+        crate::readers::read(&crate::readers::Conversation { agent: "claude", file: file.path().into(), ..Default::default() })
+    }
+
+    #[test]
+    fn a_protocol_refusal_and_a_failed_command_in_the_handoff() {
+        let turns = claude_protocol_tools();
+        let dir = tempfile::tempdir().unwrap();
+        let (file, _) = write(dir.path(), "claude", "c", "/shop", &turns).unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(text.ends_with("- Not run: printf stock\n- Ran false (it failed)\n"), "{text}");
+        assert_eq!((turns[0].status.as_str(), turns[1].status.as_str()), ("rejected", "error"));
+    }
+
+    #[test]
+    fn a_protocol_refusal_and_a_failed_command_in_the_recap() {
+        assert_eq!(crate::recap::transcript("claude", &claude_protocol_tools()), "claude: Not run: printf stock\nclaude ran false (failed)\n");
+    }
+
+    #[test]
+    fn a_rejected_edit_keeps_the_file_without_claiming_changes() {
+        let t = Turn { kind: "tool".into(), text: "Edited cart.rs +1 −1".into(), file: "src/cart.rs".into(),
+            status: "rejected".into(), ..Turn::default() };
+        assert_eq!(written("claude", &t), "- Rejected edit: cart.rs\n");
+        assert_eq!(crate::recap::transcript("claude", &[t]), "claude: Rejected edit: cart.rs\n");
+    }
 
     #[test]
     fn fresh_brief_keeps_the_task_without_replaying_the_thread() {
