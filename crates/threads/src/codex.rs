@@ -251,6 +251,8 @@ fn item(p: &Value, at: String, ctx: &mut Ctx) {
             } else if ctx.calls.get(id).is_some_and(|&i| ctx.turns[i].name == "request_user_input") {
                 // answered: a question that has no end yet is one it still asks
                 ctx.result(id, false);
+            } else {
+                ctx.returned(id);
             }
             for c in crate::commits(&output, &at) {
                 ctx.push(c);
