@@ -199,10 +199,10 @@ impl Worker {
                                     height = h;
                                 }
                                 Request::Group(g) => {
-                                    backend.execute(Command::SideSet { forget_missing: None, group: Some(g), fold: None })?;
+                                    backend.execute(Command::SideSet { forget_missing: None, forget_project: None, group: Some(g), fold: None })?;
                                 }
                                 Request::Fold(id, fold) => {
-                                    backend.execute(Command::SideSet { forget_missing: None, group: None, fold: Some((id, fold)) })?;
+                                    backend.execute(Command::SideSet { forget_missing: None, forget_project: None, group: None, fold: Some((id, fold)) })?;
                                 }
                                 _ => {}
                             }
