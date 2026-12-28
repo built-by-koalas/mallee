@@ -82,45 +82,65 @@ pub(crate) fn members(group: u32, leader: bool) -> Result<Vec<String>, String> {
 }
 
 // Old versions ran the stream pipeline in the leader. Later ones put tail and the shell side by side.
-fn follows(dir: &Path, group: u32, before: &[String]) -> bool {
+fn follows(dir: &Path, group: u32, before: &[String]) -> Option<bool> {
     let pids = before.iter().filter_map(|row| row.split_once(' ').map(|(pid, _)| pid)).collect::<Vec<_>>().join(",");
-    if pids.is_empty() { return false; }
-    let Ok(out) = Command::new("ps").args(["-ww", "-p", &pids, "-o", "pid=", "-o", "command="]).output() else { return false };
-    if !out.status.success() { return false; }
+    if pids.is_empty() { return None; }
+    let Ok(out) = Command::new("ps").args(["-ww", "-p", &pids, "-o", "pid=", "-o", "command="]).output() else { return None };
+    if !out.status.success() { return None; }
     let commands = String::from_utf8_lossy(&out.stdout);
     let mut rows = commands.lines().filter_map(|row| row.trim_start().split_once(' '));
     let id = group.to_string();
-    let Some((_, leader)) = rows.clone().find(|(pid, _)| *pid == id) else { return false };
+    let (_, leader) = rows.clone().find(|(pid, _)| *pid == id)?;
+    if leader.is_empty() { return None; }
     let q = |f: &str| quote(&dir.join(f).to_string_lossy());
     if let Some(line) = leader.strip_prefix("sh -c ") {
-        return (line.starts_with(&format!("tail -n +1 -f {} | ", q("in.jsonl"))) || line.starts_with(&format!("{} | ", follow(dir))))
-            && line.ends_with(&format!(" > {} 2> {}", q("out.jsonl"), q("err.log")));
+        return Some((line.starts_with(&format!("tail -n +1 -f {} | ", q("in.jsonl"))) || line.starts_with(&format!("{} | ", follow(dir))))
+            && line.ends_with(&format!(" > {} 2> {}", q("out.jsonl"), q("err.log"))));
     }
     let input = dir.join("in.jsonl");
-    let Some(input) = input.to_str() else { return false };
+    let input = input.to_str()?;
     // An independent tail reading the same file is not a holder.
     let shell = format!("sh -c exec 9>&2 > {} 2> {}; ", q("out.jsonl"), q("err.log"));
-    ["tail -n +1 -f ", "tail -s.1 -n +1 -f "].iter().any(|prefix| leader.strip_prefix(prefix) == Some(input))
-        && rows.any(|(_, cmd)| cmd.starts_with(&shell))
+    if ["tail -n +1 -f ", "tail -s.1 -n +1 -f "].iter().any(|prefix| leader.strip_prefix(prefix) == Some(input)) {
+        return rows.any(|(_, cmd)| cmd.starts_with(&shell)).then_some(true);
+    }
+    Some(false)
 }
 
-fn verified(dir: &Path, group: u32, before: &[String]) -> bool {
+#[derive(Debug, PartialEq)]
+enum Holder { Ours, Reused, Unknown }
+
+fn holder(dir: &Path, group: u32, before: &[String]) -> Holder {
     use std::fs::{File, TryLockError};
     use std::io::{ErrorKind, Read};
-    if dir.join("exit").exists() { return false; }
+    let exit = dir.join("exit").exists();
     let mut owner = String::new();
-    match File::open(dir.join("held")) {
+    let ended = match File::open(dir.join("held")) {
         Ok(mut held) => {
-            if !matches!(held.try_lock_shared(), Err(TryLockError::WouldBlock)) || held.read_to_string(&mut owner).is_err() { return false; }
+            let free = match held.try_lock_shared() {
+                Ok(()) => true,
+                Err(TryLockError::WouldBlock) if !exit => false,
+                Err(_) => return Holder::Unknown,
+            };
+            if held.read_to_string(&mut owner).is_err() { return Holder::Unknown; }
+            free
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(_) => return false,
+        Err(e) if e.kind() == ErrorKind::NotFound => exit,
+        Err(_) => return Holder::Unknown,
+    };
+    // A member left behind by a dead leader is not evidence of pid reuse.
+    let prefix = format!("{group} ");
+    let Some(leader) = before.iter().find(|id| id.starts_with(&prefix)) else { return Holder::Unknown };
+    let same = if owner.is_empty() { follows(dir, group, before) } else { Some(*leader == owner) };
+    if !members(group, true).is_ok_and(|now| now.contains(leader)) { return Holder::Unknown; }
+    match (ended, same) {
+        (false, Some(true)) => Holder::Ours,
+        (true, Some(false)) => Holder::Reused,
+        _ => Holder::Unknown,
     }
-    if owner.is_empty() && !follows(dir, group, before) { return false; }
-    members(group, true).is_ok_and(|leader| leader.iter().any(|id| before.contains(id) && (owner.is_empty() || *id == owner)))
 }
 
-/// Ends what start started on a stream folder. Only an absent group is proof that it stopped.
+/// Ends the original stream group, retaining the pid whenever ownership is uncertain.
 pub fn stop(dir: &Path) -> Result<(), String> {
     use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
     let pid = dir.join("pid");
@@ -130,8 +150,10 @@ pub fn stop(dir: &Path) -> Result<(), String> {
     if !gone() {
         let group = id.as_raw_pid() as u32;
         let before = members(group, false)?;
-        if !verified(dir, group, &before) {
-            return Err("Couldn't verify the agent's process and start time. Nothing was sent.".into());
+        match holder(dir, group, &before) {
+            Holder::Ours => {}
+            Holder::Reused => return std::fs::remove_file(pid).map_err(|e| e.to_string()),
+            Holder::Unknown => return Err("Couldn't verify the agent's process and start time. Nothing was sent.".into()),
         }
         for signal in [Signal::TERM, Signal::KILL] {
             // The leader can die on TERM while the agent ignores it. Recheck a surviving member before escalating.
@@ -370,7 +392,7 @@ mod tests {
         let mut reader = Command::new("tail").args(["-n", "+1", "-f"]).arg(&input)
             .stdout(Stdio::null()).process_group(0).spawn().unwrap();
         let pid = reader.id();
-        let unrelated = verified(&dir, pid, &members(pid, false).unwrap());
+        let unrelated = holder(&dir, pid, &members(pid, false).unwrap());
         reader.kill().unwrap();
         reader.wait().unwrap();
 
@@ -379,11 +401,11 @@ mod tests {
         let line = format!("tail -n +1 -f {} | {{ read line; echo $? > {}; kill 0; }} > {} 2> {}", q("in.jsonl"), q("exit"), q("out.jsonl"), q("err.log"));
         let mut sh = Command::new("sh").arg("-c").arg(line).process_group(0).spawn().unwrap();
         let pid = sh.id();
-        let ours = verified(&dir, pid, &members(pid, false).unwrap());
+        let ours = holder(&dir, pid, &members(pid, false).unwrap());
         fs::write(input, "done\n").unwrap();
         sh.wait().unwrap();
         fs::remove_dir_all(dir).unwrap();
-        assert_eq!((ours, unrelated), (true, false));
+        assert_eq!((ours, unrelated), (Holder::Ours, Holder::Unknown));
     }
 
     #[test]

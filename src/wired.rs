@@ -697,6 +697,53 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_pid_retires_the_old_thread_without_signalling_the_new_group() {
+        use std::{fs, os::unix::process::CommandExt, process::Command};
+        let mut sleep = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+        let pid = sleep.id();
+        let mut results = vec![];
+        for identity in [Some(format!("{pid} previous start")), Some(String::new()), None] {
+            let (id, dir) = fresh().unwrap();
+            open(&id, &[("mallee_agent", "claude")]).unwrap();
+            fs::write(dir.join("pid"), pid.to_string()).unwrap();
+            if let Some(saved) = identity {
+                fs::write(dir.join("held"), saved).unwrap();
+            } else {
+                fs::write(dir.join("exit"), "0").unwrap();
+            }
+            let result = try_close(&id);
+            let retired = !there(&id) && dir.join(CLOSED).exists() && !dir.join("pid").exists();
+            results.push((result, retired));
+            fs::remove_dir_all(dir).unwrap();
+        }
+        let alive = sleep.try_wait().unwrap().is_none();
+        if alive { sleep.kill().unwrap(); }
+        sleep.wait().unwrap();
+        assert!(alive && results.iter().all(|(r, retired)| r.is_ok() && *retired), "{results:?}, alive: {alive}");
+    }
+
+    #[test]
+    fn a_group_with_no_leader_is_not_a_reused_pid() {
+        use std::{fs, os::unix::process::CommandExt, process::Command};
+        let (id, dir) = fresh().unwrap();
+        open(&id, &[("mallee_agent", "claude")]).unwrap();
+        let mut leader = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+        let pid = leader.id();
+        let mut member = Command::new("sleep").arg("60").process_group(pid as i32).spawn().unwrap();
+        fs::write(dir.join("pid"), pid.to_string()).unwrap();
+        fs::write(dir.join("held"), []).unwrap();
+        leader.kill().unwrap();
+        leader.wait().unwrap();
+        let result = try_close(&id);
+        let kept = there(&id) && dir.join("pid").exists() && !dir.join(CLOSED).exists();
+        let alive = member.try_wait().unwrap().is_none();
+        if alive { member.kill().unwrap(); }
+        member.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_err() && kept && alive, "{result:?}, kept: {kept}, alive: {alive}");
+    }
+
+    #[test]
     fn a_refresh_retiring_the_same_holder_cannot_race_a_stop() {
         let (id, dir) = fresh().unwrap();
         open(&id, &[("mallee_agent", "claude")]).unwrap();
