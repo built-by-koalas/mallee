@@ -1099,7 +1099,7 @@ impl Server {
         } else { (method,p) };
         let thread = p["thread"].as_str().unwrap_or("");
         if method == "stacks" {
-            return match self.local_project(&ask.stream, p).and_then(|project| mallee_branches::stack::stacks(Path::new(project))) {
+            return match self.local_project(&ask.stream, p).and_then(crate::stack::project_stacks) {
                 Ok(stacks) => json!({"result": stacks}),
                 Err(e) => refused(&e, "changed"),
             };

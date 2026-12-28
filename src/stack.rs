@@ -264,6 +264,21 @@ fn a_restack_stopped_by_a_conflict_says_where_keeps_the_layers_names_and_is_undo
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Return only checkout identities this project's sidebar can list.
+pub fn project_stacks(root: &str) -> Result<Vec<Vec<mallee_branches::stack::SidebarLayer>>, String> {
+    let mut stacks = mallee_branches::stack::stacks(Path::new(root))?;
+    if !stacks.is_empty() {
+        let checkouts = crate::session::project_checkouts(root);
+        stacks.retain_mut(|stack| stack.iter_mut().all(|layer| {
+            let Some(path) = &mut layer.worktree else { return true };
+            let Some((listed, _)) = checkouts.iter().find(|(_, branch)| branch == &layer.branch) else { return false };
+            *path = listed.into();
+            true
+        }));
+    }
+    Ok(stacks)
+}
+
 #[test]
 fn sidebar_stacks_follow_the_command_without_changing_a_checkout() {
     use mallee_branches::stack::{record, stacks};
@@ -279,7 +294,7 @@ fn sidebar_stacks_follow_the_command_without_changing_a_checkout() {
     let file = dir.join(".git/mallee/stack.json");
     assert!(stacks(&dir).unwrap().is_empty());
     assert!(!file.exists());
-    for (branch, parent) in [("price", "main"), ("cart", "price")] {
+    for (branch, parent) in [("price", "main"), ("totals", "price")] {
         g(&["checkout", "-qb", branch]);
         g(&["commit", "--allow-empty", "-m", branch]);
         record(&file, branch, parent, false).unwrap();
@@ -287,7 +302,7 @@ fn sidebar_stacks_follow_the_command_without_changing_a_checkout() {
     let first = stacks(&dir).unwrap();
     assert_eq!(first.len(), 1);
     let rows = &first[0];
-    assert_eq!(rows.iter().map(|l| (l.position, l.branch.as_str(), l.parent.as_str())).collect::<Vec<_>>(), [(1, "price", "main"), (2, "cart", "price")]);
+    assert_eq!(rows.iter().map(|l| (l.position, l.branch.as_str(), l.parent.as_str())).collect::<Vec<_>>(), [(1, "price", "main"), (2, "totals", "price")]);
     assert_eq!(rows[0].worktree, None);
     assert_eq!(rows[1].worktree.as_ref(), Some(&dir));
     assert_eq!(rows[1].behind, Some(false));
@@ -307,5 +322,12 @@ fn sidebar_stacks_follow_the_command_without_changing_a_checkout() {
     assert_eq!(before, std::fs::read(&file).unwrap());
     assert!(!dir.join(".git/index.lock").exists());
     std::fs::remove_dir_all(other).unwrap();
-    assert!(stacks(&dir).unwrap().iter().flatten().all(|l| l.branch != "price" || l.worktree.is_none()));
+    assert!(stacks(&dir).unwrap().iter().flatten().find(|l| l.branch == "price").unwrap().worktree.is_none());
+    g(&["checkout", "-q", "main"]);
+    g(&["branch", "-D", "totals"]);
+    assert_eq!(stacks(&dir).unwrap().len(), 2);
+    g(&["worktree", "add", ".claude/worktrees/agent", "mail"]);
+    let visible = project_stacks(dir.to_str().unwrap()).unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0][0].branch, "price");
 }

@@ -179,11 +179,11 @@ pub struct SidebarLayer {
 
 /// A project's recorded stacks, including layers without a checkout. Don't wake git for an ordinary project.
 pub fn stacks(dir: &Path) -> Result<Vec<Vec<SidebarLayer>>, String> {
-    let file = dir.join(".git/mallee/stack.json");
-    if !file.is_file() { return Ok(vec![]); }
-    let parents = read(&file)?.parents;
-    if parents.is_empty() { return Ok(vec![]); }
+    let git = dir.join(".git");
+    if !git.is_file() && !git.join("mallee/stack.json").is_file() { return Ok(vec![]); }
     let repo = Repo::open(dir)?;
+    let parents = read(&repo.mallee_dir().join("stack.json"))?.parents;
+    if parents.is_empty() { return Ok(vec![]); }
     let base = repo.base();
     let trees = repo.listed()?;
     let mut stacks = vec![];
@@ -197,7 +197,8 @@ pub fn stacks(dir: &Path) -> Result<Vec<Vec<SidebarLayer>>, String> {
             if !out.status.success() { return Err("Couldn't read the local branches.".into()); }
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         })?;
-        if layers.is_empty() { continue; }
+        // A stale record of a deleted tip may still lead to the same surviving stack.
+        if layers.is_empty() || seen.contains(&layers[0].branch) { continue; }
         let names: BTreeSet<_> = layers.iter().map(|l| l.branch.clone()).collect();
         stacks.push(layers.into_iter().enumerate().map(|(i, layer)| {
             seen.insert(layer.branch.clone());
