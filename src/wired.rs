@@ -367,6 +367,8 @@ pub(crate) struct Heard {
     /// the reply being written, emptied as a turn ends
     pub writing: String,
     message_ended: bool,
+    /// Claude's last_said is only its final result. Codex and ACP return the whole turn.
+    final_only: bool,
     /// the tool it runs
     pub doing: String,
     step: String,
@@ -398,6 +400,7 @@ impl Heard {
     pub fn hear(&mut self, pane: &str) -> bool {
         let dir = dir(pane);
         let driver = wire::at(&dir);
+        self.final_only = driver.name() == "claude";
         let (events, at) = driver.events(&dir, self.from);
         let news = at != self.from;
         self.from = at;
@@ -516,8 +519,11 @@ impl Heard {
                 (&self.steps, self.ended, asking, reply)
             };
             for step in steps {
-                // The current reply already includes its earlier words.
-                if k < current && !step.before.is_empty() { all.push(turn("said", step.before.clone())); }
+                // Words before a tool have left the live line. Keep them while it asks
+                // and when the result doesn't carry them, as in Claude's final reply.
+                if !step.before.is_empty() && (k < current || words.is_empty() || self.final_only && words != step.before) {
+                    all.push(turn("said", step.before.clone()));
+                }
                 let Some(t) = drawn(step, k, ended, asking, notes) else { continue };
                 if step.questions.is_empty() {
                     all.push(t);
@@ -1274,6 +1280,54 @@ mod tests {
         hear(&mut h, &[json!({"method":"turn/completed","params":{"threadId":"t","turn":{"status":"completed"}}})]);
         let turns = h.turns("First".into(), "", None, &[], &[(1, "Next".into())]);
         assert_eq!(turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["First", expected, "Next"]);
+    }
+
+    #[test]
+    fn claude_keeps_the_plan_before_its_question_and_after_no() {
+        use serde_json::json;
+        let (pane, dir) = fresh().unwrap();
+        let claude = wire::at(&dir);
+        let delta = |text: &str| json!({"type":"stream_event","event":{"delta":{"type":"text_delta","text":text}}});
+        let plan = "## Plan\n\nCheck the cart.";
+        let mut log = [
+            delta("## Plan\n\n"), delta("Check the cart."),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":plan}]}}),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"p","name":"ExitPlanMode","input":{}}]}}),
+            json!({"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_use_id":"p","tool_name":"ExitPlanMode","input":{}}}),
+        ].map(|l| format!("{l}\n")).concat();
+        std::fs::write(dir.join("out.jsonl"), &log).unwrap();
+        let mut h = Heard::default();
+        assert!(h.hear(&pane));
+        let request = claude.pending(&dir).unwrap();
+        assert_eq!(request.asks.options, ["No"]);
+        assert!(h.writing.is_empty() && claude.last_said(&dir).is_empty());
+        let shown = talk(&h, &[], "Plan it.".into(), "", request.call.as_deref(), &[], &[]);
+        assert_eq!(shown.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Plan it.", plan]);
+        for line in [
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p","is_error":true}]},"tool_use_result":"User rejected tool use"}),
+            delta("I stopped."), json!({"type":"result","result":"I stopped."}),
+        ] { log += &format!("{line}\n"); }
+        std::fs::write(dir.join("out.jsonl"), log).unwrap();
+        assert!(h.hear(&pane));
+        let reply = claude.last_said(&dir);
+        let words = |said: &[(usize, String)]| talk(&h, &[], "Plan it.".into(), &reply, None, &[], said)
+            .into_iter().filter(|t| t.kind == "said").map(|t| t.text).collect::<Vec<_>>();
+        assert_eq!(words(&[]), [plan, "I stopped."]);
+        assert_eq!(words(&[(1, "Next".into())]), [plan, "I stopped."]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn claude_keeps_a_table_before_a_task_update_once() {
+        let table = "| Item | Price |\n| --- | --- |\n| Kiwi | $2 |";
+        let mut h = Heard { final_only: true, ..Default::default() };
+        h.take(Event::Words(table.into()));
+        h.take(Event::Step { id: "t".into(), title: "TaskUpdate".into(), detail: String::new(), files: None, status: Status::Done });
+        h.take(Event::Ended { failed: None });
+        let words = |reply| h.turns(String::new(), reply, None, &[], &[])
+            .into_iter().filter(|t| t.kind == "said").map(|t| t.text).collect::<Vec<_>>();
+        assert_eq!(words("Use $2.00."), [table, "Use $2.00."]);
+        assert_eq!(words(table), [table]);
     }
 
     #[test]
