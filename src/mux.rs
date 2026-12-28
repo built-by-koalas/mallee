@@ -3259,6 +3259,9 @@ esac
                 std::process::Command::new("sleep").arg("60").stdin(held).spawn().unwrap()
             };
             let mut agents = [runs(Some("a1")), runs(Some("a2")), runs(None)];
+            // Linux ps can report 441077234 days elapsed in the child's first clock tick.
+            #[cfg(target_os = "linux")]
+            std::thread::sleep(std::time::Duration::from_millis(20));
             let [one, two, silent] = [&agents[0], &agents[1], &agents[2]].map(|a| a.id());
             std::fs::write(leases.join("g1.lock"), format!("{one}\n")).unwrap();
             let pane = |agent: &str, pid: u32| Pane { id: "%1".into(), pid, agent: agent.into(), session: tmux::session("/shop"), cwd: "/shop".into(), ..Default::default() };
