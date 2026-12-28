@@ -100,6 +100,26 @@ fn a_duplicate_option_id_cancels_the_permission_once() {
 }
 
 #[test]
+fn a_waiting_turn_does_not_repeat_the_previous_reply() {
+    let (dir, _held) = active_stream("reply");
+    let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
+    let chunk = |text: &str| json!({"method":"session/update","params":{"sessionId":"A",
+        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}});
+    write(&mut out, &chunk("first")).unwrap();
+    write(&mut out, &json!({"id":0,"result":{"stopReason":"end_turn"}})).unwrap();
+    assert_eq!(Acp.last_said(&dir), "first");
+    ask(&dir, &mut lock(&dir).unwrap(), "session/prompt", json!({"sessionId":"A"})).unwrap();
+    write(&mut out, &json!({"id":17,"method":PERMISSION,"params":{"sessionId":"A",
+        "toolCall":{"toolCallId":"t","kind":"execute","rawInput":{"command":"pwd"}},
+        "options":[{"optionId":"once","kind":"allow_once","name":"Yes"}]}})).unwrap();
+    assert_eq!(Acp.state(&dir), Some(State::Waiting));
+    assert_eq!(Acp.last_said(&dir), "");
+    write(&mut out, &chunk("second")).unwrap();
+    assert_eq!(Acp.last_said(&dir), "second");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn another_sessions_requests_and_updates_stay_out_of_this_one() {
     let (dir, _held) = active_stream("owner");
     let mut out = std::fs::File::create(dir.join("out.jsonl")).unwrap();
