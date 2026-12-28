@@ -53,8 +53,8 @@ struct Kept {
     lost: Option<String>,
 }
 
-/// Words that left the box. Written down before any of them is typed, and only the page takes them out: once a turn has
-/// them, or the person did. With neither of the last two nobody knows whether they are there.
+/// Words that left the box. Written down before any of them is typed and kept until the page takes them out
+/// or another thread takes them.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Sent {
@@ -433,7 +433,15 @@ impl Words {
             }
             Ok(())
         })?;
-        self.change(draft_box, |k| { k.sent.retain(|s| s.key != key); Ok(()) })
+        self.sent_elsewhere(draft_box, thread, key)
+    }
+
+    pub fn sent_elsewhere(&self, from: &str, to: &str, key: &str) -> Result<(), Value> {
+        let to = self.now(to);
+        self.change_if(from, &|_| Ok(()), |k, now| {
+            if now != to { k.sent.retain(|s| s.key != key); }
+            Ok(())
+        })
     }
 
     /// The first that waits, to be sent now. From here on it is held, until `settle` hears what came of it.
