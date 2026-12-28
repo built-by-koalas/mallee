@@ -142,6 +142,8 @@ fn message(m: &Value, live: bool, at: String, ctx: &mut Ctx) {
             ctx.command_output(id, &said, &at);
             if let Some(failed) = m["isError"].as_bool() {
                 ctx.result(id, failed);
+            } else {
+                ctx.returned(id);
             }
             for c in crate::commits(&said, &at) {
                 ctx.push(c);

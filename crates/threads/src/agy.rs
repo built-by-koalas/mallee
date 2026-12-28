@@ -285,6 +285,8 @@ pub(crate) fn line(s: &Value, ctx: &mut Ctx) {
         (_, "MODEL") if step > 0 => {
             if let Some(failed) = status(content) {
                 ctx.result(&step.to_string(), failed);
+            } else {
+                ctx.returned(&step.to_string());
             }
             // what it gave back: a command's output, else what it said past its times
             let body = content.split_once("Command output:\n").map_or_else(

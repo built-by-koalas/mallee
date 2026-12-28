@@ -820,7 +820,9 @@ impl Ctx {
     /// A tool call: its turn, kept under its id for its result.
     pub fn call(&mut self, id: &str, mut t: Turn) {
         if let Some(result) = self.unmatched.as_mut().and_then(|m| m.remove(id)) {
-            t.status = result.status;
+            if result.status != "returned" || t.shell_command().is_some() || t.is_edit() {
+                t.status = result.status;
+            }
             if !result.patch.is_empty() {
                 t.patch = result.patch;
                 t.truncated_patch_totals = result.truncated_patch_totals;
@@ -917,6 +919,15 @@ impl Ctx {
     /// A tool call's result: ok, or error.
     pub fn result(&mut self, id: &str, failed: bool) {
         self.outcome(id, if failed { "error" } else { "ok" });
+    }
+
+    /// A result arrived, even though it says nothing about success or failure.
+    fn returned(&mut self, id: &str) {
+        if let Some(t) = self.result_turn(id)
+            && t.status.is_empty() && (t.kind.is_empty() || t.shell_command().is_some() || t.is_edit())
+        {
+            t.status = "returned".into();
+        }
     }
 
     fn outcome(&mut self, id: &str, status: &str) {
@@ -1981,6 +1992,34 @@ mod tests {
         assert_eq!(kept("test:/empty.jsonl", 1, 0), Some(None), "nothing in it, and known so");
     }
     use serde_json::json;
+
+    #[test]
+    fn a_command_can_return_without_an_exit_status() {
+        use crate::{Ctx, agy, codex, pi};
+        use serde_json::json;
+
+        let mut c = Ctx::default();
+        codex::line(&json!({"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c","arguments":r#"{"cmd":"pwd"}"#}}), &mut c);
+        codex::line(&json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c","output":""}}), &mut c);
+        let mut a = Ctx::default();
+        agy::line(&json!({"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","tool_calls":[{"name":"run_command","args":{"CommandLine":"pwd"}}]}), &mut a);
+        agy::line(&json!({"step_index":2,"type":"GENERIC","source":"MODEL","content":"Command output:\n/shop"}), &mut a);
+        let mut p = Ctx::default();
+        pi::line(&json!({"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"p","arguments":{"command":"pwd"}}]}}), &mut p);
+        pi::line(&json!({"type":"message","message":{"role":"toolResult","toolCallId":"p","content":""}}), &mut p);
+        for (agent, ctx) in [("codex", c), ("agy", a), ("pi", p)] {
+            let t = &ctx.turns[0];
+            assert_eq!((t.text.as_str(), t.status.as_str()), ("Ran pwd", "returned"), "{agent}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_result_can_precede_the_page_with_its_command() {
+        let mut ctx = crate::Ctx { unmatched: Some(Default::default()), ..Default::default() };
+        ctx.returned("earlier");
+        ctx.call("earlier", crate::Turn { kind: "tool".into(), text: "Ran pwd".into(), ..Default::default() });
+        assert_eq!(ctx.turns[0].status, "returned");
+    }
 
     #[test]
     fn tools_say_what_they_did() {

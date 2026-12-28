@@ -117,7 +117,7 @@ pub enum About {
     },
 }
 
-fn did(t: &readers::Turn) -> Part {
+fn did(t: &readers::Turn, open: bool) -> Part {
     let (plus, minus) = t
         .truncated_patch_totals
         .as_deref()
@@ -137,7 +137,9 @@ fn did(t: &readers::Turn) -> Part {
             "rejected" => "Rejected edit",
             "interrupted" | "stopped" => "Interrupted edit",
             "error" | "failed" => "Failed edit",
-            _ => "Proposed edit",
+            "returned" => "Attempted edit",
+            "" | "pending" if open => "Proposed edit",
+            _ => "Edit",
         };
         return Part::Did {
             what: what.into(),
@@ -153,7 +155,8 @@ fn did(t: &readers::Turn) -> Part {
         (Some(command), "interrupted" | "stopped") => format!("Interrupted: {command}"),
         (Some(command), "error" | "failed") => format!("Failed: {command}"),
         (Some(command), "running") => format!("Running {command}"),
-        (Some(command), "" | "pending") => format!("Proposed command: {command}"),
+        (Some(command), "" | "pending") if open => format!("Proposed command: {command}"),
+        (Some(command), "" | "pending") => format!("Command: {command}"),
         _ => t.text.clone(),
     };
     Part::Did {
@@ -168,6 +171,12 @@ fn did(t: &readers::Turn) -> Part {
 fn transcript(agent: &str, turns: Vec<readers::Turn>, state: State) -> Vec<Item> {
     let mut items: Vec<Item> = vec![];
     let next = turns.len();
+    // A new request must not reopen earlier calls whose result was never recorded.
+    let open = if matches!(state, State::Working | State::Asks) {
+        turns.iter().rposition(|t| matches!(t.kind.as_str(), "asked" | "took")).map_or(0, |i| i + 1)
+    } else {
+        next
+    };
     for (index, t) in turns.into_iter().enumerate() {
         // Turn ordinals survive text growth, unlike a hash of the current reply.
         let id = format!("turn:{index}");
@@ -223,7 +232,7 @@ fn transcript(agent: &str, turns: Vec<readers::Turn>, state: State) -> Vec<Item>
                     "said" => Some(Part::Text(t.text)),
                     "thought" => Some(Part::Thought(t.text)),
                     "took" => None,
-                    _ => Some(did(&t)),
+                    _ => Some(did(&t, index >= open)),
                 };
                 let end = match t.status.as_str() {
                     "interrupted" | "stopped" => State::Stopped,
@@ -554,9 +563,43 @@ mod tests {
                 status: status.into(),
                 ..Default::default()
             };
-            let Part::Did { what, detail, .. } = did(&turn) else { panic!() };
+            let Part::Did { what, detail, .. } = did(&turn, true) else {
+                panic!()
+            };
             assert_eq!(what, label);
             assert_eq!(detail, turn.note);
+        }
+    }
+
+    #[test]
+    fn only_an_open_turn_can_still_be_waiting_for_a_result() {
+        let tool = |status: &str| readers::Turn {
+            kind: "tool".into(),
+            text: "Ran pwd".into(),
+            status: status.into(),
+            ..Default::default()
+        };
+        for (state, expected) in [
+            (State::Asks, "Proposed command: pwd"),
+            (State::Working, "Proposed command: pwd"),
+            (State::Done, "Command: pwd"),
+            (State::Idle, "Command: pwd"),
+            (State::Stopped, "Command: pwd"),
+        ] {
+            let asked = readers::Turn { kind: "asked".into(), text: "Next".into(), ..Default::default() };
+            let turns = vec![tool(""), asked, tool("returned"), tool("rejected"), tool("")];
+            let items = transcript("codex", turns, state);
+            let labels: Vec<_> = items.iter()
+                .flat_map(|i| match &i.body {
+                    Body::Agent { parts, .. } => parts.as_slice(),
+                    _ => &[],
+                })
+                .map(|p| match p {
+                    Part::Did { what, .. } => what.as_str(),
+                    _ => panic!(),
+                })
+                .collect();
+            assert_eq!(labels, ["Command: pwd", "Ran pwd", "Not run: pwd", expected]);
         }
     }
 
@@ -567,6 +610,7 @@ mod tests {
             ("interrupted", "Interrupted edit", 0),
             ("error", "Failed edit", 0),
             ("", "Proposed edit", 0),
+            ("returned", "Attempted edit", 0),
             ("ok", "Wrote a +1", 1),
         ] {
             let turn = readers::Turn {
@@ -576,7 +620,7 @@ mod tests {
                 patch: "+line".into(),
                 ..Default::default()
             };
-            let Part::Did { what, added, detail, .. } = did(&turn) else {
+            let Part::Did { what, added, detail, .. } = did(&turn, true) else {
                 panic!()
             };
             assert_eq!((what.as_str(), added, detail.as_str()), (label, count, "+line"));
