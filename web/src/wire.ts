@@ -91,6 +91,8 @@ export type SideRow = {
   agent: string | null; machine: string | null; thread: ThreadKey | null;
   remote?: {address?:string|null;offline:boolean;target:string;pane:string};
   hidden:boolean; address:string|null; pinned: boolean; folded: boolean; state: SideState | null;
+  /** Previous thread address for a confirmed move. Its source row stays visible while it has unsent words. */
+  moved_from?: ThreadId; unsent?: true;
 };
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
 
