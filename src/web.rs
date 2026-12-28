@@ -457,7 +457,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 /// Every call the page can make, by its name in `wire.ts` (and `find/calls.ts`, a part of it). One that isn't here is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Call { Settings, Set, UndoSetting, Find, Suggest, Apply, Installing, Graph, GraphAnswer, GraphStart, GraphControl, Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Looks, News, Popups, Popup, Inbox, Tasks, Task, Side, SideSet, Terminals, AgentReady, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, Used, Limits, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
+pub enum Call { Stacks, Settings, Set, UndoSetting, Find, Suggest, Apply, Installing, Graph, GraphAnswer, GraphStart, GraphControl, Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Looks, News, Popups, Popup, Inbox, Tasks, Task, Side, SideSet, Terminals, AgentReady, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, Used, Limits, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
     StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File, CodexHooks, CodexHookApprove }
 
@@ -471,13 +471,17 @@ enum Does {
     Acts,
 }
 
+fn listed_project<'a>(params: &'a Value, projects: &[String]) -> Result<&'a str, String> {
+    params["project"].as_str().filter(|root| projects.iter().any(|p| p == root)).ok_or_else(|| "Choose a listed project.".into())
+}
+
 impl Call {
     fn of(name: &str) -> Option<Call> { serde_json::from_value(name.into()).ok() }
 
     /// (no `_` here: a new call must say it. In doubt it acts)
     fn does(self) -> Does {
         match self {
-            Call::Settings | Call::Find | Call::Installing | Call::Graph | Call::Documents | Call::CheckoutDiff | Call::Findings | Call::Remarks | Call::Offers | Call::Editor | Call::Story | Call::Actions | Call::Panes | Call::News | Call::Popups | Call::Inbox | Call::Tasks | Call::Side | Call::Terminals | Call::AgentReady | Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::Used | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
+            Call::Stacks | Call::Settings | Call::Find | Call::Installing | Call::Graph | Call::Documents | Call::CheckoutDiff | Call::Findings | Call::Remarks | Call::Offers | Call::Editor | Call::Story | Call::Actions | Call::Panes | Call::News | Call::Popups | Call::Inbox | Call::Tasks | Call::Side | Call::Terminals | Call::AgentReady | Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::Used | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
             | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook | Call::CodexHooks => Does::Reads,
             Call::Set | Call::UndoSetting | Call::Apply | Call::Note | Call::Design | Call::ResolveFinding | Call::Remark | Call::Do | Call::SavePanes | Call::PaneAction | Call::Looks | Call::SideSet | Call::TerminalIo | Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
@@ -1094,6 +1098,12 @@ impl Server {
             ("start", &prepared)
         } else { (method,p) };
         let thread = p["thread"].as_str().unwrap_or("");
+        if method == "stacks" {
+            return match self.local_project(&ask.stream, p, "Choose a local project with New layout on.").and_then(crate::stack::project_stacks) {
+                Ok(stacks) => json!({"result": stacks}),
+                Err(e) => refused(&e, "changed"),
+            };
+        }
         if matches!(method, "codex_hooks" | "codex_hook_approve") {
             return match self.codex_hooks(&ask.stream, method == "codex_hook_approve", p) {
                 Ok(hooks) => json!({"result": hooks}),
@@ -1468,17 +1478,18 @@ impl Server {
         }
     }
 
-    fn codex_hooks(&self, stream: &str, approve: bool, params: &Value) -> Result<Vec<mallee_driver::wire::codex::Hook>, String> {
-        use mallee_driver::wire::codex::{HookApproval, review_hooks};
+    fn local_project<'a>(&self, stream: &str, params: &'a Value, unavailable: &str) -> Result<&'a str, String> {
         let stream = self.streams.lock().unwrap().get(stream).cloned().ok_or("Open a browser window first.")?;
         let machine = params["machine"].as_str().filter(|name| !name.is_empty()).ok_or("Choose a local machine.")?;
         if !crate::api::side::enabled() || stream.host.get().map(String::as_str) != Some(machine) {
-            return Err("Hook review is available for Codex on this computer with New layout on.".into());
+            return Err(unavailable.into());
         }
-        let project = params["project"].as_str().ok_or("Choose a listed project.")?;
-        if !crate::alone::projects(&crate::config_file("projects")).iter().any(|p| p == project) {
-            return Err("Choose a listed project.".into());
-        }
+        listed_project(params, &crate::alone::projects(&crate::config_file("projects")))
+    }
+
+    fn codex_hooks(&self, stream: &str, approve: bool, params: &Value) -> Result<Vec<mallee_driver::wire::codex::Hook>, String> {
+        use mallee_driver::wire::codex::{HookApproval, review_hooks};
+        let project = self.local_project(stream, params, "Hook review is available for Codex on this computer with New layout on.")?;
         let checkout = match params["worktree"].as_str() {
             None | Some("") => project.to_owned(),
             Some(name) => {
@@ -1845,6 +1856,7 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
             let mut hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
             hello["layout"] = current_layout();
+            hello["stacks"] = json!(!OFF.contains(&"stacks"));
             // A standalone client must explicitly request configured machines.
             let local = !remote || hello["layout"]["new_layout"] != true;
             if !offer(hello.to_string()) || !stream.tell(&json!({"id": 0, "method": "watch", "params": {"local": local, "changes": true, "marks": true}})) { return; }
@@ -1984,6 +1996,23 @@ mod tests {
 
     fn server(dir: &std::path::Path) -> Server {
         Server::new("the key".into(), "127.0.0.1:7447".into(), Words::new(dir.join("words"), "today".into()))
+    }
+
+    #[test]
+    fn stacks_only_in_a_listed_project() {
+        let roots = ["shop".to_string()];
+        for project in ["bakery", "shop/nested", "shop/../bakery"] {
+            assert!(listed_project(&json!({"project": project}), &roots).is_err());
+        }
+        assert_eq!(listed_project(&json!({"project": "shop"}), &roots).unwrap(), "shop");
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let stream = Stream { finder: Default::default(), layout_seen: Default::default(), notices: Default::default(), stdin: Mutex::default(), asked: Mutex::default(), next: AtomicU64::new(1), host: "here".to_owned().into(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        server.streams.lock().unwrap().insert("one".into(), Arc::new(stream));
+        let params = json!({"machine": "there", "project": "shop"});
+        assert_eq!(server.codex_hooks("one", false, &params).unwrap_err(), "Hook review is available for Codex on this computer with New layout on.");
+        let denied = server.ask(&Ask { stream: "one".into(), key: None, method: "stacks".into(), params });
+        assert_eq!(denied["error"], "Choose a local project with New layout on.");
     }
 
     #[test]
@@ -2719,13 +2748,15 @@ mod tests {
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
         assert_eq!(acts, ["codex_hook_approve", "graph_answer", "graph_control", "graph_start", "open_offer", "popup", "task", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "suggest", "app_edit", "app_act", "factory_answer", "limits", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
-        assert_eq!(those(Does::Reads), ["codex_hooks", "settings", "find", "graph", "documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "news", "popups", "inbox", "tasks", "side", "terminals", "agent_ready", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "installing", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "used", "older", "search", "thread_ends", "stop_look", "back_look"]);
+        assert_eq!(those(Does::Reads), ["stacks", "codex_hooks", "settings", "find", "graph", "documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "news", "popups", "inbox", "tasks", "side", "terminals", "agent_ready", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "installing", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "used", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["set", "undo_setting", "note", "design", "resolve_finding", "remark", "do", "pane_action", "save_panes", "looks", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd", "apply"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));
         let server = Server { off: &["plan_start"], ..server };
         let told = server.ask(&Ask { stream: "closed".into(), key: Some("one-press".into()), method: "plan_start".into(), params: json!({"thread": "claude:c1"}) });
         assert_eq!(told["code"], "unsupported");
+        let denied = server.ask(&Ask { stream: "closed".into(), key: None, method: "stacks".into(), params: json!({"project": dir.path(), "machine": "local"}) });
+        assert_eq!(denied["error"], "Open a browser window first.");
         let open = |params: Value| server.ask(&Ask { stream: "closed".into(), key: None, method: "open".into(), params })["code"].clone();
         assert_eq!([open(json!({"thread": "claude:c1", "glance": true})), open(json!({"thread": "claude:c1"}))], ["stream", "stream"]);
         // on, they want a key as the others do

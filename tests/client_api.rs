@@ -866,13 +866,16 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             ) {
                 assert!(answer.get("result").is_some(), "{method}: {answer}");
             }
+            if method == "stacks" {
+                assert!(answer["error"].is_string(), "no project was specified: {answer}");
+            }
             if method == "stop" {
                 client.call(json!({"op":"desk","action":{"op":"connect"}}));
             }
             count += 1;
         }
     }
-    assert_eq!(count, 101);
+    assert_eq!(count, 102);
 }
 
 #[test]
