@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+mod atomic;
+
 #[derive(Serialize, Deserialize, Default)]
 struct File {
     #[serde(default)]
@@ -226,6 +228,10 @@ fn checkout(dir: &Path, branch: &str) -> Result<(), String> {
     git(dir, &["checkout", branch]).map(|_| ()).map_err(|e| format!("move to {branch}: {}", first_line(&e)))
 }
 
+pub(crate) fn switch(dir: &Path, branch: &str) -> Result<(), String> {
+    git(dir, &["switch", "--no-guess", "--no-overwrite-ignore", "--no-recurse-submodules", "--", branch]).map(drop)
+}
+
 /// What a rebase stopped by a conflict says.
 pub const REBASE_STOPPED: &str = "Resolve it, `git add` it, `git rebase --continue`, then restack again";
 
@@ -266,6 +272,10 @@ impl Repo {
     /// after. Refused with uncommitted work, which a rebase rewrites history under, and before the first
     /// step where one of them is checked out in another worktree: git leaves such a branch alone.
     pub fn restack(&self, dir: &Path, branch: &str, base: Option<&str>) -> Result<Vec<Layer>, String> {
+        self.restack_inner(dir, branch, base, None)
+    }
+
+    fn restack_inner(&self, dir: &Path, branch: &str, base: Option<&str>, mut undo: Option<&mut atomic::Undo>) -> Result<Vec<Layer>, String> {
         let base = base.map_or_else(|| self.base(), String::from);
         let layers = layers(&self.mallee_dir().join("stack.json"), dir, branch, &base)?;
         match crate::dirty(dir) {
@@ -282,6 +292,9 @@ impl Repo {
             return Err(format!("{held} is open in another copy, {copy}. Switch that copy to another branch first."));
         }
         let before: BTreeMap<&str, String> = layers.iter().map(|l| (l.branch.as_str(), git(dir, &["rev-parse", &l.branch]).unwrap_or_default())).collect();
+        if undo.is_some() {
+            atomic::check(dir, &layers, &moves, &base)?;
+        }
         let mut moved = vec![];
         for l in &layers {
             if l.landed || is_ancestor(dir, &l.parent, &l.branch) {
@@ -291,23 +304,34 @@ impl Repo {
                 Some(o) => o.clone(),
                 None => git(dir, &["merge-base", "--fork-point", &l.parent, &l.branch]).or_else(|_| git(dir, &["merge-base", &l.parent, &l.branch])).unwrap_or_default(),
             };
-            checkout(dir, &l.branch)?;
-            if let Err(e) = git(dir, &["rebase", "--onto", &l.parent, &old, &l.branch]) {
+            let rebased = if let Some(log) = undo.as_deref_mut() {
+                log.rebase(self, dir, l, &old, &before[l.branch.as_str()])
+            } else {
+                checkout(dir, &l.branch)?;
+                git(dir, &["rebase", "--onto", &l.parent, &old, &l.branch]).map(|_| ())
+            };
+            if let Err(e) = rebased {
                 let Some(at) = rebasing(dir) else { return Err(format!("restack {} onto {}: {}", l.branch, l.parent, first_line(&e))) };
-                // ponytail: only here; undone on another machine through a prefix, it stays on the layer it stopped at
-                if crate::at::At::now().is_here() { let _ = std::fs::write(at.join(FROM), branch); }
                 let files = git(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().collect::<Vec<_>>().join(", ");
                 let files = if files.is_empty() { String::new() } else { format!(" in {files}") };
-                return Err(format!("Stopped at {}, on its way onto {}: a conflict{files}. {REBASE_STOPPED}; or undo it with `mallee stack restack --abort`", l.branch, l.parent));
+                let stopped = format!("Stopped at {}, on its way onto {}: a conflict{files}.", l.branch, l.parent);
+                if undo.is_some() { return Err(stopped); }
+                // ponytail: only here; undone on another machine through a prefix, it stays on the layer it stopped at
+                if crate::at::At::now().is_here() { let _ = std::fs::write(at.join(FROM), branch); }
+                return Err(format!("{stopped} {REBASE_STOPPED}; or undo it with `mallee stack restack --abort`"));
             }
             moved.push(l.clone());
         }
-        checkout(dir, branch)?;
+        if undo.is_some() {
+            if !moved.is_empty() { switch(dir, branch)?; }
+        } else {
+            checkout(dir, branch)?;
+        }
         Ok(moved)
     }
 
     /// The branches git holds for a worktree, and where: checked out there (its folder may be gone), or in a rebase that stopped there.
-    fn held(&self, dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    pub(crate) fn held(&self, dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         let said = git(dir, &["for-each-ref", "--format=%(refname:lstrip=2)%09%(worktreepath)", "refs/heads"])?;
         let mut all: Vec<_> = said.lines().filter_map(|l| l.split_once('\t')).filter(|(_, at)| !at.is_empty()).map(|(b, at)| (b.to_string(), PathBuf::from(at))).collect();
         all.extend(self.worktrees()?.into_iter().filter_map(|w| Some((stopped(&w.path)?, w.path))));
