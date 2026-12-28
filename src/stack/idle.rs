@@ -1,17 +1,31 @@
 use crate::{acts, alone, mux, sub, switching};
-use std::{fs::File, path::{Path, PathBuf}};
+use std::{fs::{File, TryLockError}, path::{Path, PathBuf}};
 
 // A new pane is missing from the input locks until it is published. An attached
 // agent terminal can also send input directly for as long as it stays open.
 pub(crate) fn opening(cwd: &str) -> Result<Option<File>, String> {
     let path = mallee_branches::resolved(Path::new(cwd));
     let Some(dir) = path.ancestors().find(|p| p.join(".git").exists()) else { return Ok(None) };
-    let file = File::open(dir).map_err(|e| e.to_string())?;
-    file.try_lock_shared().map_err(|e| match e {
-        std::fs::TryLockError::WouldBlock => "The checkout is changing. Wait for it to finish and try again.".into(),
-        std::fs::TryLockError::Error(e) => e.to_string(),
-    })?;
-    Ok(Some(file))
+    let Ok(file) = File::open(dir) else { return Ok(None) };
+    Ok(shared(file.try_lock_shared())?.then_some(file))
+}
+
+// On a filesystem without directory locks, hold refuses the checkout change.
+// Ordinary agent starts and Terminal views must still work there.
+fn shared(lock: Result<(), TryLockError>) -> Result<bool, String> {
+    match lock {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Err("The checkout is changing. Wait for it to finish and try again.".into()),
+        Err(TryLockError::Error(_)) => Ok(false),
+    }
+}
+
+#[test]
+fn starts_can_do_without_locks_but_never_pass_a_checkout_change() {
+    assert_eq!(shared(Ok(())), Ok(true));
+    let unsupported = std::io::ErrorKind::Unsupported.into();
+    assert_eq!(shared(Err(TryLockError::Error(unsupported))), Ok(false));
+    assert_eq!(shared(Err(TryLockError::WouldBlock)).unwrap_err(), "The checkout is changing. Wait for it to finish and try again.");
 }
 
 fn here(p: &mux::Pane, dir: &Path, trees: &[(PathBuf, String)]) -> bool {
