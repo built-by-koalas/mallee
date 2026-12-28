@@ -81,15 +81,27 @@ pub(crate) fn members(group: u32, leader: bool) -> Result<Vec<String>, String> {
     }).collect())
 }
 
-// Older holders had no saved start time. Check only this group's leader and this exact input.
-fn follows(dir: &Path, group: u32) -> bool {
-    let Ok(out) = Command::new("ps").args(["-ww", "-p", &group.to_string(), "-o", "command="]).output() else { return false };
-    let command = String::from_utf8_lossy(&out.stdout);
+// Old versions ran the stream pipeline in the leader. Later ones put tail and the shell side by side.
+fn follows(dir: &Path, group: u32, before: &[String]) -> bool {
+    let pids = before.iter().filter_map(|row| row.split_once(' ').map(|(pid, _)| pid)).collect::<Vec<_>>().join(",");
+    if pids.is_empty() { return false; }
+    let Ok(out) = Command::new("ps").args(["-ww", "-p", &pids, "-o", "pid=", "-o", "command="]).output() else { return false };
+    if !out.status.success() { return false; }
+    let commands = String::from_utf8_lossy(&out.stdout);
+    let mut rows = commands.lines().filter_map(|row| row.trim_start().split_once(' '));
+    let id = group.to_string();
+    let Some((_, leader)) = rows.clone().find(|(pid, _)| *pid == id) else { return false };
+    let q = |f: &str| quote(&dir.join(f).to_string_lossy());
+    if let Some(line) = leader.strip_prefix("sh -c ") {
+        return (line.starts_with(&format!("tail -n +1 -f {} | ", q("in.jsonl"))) || line.starts_with(&format!("{} | ", follow(dir))))
+            && line.ends_with(&format!(" > {} 2> {}", q("out.jsonl"), q("err.log")));
+    }
     let input = dir.join("in.jsonl");
     let Some(input) = input.to_str() else { return false };
-    out.status.success() && ["tail -n +1 -f ", "tail -s.1 -n +1 -f "].iter().any(|prefix| {
-        command.trim_end_matches('\n').strip_prefix(prefix) == Some(input)
-    })
+    // An independent tail reading the same file is not a holder.
+    let shell = format!("sh -c exec 9>&2 > {} 2> {}; ", q("out.jsonl"), q("err.log"));
+    ["tail -n +1 -f ", "tail -s.1 -n +1 -f "].iter().any(|prefix| leader.strip_prefix(prefix) == Some(input))
+        && rows.any(|(_, cmd)| cmd.starts_with(&shell))
 }
 
 fn verified(dir: &Path, group: u32, before: &[String]) -> bool {
@@ -104,7 +116,7 @@ fn verified(dir: &Path, group: u32, before: &[String]) -> bool {
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(_) => return false,
     }
-    if owner.is_empty() && !follows(dir, group) { return false; }
+    if owner.is_empty() && !follows(dir, group, before) { return false; }
     members(group, true).is_ok_and(|leader| leader.iter().any(|id| before.contains(id) && (owner.is_empty() || *id == owner)))
 }
 
@@ -346,6 +358,32 @@ mod tests {
         let stat = "82 (a [job] ) (two)) S 1 54 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 4294967299 22";
         assert_eq!(group_and_start(stat), Some((54, 4294967299)));
         assert_eq!(group_and_start("82 (a [job]) S 1 54"), None);
+    }
+
+    #[test]
+    fn an_old_shell_pipeline_owns_its_stream_but_a_lone_reader_does_not() {
+        use std::{fs, os::unix::process::CommandExt, process::Stdio};
+        let dir = std::env::temp_dir().join(format!("old stream {} 'shop'", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let input = dir.join("in.jsonl");
+        fs::write(&input, []).unwrap();
+        let mut reader = Command::new("tail").args(["-n", "+1", "-f"]).arg(&input)
+            .stdout(Stdio::null()).process_group(0).spawn().unwrap();
+        let pid = reader.id();
+        let unrelated = verified(&dir, pid, &members(pid, false).unwrap());
+        reader.kill().unwrap();
+        reader.wait().unwrap();
+
+        // Before held existed, the shell running the pipeline led the group.
+        let q = |f: &str| quote(&dir.join(f).to_string_lossy());
+        let line = format!("tail -n +1 -f {} | {{ read line; echo $? > {}; kill 0; }} > {} 2> {}", q("in.jsonl"), q("exit"), q("out.jsonl"), q("err.log"));
+        let mut sh = Command::new("sh").arg("-c").arg(line).process_group(0).spawn().unwrap();
+        let pid = sh.id();
+        let ours = verified(&dir, pid, &members(pid, false).unwrap());
+        fs::write(input, "done\n").unwrap();
+        sh.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!((ours, unrelated), (true, false));
     }
 
     #[test]
