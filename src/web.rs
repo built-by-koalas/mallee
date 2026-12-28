@@ -1099,7 +1099,7 @@ impl Server {
         } else { (method,p) };
         let thread = p["thread"].as_str().unwrap_or("");
         if method == "stacks" {
-            return match self.local_project(&ask.stream, p).and_then(crate::stack::project_stacks) {
+            return match self.local_project(&ask.stream, p, "Choose a local project with New layout on.").and_then(crate::stack::project_stacks) {
                 Ok(stacks) => json!({"result": stacks}),
                 Err(e) => refused(&e, "changed"),
             };
@@ -1475,18 +1475,18 @@ impl Server {
         }
     }
 
-    fn local_project<'a>(&self, stream: &str, params: &'a Value) -> Result<&'a str, String> {
+    fn local_project<'a>(&self, stream: &str, params: &'a Value, unavailable: &str) -> Result<&'a str, String> {
         let stream = self.streams.lock().unwrap().get(stream).cloned().ok_or("Open a browser window first.")?;
         let machine = params["machine"].as_str().filter(|name| !name.is_empty()).ok_or("Choose a local machine.")?;
         if !crate::api::side::enabled() || stream.host.get().map(String::as_str) != Some(machine) {
-            return Err("Choose a local project with New layout on.".into());
+            return Err(unavailable.into());
         }
         listed_project(params, &crate::alone::projects(&crate::config_file("projects")))
     }
 
     fn codex_hooks(&self, stream: &str, approve: bool, params: &Value) -> Result<Vec<mallee_driver::wire::codex::Hook>, String> {
         use mallee_driver::wire::codex::{HookApproval, review_hooks};
-        let project = self.local_project(stream, params)?;
+        let project = self.local_project(stream, params, "Hook review is available for Codex on this computer with New layout on.")?;
         let checkout = match params["worktree"].as_str() {
             None | Some("") => project.to_owned(),
             Some(name) => {
@@ -2002,6 +2002,14 @@ mod tests {
             assert!(listed_project(&json!({"project": project}), &roots).is_err());
         }
         assert_eq!(listed_project(&json!({"project": "shop"}), &roots).unwrap(), "shop");
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let stream = Stream { finder: Default::default(), layout_seen: Default::default(), notices: Default::default(), stdin: Mutex::default(), asked: Mutex::default(), next: AtomicU64::new(1), host: "here".to_owned().into(), thread: Mutex::default(), asks: Mutex::default(), agents: Mutex::default(), takes: None, terminal: Mutex::default(), runs: Mutex::default(), tab: String::new(), away: Mutex::default(), out: OnceLock::new() };
+        server.streams.lock().unwrap().insert("one".into(), Arc::new(stream));
+        let params = json!({"machine": "there", "project": "shop"});
+        assert_eq!(server.codex_hooks("one", false, &params).unwrap_err(), "Hook review is available for Codex on this computer with New layout on.");
+        let denied = server.ask(&Ask { stream: "one".into(), key: None, method: "stacks".into(), params });
+        assert_eq!(denied["error"], "Choose a local project with New layout on.");
     }
 
     #[test]

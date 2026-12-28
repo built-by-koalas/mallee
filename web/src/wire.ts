@@ -593,7 +593,7 @@ export type CodexHook = {
 };
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
-  stacks: {params:{machine:string;project:string};result:{position:number;branch:string;parent:string;worktree?:string;behind?:boolean}[][]};
+  stacks: {params:{machine:string;project:string};result:{position:number;branch:string;parent:string;worktree?:string;open_elsewhere?:boolean;behind?:boolean}[][]};
   codex_hooks: {params:CodexHookScope;result:CodexHook[]};
   codex_hook_approve: {params:CodexHookScope & {hook:Pick<CodexHook,"key"|"currentHash">};result:CodexHook[]};
   settings: {params:{words?:string};result:Settings};

@@ -264,17 +264,15 @@ fn a_restack_stopped_by_a_conflict_says_where_keeps_the_layers_names_and_is_undo
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Return only checkout identities this project's sidebar can list.
+/// Keep an occupied branch visible without exposing a checkout the project cannot list.
 pub fn project_stacks(root: &str) -> Result<Vec<Vec<mallee_branches::stack::SidebarLayer>>, String> {
     let mut stacks = mallee_branches::stack::stacks(Path::new(root))?;
     if !stacks.is_empty() {
         let checkouts = crate::session::project_checkouts(root);
-        stacks.retain_mut(|stack| stack.iter_mut().all(|layer| {
-            let Some(path) = &mut layer.worktree else { return true };
-            let Some((listed, _)) = checkouts.iter().find(|(_, branch)| branch == &layer.branch) else { return false };
-            *path = listed.into();
-            true
-        }));
+        for layer in stacks.iter_mut().flatten().filter(|l| l.worktree.is_some()) {
+            layer.worktree = checkouts.iter().find(|(_, branch)| branch == &layer.branch).map(|(path, _)| path.into());
+            layer.open_elsewhere = layer.worktree.is_none();
+        }
     }
     Ok(stacks)
 }
@@ -328,6 +326,11 @@ fn sidebar_stacks_follow_the_command_without_changing_a_checkout() {
     assert_eq!(stacks(&dir).unwrap().len(), 2);
     g(&["worktree", "add", ".claude/worktrees/agent", "mail"]);
     let visible = project_stacks(dir.to_str().unwrap()).unwrap();
-    assert_eq!(visible.len(), 1);
-    assert_eq!(visible[0][0].branch, "price");
+    assert_eq!(visible.len(), 2);
+    let private = visible.iter().flatten().find(|l| l.branch == "mail").unwrap();
+    let told = serde_json::to_value(private).unwrap();
+    assert_eq!(told["open_elsewhere"], true);
+    assert!(told.get("worktree").is_none());
+    let price = visible.iter().flatten().find(|l| l.branch == "price").unwrap();
+    assert_ne!(serde_json::to_value(price).unwrap()["open_elsewhere"], true);
 }

@@ -173,6 +173,8 @@ pub struct SidebarLayer {
     pub parent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<PathBuf>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open_elsewhere: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behind: Option<bool>,
 }
@@ -204,7 +206,7 @@ pub fn stacks(dir: &Path) -> Result<Vec<Vec<SidebarLayer>>, String> {
             seen.insert(layer.branch.clone());
             let worktree = trees.iter().find(|t| t.branch.as_ref() == Some(&layer.branch)).map(|t| t.path.clone());
             let behind = (layer.parent == base || names.contains(&layer.parent)).then_some(layer.needs_restack || layer.base_moved);
-            SidebarLayer { position: i + 1, branch: layer.branch, parent: layer.parent, worktree, behind }
+            SidebarLayer { position: i + 1, branch: layer.branch, parent: layer.parent, worktree, open_elsewhere: false, behind }
         }).collect());
     }
     Ok(stacks)
