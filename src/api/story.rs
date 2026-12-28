@@ -80,8 +80,8 @@ pub enum Part {
         added: u32,
         removed: u32,
         detail: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        todos: Vec<readers::turn::Todo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        todos: Option<Vec<readers::turn::Todo>>,
     },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,7 +149,7 @@ fn did(t: &readers::Turn, open: bool) -> Part {
             added: 0,
             removed: 0,
             detail,
-            todos: vec![],
+            todos: None,
         };
     }
     // The tool request precedes permission. Only its result says what happened.
@@ -168,7 +168,7 @@ fn did(t: &readers::Turn, open: bool) -> Part {
         added: plus.min(u32::MAX as u64) as u32,
         removed: minus.min(u32::MAX as u64) as u32,
         detail,
-        todos: if t.status == "ok" { t.todos.clone() } else { vec![] },
+        todos: if t.status == "ok" { t.todos.clone() } else { None },
     }
 }
 
@@ -565,6 +565,8 @@ mod tests {
                 assert!(data["data"].get("todos").is_none());
             }
         }
+        turn.todos = Some(vec![]);
+        assert_eq!(serde_json::to_value(did(&turn, false)).unwrap()["data"]["todos"], json!([]));
     }
 
     #[test]

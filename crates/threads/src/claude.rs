@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::{Conversation, Ctx, Turn, Usage, jsonl, one_line, summary, tool_turn};
+use super::{Conversation, Ctx, Turn, Usage, jsonl, one_line, summary, tool_turn, turn::{Todo, TodoStatus}};
 
 /// Only the tool result confirms a choice, keyed by the question as asked.
 pub fn questions(input: &Value) -> impl Iterator<Item = (usize, &str, Option<&str>)> {
@@ -15,6 +15,37 @@ pub fn questions(input: &Value) -> impl Iterator<Item = (usize, &str, Option<&st
         let text = q["question"].as_str()?;
         Some((i, text, input["answers"][text].as_str()))
     })
+}
+
+/// Claude assigns task numbers in the result, independently of tool call ids.
+/// The list belongs to this conversation, across turns, in creation order.
+#[derive(Default, Clone)]
+pub struct Tasks(Vec<(String, Todo)>);
+
+impl Tasks {
+    pub fn changed(&mut self, name: &str, result: &Value) -> Option<Vec<Todo>> {
+        match name {
+            "TaskCreate" => {
+                let task = &result["task"];
+                let id = task["id"].as_str()?;
+                let text = task["subject"].as_str()?.trim();
+                if id.is_empty() || text.is_empty() || self.0.iter().any(|(n, _)| n == id) { return None; }
+                self.0.push((id.into(), Todo { text: text.into(), status: TodoStatus::Pending }));
+            }
+            "TaskUpdate" if result["success"] == true => {
+                let id = result["taskId"].as_str()?;
+                let i = self.0.iter().position(|(n, _)| n == id)?;
+                let status = &result["statusChange"]["to"];
+                if status == "deleted" {
+                    self.0.remove(i);
+                } else {
+                    self.0[i].1.status = serde::Deserialize::deserialize(status).ok()?;
+                }
+            }
+            _ => return None,
+        }
+        Some(self.0.iter().map(|(_, task)| task.clone()).collect())
+    }
 }
 
 /// claude's projects folders: its usual one's and each account's (crate::homes).
@@ -385,8 +416,8 @@ fn entry(e: &Value, ctx: &mut Ctx) {
             // the message, so it identifies the call only when there is one result.
             let content = e["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
             let decision = &e["permissionDecision"];
-            let refused = decision["decision"] == "reject"
-                && content.iter().filter(|b| b["type"] == "tool_result").count() == 1;
+            let single = content.iter().filter(|b| b["type"] == "tool_result").count() == 1;
+            let refused = decision["decision"] == "reject" && single;
             // what tools gave back, a picture pasted beside it or not
             for b in content {
                 if b["type"] == "tool_result" {
@@ -412,8 +443,18 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                         && ctx.calls.get(id).is_some_and(|&i| ctx.turns[i].name == "ExitPlanMode") {
                         ctx.push(Turn { kind: "asked".into(), at: at.clone(), text: said.trim().into(), ..Default::default() });
                     }
-                    // what the person chose, of the questions asked (AskUserQuestion's result says)
                     let r = &e["toolUseResult"];
+                    if single && !failed && let Some(&i) = ctx.calls.get(id)
+                        && let Some(list) = ctx.tasks.changed(&ctx.turns[i].name, r) {
+                        // Calls stay in request order. Parallel results can arrive in reverse.
+                        if let Some(j) = (i + 1..ctx.turns.len()).rfind(|&j|
+                            ctx.turns[j].todos.is_some() && matches!(ctx.turns[j].name.as_str(), "TaskCreate" | "TaskUpdate")) {
+                            ctx.edit(j).todos = Some(list.clone());
+                        }
+                        let t = ctx.edit(i);
+                        t.text = "Updated its to-do list".into();
+                        t.todos = Some(list);
+                    }
                     // an edit's own hunks, line numbers and all
                     if let Some(hunks) = r["structuredPatch"].as_array().filter(|h| !h.is_empty()) {
                         ctx.patch(id, hunks);
@@ -422,6 +463,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                         let lines: Vec<String> = body.lines().map(|l| format!("+{l}")).collect();
                         ctx.patch(id, &[serde_json::json!({"oldStart": 0, "oldLines": 0, "newStart": 1, "newLines": lines.len(), "lines": lines})]);
                     }
+                    // what the person chose, of the questions asked (AskUserQuestion's result says)
                     for (i, _, answer) in questions(r) {
                         if let Some(answer) = answer {
                             ctx.answer(&format!("{id}#{i}"), answer, &at);
@@ -635,6 +677,37 @@ pub fn resume(c: &Conversation) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_tasks_follow_confirmed_numbers_across_turns() {
+        let mut ctx = Ctx::default();
+        let call = |id: &str, name: &str| json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":name,"id":id,"input":{}}]}});
+        let result = |id: &str, data: Value, failed: bool| json!({"type":"user","toolUseResult":data,
+            "message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":failed}]}});
+        let create = |n: &str, subject: &str| json!({"task":{"id":n,"subject":subject}});
+        let update = |n: &str, status: &str| json!({"success":true,"taskId":n,"updatedFields":["status"],"statusChange":{"from":"pending","to":status}});
+        line(&call("a", "TaskCreate"), &mut ctx);
+        assert!(ctx.changes(1)[0].todos.is_none());
+        line(&result("a", create("7", "Cart"), false), &mut ctx);
+        let changes = ctx.changes(1);
+        assert_eq!(changes[0].todos.as_ref().unwrap()[0].status, TodoStatus::Pending);
+        line(&call("b", "TaskCreate"), &mut ctx);
+        line(&result("b", create("9", "Tax"), false), &mut ctx);
+        line(&json!({"type":"user","message":{"content":"Continue"}}), &mut ctx);
+        for (id, n, failed) in [("unknown", "1", false), ("failed", "9", true), ("done", "7", false)] {
+            line(&call(id, "TaskUpdate"), &mut ctx);
+            line(&result(id, update(n, "completed"), failed), &mut ctx);
+        }
+        let lists: Vec<_> = ctx.turns.iter().filter_map(|t| t.todos.as_ref()).collect();
+        assert_eq!(lists.len(), 3);
+        assert_eq!(lists[1][0].status, TodoStatus::Pending);
+        assert_eq!(*lists[2], [Todo { text: "Cart".into(), status: TodoStatus::Completed }, Todo { text: "Tax".into(), status: TodoStatus::Pending }]);
+        line(&call("remove", "TaskUpdate"), &mut ctx);
+        line(&call("again", "TaskUpdate"), &mut ctx);
+        line(&result("again", update("7", "in_progress"), false), &mut ctx);
+        line(&result("remove", json!({"success":true,"taskId":"9","updatedFields":["deleted"],"statusChange":{"from":"pending","to":"deleted"}}), false), &mut ctx);
+        assert_eq!(*ctx.turns.iter().next_back().unwrap().todos.as_ref().unwrap(), [Todo { text: "Cart".into(), status: TodoStatus::InProgress }]);
+    }
 
     #[test]
     fn files_sent_to_the_person_are_their_caption_and_their_images() {

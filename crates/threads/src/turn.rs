@@ -86,9 +86,9 @@ pub struct Turn {
     /// the plan it gives the person to approve, whole, where the agent says one is (never a to-do list)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<Box<str>>,
-    /// Progress reported by the agent, never a plan for approval.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub todos: Vec<Todo>,
+    /// A progress update, never a plan for approval. An empty list clears the last task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todos: Option<Vec<Todo>>,
 }
 
 impl Turn {

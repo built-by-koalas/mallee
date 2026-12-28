@@ -542,14 +542,14 @@ impl Patch {
 }
 
 /// Accept a whole snapshot only. A partial list could falsely look complete.
-pub fn todos(name: &str, input: &Value) -> Vec<turn::Todo> {
+pub fn todos(name: &str, input: &Value) -> Option<Vec<turn::Todo>> {
     let key = match name.to_lowercase().as_str() {
         "todowrite" | "todo" => "todos",
         "update_plan" => "plan",
-        _ => return vec![],
+        _ => return None,
     };
-    let rows: Vec<turn::Todo> = serde::Deserialize::deserialize(&input[key]).unwrap_or_default();
-    if rows.iter().any(|r| r.text.trim().is_empty()) { vec![] } else { rows }
+    let rows: Vec<turn::Todo> = serde::Deserialize::deserialize(&input[key]).ok()?;
+    rows.iter().all(|r| !r.text.trim().is_empty()).then_some(rows)
 }
 
 /// A tool call's turn: what it did in a line (tool), its name, the file it read, wrote or edited, and
@@ -626,6 +626,7 @@ fn value_text(v: Option<&Value>) -> String {
 pub(crate) struct Ctx {
     pub turns: Turns,
     pub calls: HashMap<String, usize>,
+    tasks: claude::Tasks,
     // Unnumbered results await an older page. Numbered edits await a result in the live tail.
     unmatched: Option<HashMap<String, Turn>>,
     subs: Vec<usize>,
@@ -2215,17 +2216,18 @@ mod homes_tests {
         claude::line(&json!({"type":"assistant","timestamp":"t","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"TodoWrite","input":rows}]}}), &mut ctx);
         let t = &ctx.turns[0];
         assert!(t.plan.is_none());
-        assert_eq!(t.todos[0].text, "Count the cart");
-        assert_eq!(t.todos[0].status, TodoStatus::Completed);
-        assert_eq!(t.todos[1].status, TodoStatus::InProgress);
+        let todos = t.todos.as_ref().unwrap();
+        assert_eq!(todos[0].text, "Count the cart");
+        assert_eq!(todos[0].status, TodoStatus::Completed);
+        assert_eq!(todos[1].status, TodoStatus::InProgress);
         let mut ctx = Ctx::default();
         let args = json!({"plan":[{"step":"Test","status":"pending"}]});
         codex::line(&json!({"type":"response_item","payload":{"type":"function_call","name":"update_plan","call_id":"p","arguments":args.to_string()}}), &mut ctx);
         codex::line(&json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"p","output":"Plan updated"}}), &mut ctx);
         assert_eq!(ctx.turns[0].status, "ok");
-        assert_eq!(ctx.turns[0].todos[0].status, TodoStatus::Pending);
-        assert!(crate::todos("Bash", &rows).is_empty());
-        assert!(crate::todos("TodoWrite", &json!({"todos":[rows["todos"][0],{"content":"unknown"}]})).is_empty());
+        assert_eq!(ctx.turns[0].todos.as_ref().unwrap()[0].status, TodoStatus::Pending);
+        assert!(crate::todos("Bash", &rows).is_none());
+        assert!(crate::todos("TodoWrite", &json!({"todos":[rows["todos"][0],{"content":"unknown"}]})).is_none());
     }
 
     #[test]
