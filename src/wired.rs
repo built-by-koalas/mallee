@@ -418,12 +418,15 @@ impl Heard {
                 }
                 if steer { continue; } // The same turn keeps its words and steps.
             }
-            self.take(e);
+            self.take_from(driver.name(), e);
         }
         news
     }
 
-    fn take(&mut self, e: Event) {
+    #[cfg(test)]
+    fn take(&mut self, e: Event) { self.take_from("", e); }
+
+    fn take_from(&mut self, driver: &str, e: Event) {
         match e {
             Event::You(_) => {
                 (self.writing, self.doing, self.failed) = (String::new(), String::new(), None);
@@ -484,6 +487,15 @@ impl Heard {
                 match command.filter(|c| !c.is_empty()) {
                     Some(c) => step.command = mallee_driver::asks::visible(&c),
                     None => if !title.is_empty() { step.title = title.clone(); }
+                }
+                // Claude's result names the call, not its tool. Codex also calls a patch "Edit".
+                if driver == "claude" && status == Status::Done && title.is_empty() && !id.is_empty()
+                    && matches!(step.files.as_deref(), Some([file]) if !file.is_empty()) {
+                    match step.title.as_str() {
+                        "Edit" => step.title = "Edited".into(),
+                        "Write" => step.title = "Wrote".into(),
+                        _ => {}
+                    }
                 }
                 if matches!(status, Status::Pending | Status::Running) {
                     if !title.is_empty() { (self.step, self.doing) = (id, title); }
@@ -622,6 +634,11 @@ fn drawn(Step { id, title, status, command, files, todos, .. }: &Step, turns: us
             t.text = format!("Not edited: {} files", files.len());
             t.files = files.clone();
         }
+    } else if done && command.is_empty() && matches!(title.as_str(), "Edited" | "Wrote") && let Some([file]) = files.as_deref() {
+        t.text = format!("{title} {file}");
+        t.file = file.clone();
+        // Keep the path list too: without a patch, files_changed knows no line totals.
+        t.files.push(file.clone());
     }
     Some(t)
 }
@@ -1067,7 +1084,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("out.jsonl"), lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
         let mut h = Heard::default();
-        for event in wire::of(agent).unwrap().events(dir.path(), 0).0 { h.take(event); }
+        let driver = wire::of(agent).unwrap();
+        for event in driver.events(dir.path(), 0).0 { h.take_from(driver.name(), event); }
         h
     }
 
@@ -1156,6 +1174,42 @@ mod tests {
                 json!({"type":"user","tool_use_result":"User rejected tool use","message":{"content":[{"type":"tool_result","tool_use_id":"e","is_error":true}]}}),
             ]));
         }
+    }
+
+    #[test]
+    fn only_a_completed_claude_edit_or_write_reports_a_changed_file() {
+        use serde_json::json;
+        let path = "/shop/red, plum.txt";
+        for (tool, verb) in [("Edit", "Edited"), ("Write", "Wrote")] {
+            // The input preview can end before the path.
+            let call = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"e","name":tool,
+                "input":{"content":"x".repeat(5000),"file_path":path}}]}});
+            let result = |error, text| json!({"type":"user","tool_use_result":text,
+                "message":{"content":[{"type":"tool_result","tool_use_id":"e","is_error":error}]}});
+            let shown = |lines: &[serde_json::Value]| heard_from("claude", lines).turns(String::new(), "", None, &[], &[]);
+            let turns = shown(&[call.clone(), result(false, "ok"), json!({"type":"result"})]);
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].text, format!("{verb} {path}"));
+            assert_eq!(turns[0].file, path);
+            assert_eq!(crate::transcript::files_changed(&turns, "/shop"), [crate::transcript::Changed {
+                path: "red, plum.txt".into(), added: None, removed: None,
+            }]);
+            let dir = tempfile::tempdir().unwrap();
+            let (file, _) = crate::handoff::write(dir.path(), "claude", "c", "/shop", &turns).unwrap();
+            assert_eq!(std::fs::read_to_string(file).unwrap().matches(path).count(), 1);
+            for (turns, status) in [
+                (shown(std::slice::from_ref(&call)), "running"),
+                (shown(&[call.clone(), result(true, "disk full")]), "error"),
+                (shown(&[call, result(true, "User rejected tool use")]), "rejected"),
+            ] {
+                assert_eq!(turns[0].status, status);
+                assert!(!turns[0].is_edit());
+                assert!(crate::transcript::files_changed(&turns, "/shop").is_empty());
+            }
+        }
+        let codex = heard_from("codex", &[json!({"method":"item/completed","params":{"item":{"id":"f","type":"fileChange",
+            "status":"completed","changes":[{"path":path}]}}})]);
+        assert_eq!(codex.turns(String::new(), "", None, &[], &[])[0].text, "Edit");
     }
 
     #[test]
