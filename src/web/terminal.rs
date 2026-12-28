@@ -286,7 +286,7 @@ pub(super) fn attach_agent(target: Value, cols: u16, rows: u16) -> Result<crate:
     cmd.env("TERM", "xterm-256color");
     cmd.env_remove("TMUX");
     cmd.env_remove("TMUX_PANE");
-    crate::terminal::Attachment::spawn(cmd, &p.id, cols, rows)
+    crate::terminal::Attachment::spawn(cmd, &p.id, cols, rows, crate::stack::opening(p.folder())?)
 }
 
 #[cfg(test)]

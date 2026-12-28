@@ -3,6 +3,10 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 pub use mallee_branches::stack::{Layer, REBASE_STOPPED, stopped};
+mod action;
+mod idle;
+pub(crate) use action::action;
+pub(crate) use idle::opening;
 
 pub const HELP: &str = "mallee stack [show]                 list branches and their parents, base first
 mallee stack [show] --json          the current stack's layers in command order
@@ -133,13 +137,7 @@ pub fn run_in(here: &Path, args: &[String]) -> Result<String, String> {
         // a name typed into either app that is one of the flags, or none
         ["new"] => Err("Name the new layer, with no - first".into()),
         ["go", to] => {
-            // as mallee-branches' step: never with changes to tracked files, which would go along
-            let dirty = git(&on.path, &["--no-optional-locks", "status", "--porcelain", "-uno"])?;
-            if !dirty.is_empty() {
-                return Err(format!("{} has uncommitted changes — commit or stash them first, or they go with you to {to}", branch().unwrap_or_default()));
-            }
-            git(&on.path, &["checkout", "--quiet", to])?;
-            Ok(format!("on {to}"))
+            go(&on.path, &branch().unwrap_or_default(), to, false)
         }
         ["forget", b] => {
             mallee_branches::stack::forget(&repo.common.join("mallee/stack.json"), b)?;
@@ -152,10 +150,26 @@ pub fn run_in(here: &Path, args: &[String]) -> Result<String, String> {
         }
         ["restack"] => {
             let moved = repo.restack(&on.path, &branch()?, None)?;
-            Ok(if moved.is_empty() { "nothing to restack".into() } else { moved.iter().map(|l| format!("restacked {} onto {}", l.branch, l.parent)).collect::<Vec<_>>().join("\n") })
+            Ok(restacked(&moved))
         }
         _ => Err(HELP.into()),
     }
+}
+
+fn restacked(moved: &[Layer]) -> String {
+    if moved.is_empty() { "nothing to restack".into() } else { moved.iter().map(|l| format!("restacked {} onto {}", l.branch, l.parent)).collect::<Vec<_>>().join("\n") }
+}
+
+fn go(dir: &Path, branch: &str, to: &str, exact: bool) -> Result<String, String> {
+    if !git(dir, &["--no-optional-locks", "status", "--porcelain", "-uno"])?.is_empty() {
+        return Err(format!("{branch} has uncommitted changes — commit or stash them first, or they go with you to {to}"));
+    }
+    if exact {
+        git(dir, &["switch", "--quiet", "--no-guess", "--no-recurse-submodules", "--no-overwrite-ignore", "--", to])?;
+    } else {
+        git(dir, &["checkout", "--quiet", to])?;
+    }
+    Ok(format!("on {to}"))
 }
 
 /// A `gh pr create` line for each layer not landed, bottom first: based on the layer under it, titled by

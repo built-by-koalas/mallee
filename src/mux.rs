@@ -450,6 +450,7 @@ pub fn folder(dir: &str) -> Result<(), String> {
 pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[String], sub: Option<(&str, &str)>, made_for: &str, who: Who) -> Result<String, String> {
     if agent == "codex" { return Err("Start Codex through app-server.".into()); }
     folder(cwd)?;
+    let _checkout = crate::stack::opening(cwd)?;
     crate::halt::may_start(cwd, who)?;
     let mux = under();
     can_look(mux)?;
@@ -500,6 +501,7 @@ pub(crate) fn open_with_parent(root: &str, cwd: &str, agent: &str, argv: &[Strin
 pub(crate) fn open_wired(root: &str, parent: &str, name: &str, mut start: mallee_driver::wire::Start, who: Who) -> Result<String, String> {
     let cwd = start.cwd.to_string_lossy().into_owned();
     folder(&cwd)?;
+    let _checkout = crate::stack::opening(&cwd)?;
     crate::halt::may_start(&cwd, who)?;
     let wire = mallee_driver::wire::of(&start.agent).ok_or_else(|| format!("mallee drives {} by its screen", start.agent))?;
     let (id, dir) = wired::fresh()?;
