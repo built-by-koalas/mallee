@@ -558,8 +558,16 @@ fn drawn(Step { id, title, status, command, files, .. }: &Step, turns: usize, en
     Some(t)
 }
 
-/// The talk of the streams a thread had before this one.
+/// The words before the stream's replies, including any earlier streams.
 const BEFORE: &str = "before.json";
+
+fn keep_earlier(dir: &Path, turns: &[crate::types::Turn]) {
+    if let Ok(bytes) = serde_json::to_vec(turns) { let _ = std::fs::write(dir.join(BEFORE), bytes); }
+}
+
+pub(crate) fn remember_opening(dir: &Path, text: String) {
+    keep_earlier(dir, &[turn("asked", text)]);
+}
 
 pub(crate) fn earlier(dir: &std::path::Path) -> Vec<crate::types::Turn> {
     std::fs::read(dir.join(BEFORE)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
@@ -580,7 +588,7 @@ pub(crate) fn carry(old: &str, new: &std::path::Path, task: String) {
     heard.hear(old);
     let reply = wire::at(&at).last_said(&at);
     let all = talk(&heard, &earlier(&at), task, &reply, None, &notes(&at), &said(&at));
-    if let Ok(all) = serde_json::to_vec(&all) { let _ = std::fs::write(new.join(BEFORE), all); }
+    keep_earlier(new, &all);
     // one record of a thread, the new one's: the old would bring back an older mode, model and talk
     let _ = std::fs::remove_file(at.join(LABELS));
     forget(old);
@@ -1107,6 +1115,23 @@ mod tests {
         h.take(Event::Step { id: "w".into(), title: "write".into(), detail: r#"{"path":"/shop/hello.txt"}"#.into(), files: None, status: Status::Failed });
         let told = h.turns("t".into(), "", None, &[(0, "w".into(), Some(false))], &[]);
         assert_eq!((told[1].text.as_str(), told[1].status.as_str()), ("You refused write", "rejected"));
+    }
+
+    #[test]
+    fn the_first_message_keeps_the_lines_its_tab_cannot_show() {
+        let ((old, was), (_, now)) = (fresh().unwrap(), fresh().unwrap());
+        for dir in [&was, &now] { std::fs::write(dir.join("wire"), "acp").unwrap(); }
+        let title = "Kiwi ".repeat(16);
+        let task = format!("{title}and pears\nCount the fruit.");
+        remember_opening(&was, task.clone());
+        let mut heard = Heard::default();
+        heard.take(Event::You(format!("Private startup instructions\n{task}")));
+        let shown = talk(&heard, &earlier(&was), title.clone(), "", None, &[], &[]);
+        assert_eq!(shown.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), [task.as_str()]);
+        carry(&old, &now, title.clone());
+        let resumed = talk(&Heard::default(), &earlier(&now), title, "", None, &[], &[]);
+        assert_eq!(resumed.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), [task.as_str()]);
+        for dir in [was, now] { std::fs::remove_dir_all(dir).unwrap(); }
     }
 
     /// Taken up again it has a new stream: the talk before comes along, the task once.
