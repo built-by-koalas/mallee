@@ -2451,7 +2451,9 @@ impl Session {
 
     /// An explicit model request or message can retry a failed lookup without waiting on the provider.
     pub fn retry_opencode(&self) {
-        if mallee_threads::opencode::Discovery::retry() {
+        // Another window may have recovered and filled the shared cache already.
+        if mallee_threads::opencode::Discovery::retry()
+            || self.agents.iter().any(|a| a.name == "opencode" && a.installed && a.models.is_empty()) {
             let tx = self.tx.clone();
             thread::spawn(move || { let _ = tx.send(Msg::Agents(agents::all())); });
         }

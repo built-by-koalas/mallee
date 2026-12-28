@@ -1423,9 +1423,13 @@ exit 1
     assert!(calls().ends_with("models\n"));
     let lock = lab.root.join("home/.cache/mallee-threads/opencode-1.lock");
     until("the second failure", || lock.metadata().ok().filter(|m| m.len() > 0));
-    lab.program("opencode", "#!/bin/sh\n[ \"$1\" = models ] && echo shop/kiwi\n");
+    lab.program("opencode", "#!/bin/sh\nif [ \"$1\" = models ]; then echo shop/kiwi; else echo '{\"data\":[]}' ; fi\n");
     let list = lab.run(env!("CARGO_BIN_EXE_mallee"), &["agents", "opencode", "--json"]);
     assert!(list.status.success() && String::from_utf8_lossy(&list.stdout).contains("shop/kiwi"));
+    // The first window still has its empty list. Opening it picks up the other window's result.
+    lab.tmux(&lab.terminal(), &["previous-window"]);
+    lab.keys(&["C-p", "kiw"]);
+    lab.sees("kiwi");
 }
 
 #[test]
