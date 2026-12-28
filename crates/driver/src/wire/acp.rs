@@ -823,6 +823,20 @@ impl Wire for Acp {
         seen(dir).settings(dir)
     }
 
+    fn screen(&self, dir: &Path) -> (Vec<Setting>, Option<String>) {
+        let seen = seen(dir);
+        let latest = seen.mode.as_deref().map(|id| clean(id, 500));
+        let settings = seen.settings(dir);
+        // Use the session's own id, not the more restrictive mode used to open another session.
+        let mut modes = settings.iter().filter(|s| s.kind == Kind::Mode);
+        let mode = match (modes.next(), modes.next()) {
+            (Some(s), None) => s.current.clone(),
+            (None, _) => latest.unwrap_or_default(),
+            _ => String::new(),
+        };
+        (settings, Some(mode))
+    }
+
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {
         let all = self.settings(dir);
         let s = all.iter().find(|s| s.id == setting).ok_or("it has no such setting")?;

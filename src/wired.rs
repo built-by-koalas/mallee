@@ -386,6 +386,7 @@ pub(crate) struct Heard {
     turn: usize,
     /// the context's fill and size, where it says them
     pub full: Option<(u64, u64)>,
+    pub mode: String,
     pub failed: Option<String>,
 }
 
@@ -427,6 +428,7 @@ impl Heard {
                 (self.ended, _) = (false, self.steps.clear());
             }
             Event::MessageEnd => self.message_ended = true,
+            Event::Mode(mode) => self.mode = mode,
             Event::Words(words) => {
                 if words.is_empty() { return; }
                 if std::mem::take(&mut self.message_ended) && !self.writing.is_empty() { self.writing.push_str("\n\n"); }
@@ -1063,6 +1065,17 @@ mod tests {
         let mut h = Heard::default();
         for event in wire::of(agent).unwrap().events(dir.path(), 0).0 { h.take(event); }
         h
+    }
+
+    #[test]
+    fn claude_protocol_mode_follows_the_lead_and_clears_an_unknown_mode() {
+        use serde_json::json;
+        let lead = |mode: &str| json!({"type":"system","permissionMode":mode});
+        let child = json!({"type":"system","permissionMode":"acceptEdits","parent_tool_use_id":"helper"});
+        assert_eq!(heard_from("claude", &[lead("plan"), child]).mode, "plan");
+        assert_eq!(heard_from("claude", &[lead("plan"), lead("default")]).mode, "ask");
+        assert_eq!(heard_from("claude", &[lead("plan"), lead("unknown")]).mode, "");
+        assert_eq!(heard_from("claude", &[]).mode, "");
     }
 
     #[test]
