@@ -61,6 +61,7 @@ pub(crate) fn excerpt<'a>(agent: &str, turns: impl DoubleEndedIterator<Item = &'
         let line = match t.kind.as_str() {
             "asked" => format!("you: {}\n", text),
             "said" => format!("{agent}: {}\n", text),
+            "tool" | "did" if t.status == "rejected" => format!("{agent}: {}\n", crate::transcript::rejected_tool(t)),
             "tool" | "did" => {
                 // its verb said in the line (Read a.go: read a.go), the rest as it is: paths keep their case
                 let mut c = text.chars();

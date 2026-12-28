@@ -561,6 +561,7 @@ mod tests {
                 text: "Ran echo a".into(),
                 note: "echo a\necho b".into(),
                 status: status.into(),
+                refused_by_user: status == "rejected",
                 ..Default::default()
             };
             let Part::Did { what, detail, .. } = did(&turn, true) else {
