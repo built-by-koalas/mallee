@@ -603,16 +603,20 @@ fn found(pane: &str) -> bool {
     // (another mallee found it since this list was read)
     if parent.is_empty() { return true; }
     if parent != SWITCHING || !left_alone(pane, &tagged(pane, "follower")) { return false; }
+    left_from_switch(pane);
+    true
+}
+
+pub(crate) fn left_from_switch(pane: &str) {
     // (one at rest that nobody ever sent anything is left out of the threads, but for this)
     if tagged(pane, "since").is_empty() { tag(pane, "since", "0"); }
     // what its row says it is
     tag(pane, "task", &format!("{}{LEFT_OVER}", tagged(pane, "agent")));
     // nothing goes to it by itself
-    crate::acts::hold(pane);
+    crate::acts::mark_held(pane, crate::acts::now());
     // the other one has the name, and works in that worktree: it isn't put away as this one is stopped
     for k in ["name", "worktree"] { untag(pane, k); }
     untag(pane, "parent");
-    true
 }
 
 /// The threads that are no multiplexer's (wired), as its listing has a pane.
@@ -1417,12 +1421,17 @@ pub(crate) fn server_of(pane: &str) -> Option<String> {
 /// Ends the terminal and its program.
 /// Only a pane that mallee opened, by the mark it got then: any other is the person's shell, with all that runs in it.
 pub fn close(pane: &str) {
-    if wired::is(pane) { return wired::close(pane); }
-    if try_tagged(pane, "started").is_ok_and(|mark| mark == "1") {
-        let server = server_of(pane);
+    if let Err(e) = try_close(pane) { crate::session::log(format!("not closed: {e}")); }
+}
+
+pub(crate) fn try_close(pane: &str) -> Result<(), String> {
+    if wired::is(pane) { return wired::try_close(pane); }
+    if try_tagged(pane, "started")? == "1" {
+        if let Some(server) = server_of(pane) { wired::try_close(&server)?; }
         under().close(pane);
-        if let Some(server) = server { wired::close(&server); }
+        if alive(pane) { return Err("The agent is still running".into()); }
     }
+    Ok(())
 }
 
 /// Whether the terminal's program still runs.

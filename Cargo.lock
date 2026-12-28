@@ -1305,6 +1305,7 @@ name = "mallee-driver"
 version = "0.1.0"
 dependencies = [
  "mallee-threads",
+ "rustix",
  "serde",
  "serde_json",
 ]

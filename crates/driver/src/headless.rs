@@ -44,30 +44,133 @@ pub fn start(dir: &Path, argv: &[String], cwd: &Path, task: &str) -> Result<u32,
     crate::wire::hold(dir, &argv, cwd, &[])
 }
 
-/// Ends what start started on a stream folder: its process group.
+// comm may contain whitespace and closing parentheses. Fields 5 and 22 are pgrp and starttime.
+#[cfg(any(target_os = "linux", test))]
+fn group_and_start(stat: &str) -> Option<(u32, u64)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+    Some((fields.nth(2)?.parse().ok()?, fields.nth(16)?.parse().ok()?))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn members(group: u32, leader: bool) -> Result<Vec<String>, String> {
+    use std::fs;
+    // A wall-clock start date changes when the boot time is recalculated.
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(|e| e.to_string())?;
+    let member = |pid: u32| {
+        let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+        let (pgid, ticks) = group_and_start(&String::from_utf8_lossy(&stat))?;
+        (pgid == group).then(|| format!("{pid} {} {ticks}", boot.trim()))
+    };
+    if leader { return Ok(member(group).into_iter().collect()); }
+    let entries = fs::read_dir("/proc").map_err(|e| e.to_string())?;
+    Ok(entries.filter_map(|e| member(e.ok()?.file_name().to_str()?.parse().ok()?)).collect())
+}
+
+/// The group's members by pid and start time. At launch only the leader is needed.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn members(group: u32, leader: bool) -> Result<Vec<String>, String> {
+    let mut ps = Command::new("ps");
+    if leader { ps.args(["-p", &group.to_string()]); } else { ps.arg("-A"); }
+    let out = ps.env("LC_ALL", "C").env("TZ", "UTC0").args(["-o", "pgid=", "-o", "pid=", "-o", "lstart="]).output().map_err(|e| e.to_string())?;
+    if !out.status.success() { return Err("Couldn't check the agent's processes".into()); }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        if fields.next()?.parse::<u32>().ok()? != group { return None; }
+        let identity: Vec<_> = fields.collect();
+        (identity.len() == 6).then(|| identity.join(" "))
+    }).collect())
+}
+
+// Old versions ran the stream pipeline in the leader. Later ones put tail and the shell side by side.
+fn follows(dir: &Path, group: u32, before: &[String]) -> Option<bool> {
+    let pids = before.iter().filter_map(|row| row.split_once(' ').map(|(pid, _)| pid)).collect::<Vec<_>>().join(",");
+    if pids.is_empty() { return None; }
+    let Ok(out) = Command::new("ps").args(["-ww", "-p", &pids, "-o", "pid=", "-o", "command="]).output() else { return None };
+    if !out.status.success() { return None; }
+    let commands = String::from_utf8_lossy(&out.stdout);
+    let mut rows = commands.lines().filter_map(|row| row.trim_start().split_once(' '));
+    let id = group.to_string();
+    let (_, leader) = rows.clone().find(|(pid, _)| *pid == id)?;
+    if leader.is_empty() { return None; }
+    let q = |f: &str| quote(&dir.join(f).to_string_lossy());
+    if let Some(line) = leader.strip_prefix("sh -c ") {
+        return Some((line.starts_with(&format!("tail -n +1 -f {} | ", q("in.jsonl"))) || line.starts_with(&format!("{} | ", follow(dir))))
+            && line.ends_with(&format!(" > {} 2> {}", q("out.jsonl"), q("err.log"))));
+    }
+    let input = dir.join("in.jsonl");
+    let input = input.to_str()?;
+    // An independent tail reading the same file is not a holder.
+    let shell = format!("sh -c exec 9>&2 > {} 2> {}; ", q("out.jsonl"), q("err.log"));
+    if ["tail -n +1 -f ", "tail -s.1 -n +1 -f "].iter().any(|prefix| leader.strip_prefix(prefix) == Some(input)) {
+        return rows.any(|(_, cmd)| cmd.starts_with(&shell)).then_some(true);
+    }
+    Some(false)
+}
+
+#[derive(Debug, PartialEq)]
+enum Holder { Ours, Reused, Unknown }
+
+fn holder(dir: &Path, group: u32, before: &[String]) -> Holder {
+    use std::fs::{File, TryLockError};
+    use std::io::{ErrorKind, Read};
+    let exit = dir.join("exit").exists();
+    let mut owner = String::new();
+    let ended = match File::open(dir.join("held")) {
+        Ok(mut held) => {
+            let free = match held.try_lock_shared() {
+                Ok(()) => true,
+                Err(TryLockError::WouldBlock) if !exit => false,
+                Err(_) => return Holder::Unknown,
+            };
+            if held.read_to_string(&mut owner).is_err() { return Holder::Unknown; }
+            free
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => exit,
+        Err(_) => return Holder::Unknown,
+    };
+    // A member left behind by a dead leader is not evidence of pid reuse.
+    let prefix = format!("{group} ");
+    let Some(leader) = before.iter().find(|id| id.starts_with(&prefix)) else { return Holder::Unknown };
+    let same = if owner.is_empty() { follows(dir, group, before) } else { Some(*leader == owner) };
+    if !members(group, true).is_ok_and(|now| now.contains(leader)) { return Holder::Unknown; }
+    match (ended, same) {
+        (false, Some(true)) => Holder::Ours,
+        (true, Some(false)) => Holder::Reused,
+        _ => Holder::Unknown,
+    }
+}
+
+/// Ends the original stream group, retaining the pid whenever ownership is uncertain.
 pub fn stop(dir: &Path) -> Result<(), String> {
-    let pid = std::fs::read_to_string(dir.join("pid")).map_err(|_| format!("{}: nothing started there", dir.display()))?;
-    // one that ended took its group with it: its id may be another's by now
-    if crate::wire::ended(dir) {
-        let _ = std::fs::remove_file(dir.join("pid"));
-        return Err(format!("{}: it had ended", dir.display()));
+    use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+    let pid = dir.join("pid");
+    let id = std::fs::read_to_string(&pid).map_err(|e| e.to_string())?;
+    let id = id.trim().parse::<i32>().ok().filter(|id| *id > 1).and_then(Pid::from_raw).ok_or("Invalid agent pid")?;
+    let gone = || test_kill_process_group(id) == Err(rustix::io::Errno::SRCH);
+    if !gone() {
+        let group = id.as_raw_pid() as u32;
+        let before = members(group, false)?;
+        match holder(dir, group, &before) {
+            Holder::Ours => {}
+            Holder::Reused => return std::fs::remove_file(pid).map_err(|e| e.to_string()),
+            Holder::Unknown => return Err("Couldn't verify the agent's process and start time. Nothing was sent.".into()),
+        }
+        for signal in [Signal::TERM, Signal::KILL] {
+            // The leader can die on TERM while the agent ignores it. Recheck a surviving member before escalating.
+            if signal == Signal::KILL {
+                let remaining = members(group, false)?;
+                if remaining.is_empty() || !remaining.iter().all(|p| before.contains(p)) { break; }
+            }
+            if let Err(e) = kill_process_group(id, signal) {
+                if gone() { break; }
+                return Err(format!("Couldn't stop the agent: {e}"));
+            }
+            if (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); gone() }) { break; }
+        }
+        if !gone() { return Err("The agent may still be running. Try stopping it again.".into()); }
     }
-    // here: the group is this computer's, the prefix (ssh) among it
-    let group = format!("-{}", pid.trim());
-    let signal = |s: &str| Command::new("kill").args([s, "--", &group]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
-    let gone = || (0..100).any(|_| {
-        let there = signal("-0");
-        if there { std::thread::sleep(std::time::Duration::from_millis(20)); }
-        !there
-    });
-    let ok = signal("-TERM");
-    // one that doesn't heed it is killed; its id is kept until it is gone
-    if ok && !gone() {
-        signal("-KILL");
-        if !gone() { return Err(format!("{}: it can't be stopped", dir.display())); }
-    }
-    let _ = std::fs::remove_file(dir.join("pid"));
-    if ok { Ok(()) } else { Err(format!("{}: it had ended", dir.display())) }
+    if crate::wire::alive(dir) { return Err("The agent's holder is still running".into()); }
+    std::fs::remove_file(pid).map_err(|e| e.to_string())
 }
 
 /// A request not yet answered: its id, the tool, its input, and the answers given so far.
@@ -271,6 +374,78 @@ fn send(dir: &Path, line: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proc_start_ticks_follow_the_last_parenthesis() {
+        let stat = "82 (a [job] ) (two)) S 1 54 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 4294967299 22";
+        assert_eq!(group_and_start(stat), Some((54, 4294967299)));
+        assert_eq!(group_and_start("82 (a [job]) S 1 54"), None);
+    }
+
+    #[test]
+    fn an_old_shell_pipeline_owns_its_stream_but_a_lone_reader_does_not() {
+        use std::{fs, os::unix::process::CommandExt, process::Stdio};
+        let dir = std::env::temp_dir().join(format!("old stream {} 'shop'", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let input = dir.join("in.jsonl");
+        fs::write(&input, []).unwrap();
+        let mut reader = Command::new("tail").args(["-n", "+1", "-f"]).arg(&input)
+            .stdout(Stdio::null()).process_group(0).spawn().unwrap();
+        let pid = reader.id();
+        let unrelated = holder(&dir, pid, &members(pid, false).unwrap());
+        reader.kill().unwrap();
+        reader.wait().unwrap();
+
+        // Before held existed, the shell running the pipeline led the group.
+        let q = |f: &str| quote(&dir.join(f).to_string_lossy());
+        let line = format!("tail -n +1 -f {} | {{ read line; echo $? > {}; kill 0; }} > {} 2> {}", q("in.jsonl"), q("exit"), q("out.jsonl"), q("err.log"));
+        let mut sh = Command::new("sh").arg("-c").arg(line).process_group(0).spawn().unwrap();
+        let pid = sh.id();
+        let ours = holder(&dir, pid, &members(pid, false).unwrap());
+        fs::write(input, "done\n").unwrap();
+        sh.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!((ours, unrelated), (Holder::Ours, Holder::Unknown));
+    }
+
+    #[test]
+    fn older_holders_need_their_lock_or_their_own_stream() {
+        use std::fs;
+        for missing in [false, true] {
+            let dir = std::env::temp_dir().join(format!("mallee old holder {} {missing}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let pid = crate::wire::hold(&dir, &["cat".into()], Path::new("/"), &[]).unwrap();
+            write(&mut lock(&dir).unwrap(), &json!({"ready": true})).unwrap();
+            let ready = || fs::read_to_string(dir.join("out.jsonl")).unwrap_or_default().contains("ready");
+            for _ in 0..300 {
+                if ready() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let held = dir.join("held");
+            let identity = fs::read(&held).unwrap();
+            // Main created this file empty and passed its locked descriptor to the holder.
+            fs::write(&held, []).unwrap();
+            if missing {
+                let other = dir.join("other");
+                fs::create_dir(&other).unwrap();
+                fs::write(other.join("pid"), pid.to_string()).unwrap();
+                assert!(stop(&other).is_err() && other.join("pid").exists());
+                fs::rename(&held, dir.join("original")).unwrap();
+                fs::write(&held, []).unwrap();
+                assert!(stop(&dir).is_err(), "empty but unlocked");
+                fs::remove_file(&held).unwrap();
+            }
+            let result = stop(&dir);
+            if result.is_err() {
+                if missing { fs::rename(dir.join("original"), &held).unwrap(); }
+                fs::write(held, identity).unwrap();
+                stop(&dir).unwrap();
+            }
+            assert!(ready() && !dir.join("pid").exists());
+            fs::remove_dir_all(dir).unwrap();
+            result.unwrap();
+        }
+    }
 
     #[test]
     fn its_last_result_is_what_it_said() {
