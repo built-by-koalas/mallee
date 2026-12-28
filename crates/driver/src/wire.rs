@@ -156,6 +156,8 @@ pub enum Event {
     You(String),
     /// added to the reply being written
     Words(String),
+    /// one message ended, but another can follow in the same turn
+    MessageEnd,
     Thought(String),
     /// a tool: the latest with an `id` stands; "" keeps what was said before
     Step { id: String, title: String, detail: String, status: Status },
