@@ -86,12 +86,17 @@ pub(crate) fn labels(pane: &str) -> Option<BTreeMap<String, String>> {
     is(pane).then(|| read(&dir(pane))).flatten()
 }
 
+fn lock_labels(dir: &Path) -> std::io::Result<std::fs::File> {
+    let lock = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("labels.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Changes its labels, one mallee at a time, the file always whole. `make` begins them where there are none.
 fn change(pane: &str, make: bool, with: impl FnOnce(&mut BTreeMap<String, String>)) -> Result<(), String> {
     let dir = dir(pane);
     let said = |e: std::io::Error| format!("{}: {e}", dir.display());
-    let lock = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("labels.lock")).map_err(said)?;
-    lock.lock().map_err(said)?;
+    let _lock = lock_labels(&dir).map_err(said)?;
     let mut all = match read(&dir) { Some(all) => all, None if make => BTreeMap::new(), None => return Ok(()) };
     with(&mut all);
     let new = dir.join("labels.new");
@@ -282,6 +287,9 @@ pub(crate) fn close(pane: &str) {
 pub(crate) fn try_close(pane: &str) -> Result<(), String> {
     if !there(pane) { return Ok(()); }
     let dir = dir(pane);
+    // A refresh can notice the holder leaving while a deliberate stop is waiting for its exit.
+    let _lock = lock_labels(&dir).map_err(|e| e.to_string())?;
+    if !dir.join(LABELS).try_exists().map_err(|e| e.to_string())? { return Ok(()); }
     // A failed start can leave labels with no process.
     if dir.join("pid").try_exists().map_err(|e| e.to_string())? || wire::alive(&dir) {
         headless::stop(&dir)?;
@@ -686,6 +694,23 @@ mod tests {
             ("model", "gemini-helium"), ("level", "medium"),
         ]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refresh_retiring_the_same_holder_cannot_race_a_stop() {
+        let (id, dir) = fresh().unwrap();
+        open(&id, &[("mallee_agent", "claude")]).unwrap();
+        wire::hold(&dir, &["sleep".into(), "15".into()], &dir, &[]).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let close = || { start.wait(); try_close(&id) };
+        let (one, two) = std::thread::scope(|s| {
+            let refresh = s.spawn(close);
+            (close(), refresh.join().unwrap())
+        });
+        assert!(!there(&id) && !dir.join("pid").exists() && dir.join(CLOSED).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+        one.unwrap();
+        two.unwrap();
     }
 
     #[test]
