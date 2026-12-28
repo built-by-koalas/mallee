@@ -76,13 +76,23 @@ pub fn asked(program: &str) -> Vec<Model> {
     let here = crate::at::At::now().prefix.is_empty();
     let file = cache_dir().join(format!("models-{program}.json"));
     let fresh = |f: &std::path::Path| f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(86400));
-    let cached = if here && fresh(&file) { std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<Model>>(&b).ok()) } else { None };
-    let list: Vec<Model> = cached.unwrap_or_else(|| {
+    let cached = || if here && fresh(&file) { std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Vec<Model>>(&b).ok()) } else { None };
+    let list = if let Some(list) = cached() { list } else {
+        let discovery = if here && program == "opencode" {
+            let Some(lock) = mallee_threads::opencode::Discovery::models() else { return Vec::new() };
+            if let Some(list) = cached() { return list; }
+            Some(lock)
+        } else { None };
         let pi = program == "pi";
         let mut list: Vec<Model> = crate::at::command(Command::new(program).arg(if pi { "--list-models" } else { "models" }))
             .output()
+            .ok().filter(|o| discovery.is_none() || o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(if pi { pi_line } else { model_line }).collect())
             .unwrap_or_default();
+        if list.is_empty() && let Some(lock) = discovery {
+            lock.failed();
+            return list; // don't keep a failure for an hour
+        }
         // If grok puts `*` on every line, none of them uniquely marks the default.
         if program == "grok" && list.iter().filter(|m| m.default).count() > 1 {
             for m in &mut list {
@@ -93,7 +103,7 @@ pub fn asked(program: &str) -> Vec<Model> {
             let _ = std::fs::create_dir_all(cache_dir()).and_then(|_| std::fs::write(&file, serde_json::to_vec(&list).unwrap_or_default()));
         }
         list
-    });
+    };
     let mut kept = KEPT.lock().unwrap();
     kept.retain(|(p, ..)| p != program);
     kept.push((program.to_string(), Instant::now(), list.clone()));

@@ -547,7 +547,10 @@ impl Home {
                 self.phone.waiting = Some(Waiting { id: id.clone(), thread: thread.into(), until: Instant::now() + WAIT, reads: self.reads });
                 return None; // `tick` answers, before anything of the thread
             }
-            "places" => return self.ask_places(id).err().map(Err),
+            "places" => {
+                if p["models"] == true { s.retry_opencode(); }
+                return self.ask_places(id).err().map(Err);
+            }
             "thread_ends" | "thread_end" | "thread_delete" => return self.ends(s, method, p, id).err().map(Err),
             "older" | "search" | "rename" | "mark" => return self.finds(s, method, p, id),
             "start" => return self.start(s, p, id).err().map(Err),
@@ -876,6 +879,7 @@ impl Home {
             // a list of models can take its agent some seconds, or hang: not `work`, which a phone that left would wait for,
             // the thread still held
             std::thread::spawn(move || {
+                mallee_threads::opencode::Discovery::retry();
                 let told = crate::serve::composer(&crate::agents::all(), &host, Path::new(&folder));
                 let _ = tx.send(Msg::Home(News::Reviewed(id, Ok(told))));
             });

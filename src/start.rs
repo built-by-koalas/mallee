@@ -121,6 +121,7 @@ impl Home {
         let words = words(p)?;
         let koalas = (place == Place::Koala && p["agent"] == "").then(|| koalas(p, crate::session::last_chosen(), &s.agents));
         let (agent, model, effort) = serve::choice(&s.agents, koalas.as_ref().unwrap_or(p))?;
+        if agent == "opencode" { s.retry_opencode(); }
         let key = p["key"].as_str().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
             .ok_or("Send a key of its own with each new thread.")?.to_owned();
         let (tx, id, project, pressed) = (s.tx.clone(), id.clone(), self.project.clone(), crate::acts::now());

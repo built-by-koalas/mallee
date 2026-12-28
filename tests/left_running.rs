@@ -1384,8 +1384,10 @@ fn opencode_answers_every_mallee_at_once_and_its_errors_are_not_kept() {
     let asked = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
     lab.open("--here");
     lab.sees("shop");
-    until("a second try", || (asked() >= 2).then_some(()));
+    let lock = lab.root.join("home/.cache/mallee-threads/opencode-1.lock");
+    until("the failed lookup", || (asked() == 1 && lock.metadata().is_ok_and(|m| m.len() > 0)).then_some(()));
     std::fs::write(&well, "").unwrap();
+    lab.keys(&["C-p"]);
     let kept = lab.root.join("home/.cache/mallee-threads/opencode-1.json");
     until("an answer kept", || kept.exists().then_some(()));
     let before = asked();
@@ -1394,6 +1396,36 @@ fn opencode_answers_every_mallee_at_once_and_its_errors_are_not_kept() {
     lab.sees("shop");
     std::thread::sleep(Duration::from_secs(8));
     assert_eq!(asked(), before, "asked again with nothing new");
+}
+
+#[test]
+fn two_windows_share_one_busy_opencode_until_the_models_are_requested() {
+    let lab = Lab::new();
+    let log = lab.root.join("started");
+    lab.program("opencode", &format!(r#"#!/bin/sh
+case "$1" in api|models) echo "$1" >> {};; *) exit 1;; esac
+echo "address already in use" >&2
+exit 1
+"#, log.display()));
+    std::fs::create_dir_all(lab.root.join("home/data/opencode")).unwrap();
+    std::fs::remove_file(lab.root.join("home/.cache/mallee/driver/models-opencode.json")).unwrap();
+    let calls = || std::fs::read_to_string(&log).unwrap_or_default();
+    lab.open("--here");
+    lab.sees("shop");
+    until("opencode discovery", || (!calls().is_empty()).then_some(()));
+    lab.tmux(&lab.terminal(), &["new-window", "/bin/sh"]);
+    lab.open("--here");
+    lab.sees("shop");
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(calls().lines().count(), 1, "{}", calls());
+    lab.keys(&["C-p"]);
+    until("opening the models retries immediately", || (calls().lines().count() == 2).then_some(()));
+    assert!(calls().ends_with("models\n"));
+    let lock = lab.root.join("home/.cache/mallee-threads/opencode-1.lock");
+    until("the second failure", || lock.metadata().ok().filter(|m| m.len() > 0));
+    lab.program("opencode", "#!/bin/sh\n[ \"$1\" = models ] && echo shop/kiwi\n");
+    let list = lab.run(env!("CARGO_BIN_EXE_mallee"), &["agents", "opencode", "--json"]);
+    assert!(list.status.success() && String::from_utf8_lossy(&list.stdout).contains("shop/kiwi"));
 }
 
 #[test]

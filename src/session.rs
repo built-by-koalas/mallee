@@ -2449,6 +2449,14 @@ impl Session {
 
     fn pressed_at(&self) -> u128 { self.pressed.unwrap_or_else(crate::acts::now) }
 
+    /// An explicit model request or message can retry a failed lookup without waiting on the provider.
+    pub fn retry_opencode(&self) {
+        if mallee_threads::opencode::Discovery::retry() {
+            let tx = self.tx.clone();
+            thread::spawn(move || { let _ = tx.send(Msg::Agents(agents::all())); });
+        }
+    }
+
     /// What you say, to the agent: held for one starting, starting it where there is none yet, else sent.
     pub fn say(&mut self, text: &str) {
         self.said_at = self.pressed_at();
@@ -2781,6 +2789,7 @@ impl Session {
     /// `steer`: said while it works, as Enter in its own screen does. `waited`: it goes by itself, as its turn came.
     /// Every refusal before the paste has a code: nothing was typed. After it, none.
     pub(crate) fn phone_prompt(&mut self, words: &str, steer: bool, waited: bool) -> Result<(), crate::serve::Refusal> {
+        if self.agent == "opencode" && !waited { self.retry_opencode(); }
         use crate::serve::Refusal::{Busy, Draft, Held, Unsupported};
         const CHECK: &str = "Check the active koala and any pending question before sending.";
         let (target, sent_at) = (self.target(), self.pressed_at());
