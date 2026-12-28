@@ -263,3 +263,49 @@ fn a_restack_stopped_by_a_conflict_says_where_keeps_the_layers_names_and_is_undo
     assert!(run(&["restack", "--abort"]).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sidebar_stacks_follow_the_command_without_changing_a_checkout() {
+    use mallee_branches::stack::{record, stacks};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let g = |args: &[&str]| {
+        let out = std::process::Command::new("git").current_dir(&dir).args(["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?} {out:?}");
+        out.stdout
+    };
+    g(&["init", "-q", "-b", "main"]);
+    g(&["commit", "--allow-empty", "-m", "start"]);
+    let file = dir.join(".git/mallee/stack.json");
+    assert!(stacks(&dir).unwrap().is_empty());
+    assert!(!file.exists());
+    for (branch, parent) in [("price", "main"), ("cart", "price")] {
+        g(&["checkout", "-qb", branch]);
+        g(&["commit", "--allow-empty", "-m", branch]);
+        record(&file, branch, parent, false).unwrap();
+    }
+    let first = stacks(&dir).unwrap();
+    assert_eq!(first.len(), 1);
+    let rows = &first[0];
+    assert_eq!(rows.iter().map(|l| (l.position, l.branch.as_str(), l.parent.as_str())).collect::<Vec<_>>(), [(1, "price", "main"), (2, "cart", "price")]);
+    assert_eq!(rows[0].worktree, None);
+    assert_eq!(rows[1].worktree.as_ref(), Some(&dir));
+    assert_eq!(rows[1].behind, Some(false));
+    let other = dir.join("elsewhere");
+    g(&["worktree", "add", "elsewhere", "price"]);
+    g(&["-C", "elsewhere", "commit", "--allow-empty", "-m", "later"]);
+    g(&["branch", "mail", "main"]);
+    record(&file, "mail", "main", false).unwrap();
+    let refs = g(&["show-ref", "--head"]);
+    let before = std::fs::read(&file).unwrap();
+    let both = stacks(&dir).unwrap();
+    assert_eq!(both.len(), 2);
+    let price = both.iter().find(|rows| rows[0].branch == "price").unwrap();
+    assert_eq!(price[0].worktree.as_ref(), Some(&other));
+    assert_eq!(price[1].behind, Some(true));
+    assert_eq!(refs, g(&["show-ref", "--head"]));
+    assert_eq!(before, std::fs::read(&file).unwrap());
+    assert!(!dir.join(".git/index.lock").exists());
+    std::fs::remove_dir_all(other).unwrap();
+    assert!(stacks(&dir).unwrap().iter().flatten().all(|l| l.branch != "price" || l.worktree.is_none()));
+}

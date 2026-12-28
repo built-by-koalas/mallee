@@ -105,7 +105,10 @@ pub struct Layer {
 /// the branch up, the first child by name where a layer has several. A branch in no stack is a
 /// stack of one, on the base.
 pub fn layers(path: &Path, dir: &Path, branch: &str, base: &str) -> Result<Vec<Layer>, String> {
-    let parents = read(path)?.parents;
+    walk(&read(path)?.parents, branch, base, |args| Ok(git(dir, args).unwrap_or_default()))
+}
+
+fn walk(parents: &BTreeMap<String, String>, branch: &str, base: &str, ask: impl Fn(&[&str]) -> Result<String, String>) -> Result<Vec<Layer>, String> {
     let mut bottom = branch.to_string();
     let mut walked = BTreeSet::from([bottom.clone()]);
     while let Some(p) = parents.get(&bottom).filter(|p| *p != base && !p.is_empty()) {
@@ -127,20 +130,19 @@ pub fn layers(path: &Path, dir: &Path, branch: &str, base: &str) -> Result<Vec<L
         todo.extend(parents.iter().filter(|(above, on)| **on == b && !seen.contains(*above)).map(|(above, _)| above.clone()).rev());
         ordered.push(b);
     }
-    let heads: BTreeMap<String, String> = git(dir, &["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"])
-        .unwrap_or_default()
+    let heads: BTreeMap<String, String> = ask(&["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"])?
         .lines()
         .filter_map(|l| l.split_once(' ').map(|(n, s)| (n.to_string(), s.to_string())))
         .collect();
     let merged: BTreeSet<String> = match base {
         "" => BTreeSet::new(),
-        b => git(dir, &["branch", "--format=%(refname:short)", "--merged", b]).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
+        b => ask(&["branch", "--format=%(refname:short)", "--merged", b])?.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
     };
     let mut out = vec![];
     for name in ordered.into_iter().filter(|n| heads.contains_key(n)) {
         let parent = parents.get(&name).filter(|p| !p.is_empty()).cloned().unwrap_or_else(|| base.to_string());
         let (behind, ahead) = match heads.contains_key(&parent) || parent == base {
-            true => behind_ahead(dir, &parent, &name),
+            true => behind_ahead(&ask(&["rev-list", "--left-right", "--count", &format!("{parent}...{name}")])?),
             false => (0, 0),
         };
         let landed = !base.is_empty() && merged.contains(&name);
@@ -159,10 +161,52 @@ pub fn layers(path: &Path, dir: &Path, branch: &str, base: &str) -> Result<Vec<L
 }
 
 /// The commits `head` lacks of `base`, and those it has that `base` has not; none when git cannot say.
-fn behind_ahead(dir: &Path, base: &str, head: &str) -> (u32, u32) {
-    let out = git(dir, &["rev-list", "--left-right", "--count", &format!("{base}...{head}")]).unwrap_or_default();
+fn behind_ahead(out: &str) -> (u32, u32) {
     let mut n = out.split_whitespace().map(|w| w.parse().unwrap_or(0));
     (n.next().unwrap_or(0), n.next().unwrap_or(0))
+}
+
+#[derive(Debug, Serialize)]
+pub struct SidebarLayer {
+    pub position: usize,
+    pub branch: String,
+    pub parent: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<bool>,
+}
+
+/// A project's recorded stacks, including layers without a checkout. Don't wake git for an ordinary project.
+pub fn stacks(dir: &Path) -> Result<Vec<Vec<SidebarLayer>>, String> {
+    let file = dir.join(".git/mallee/stack.json");
+    if !file.is_file() { return Ok(vec![]); }
+    let parents = read(&file)?.parents;
+    if parents.is_empty() { return Ok(vec![]); }
+    let repo = Repo::open(dir)?;
+    let base = repo.base();
+    let trees = repo.listed()?;
+    let mut stacks = vec![];
+    let mut seen = BTreeSet::new();
+    for branch in parents.keys() {
+        if seen.contains(branch) || branch == &base { continue; }
+        let layers = walk(&parents, branch, &base, |args| {
+            let out = std::process::Command::new("git").current_dir(dir).args(args)
+                .env("GIT_NO_LAZY_FETCH", "1").env("GIT_OPTIONAL_LOCKS", "0")
+                .stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+            if !out.status.success() { return Err("Couldn't read the local branches.".into()); }
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        })?;
+        if layers.is_empty() { continue; }
+        let names: BTreeSet<_> = layers.iter().map(|l| l.branch.clone()).collect();
+        stacks.push(layers.into_iter().enumerate().map(|(i, layer)| {
+            seen.insert(layer.branch.clone());
+            let worktree = trees.iter().find(|t| t.branch.as_ref() == Some(&layer.branch)).map(|t| t.path.clone());
+            let behind = (layer.parent == base || names.contains(&layer.parent)).then_some(layer.needs_restack || layer.base_moved);
+            SidebarLayer { position: i + 1, branch: layer.branch, parent: layer.parent, worktree, behind }
+        }).collect());
+    }
+    Ok(stacks)
 }
 
 fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> bool {
