@@ -457,6 +457,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 
 pub struct Attachment {
     pub(crate) tab: String,
+    _checkout: Option<std::fs::File>,
     master: Box<dyn MasterPty + Send>,
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     output: Receiver<Vec<u8>>,
@@ -485,10 +486,10 @@ pub fn attach_command(cwd: &Path, tab: &str) -> Result<CommandBuilder, String> {
 
 impl Attachment {
     pub fn open(cwd: &Path, tab: &str, cols: u16, rows: u16) -> Result<Self, String> {
-        Self::spawn(attach_command(cwd, tab)?, tab, cols, rows)
+        Self::spawn(attach_command(cwd, tab)?, tab, cols, rows, None)
     }
 
-    pub(crate) fn spawn(c: CommandBuilder, tab: &str, cols: u16, rows: u16) -> Result<Self, String> {
+    pub(crate) fn spawn(c: CommandBuilder, tab: &str, cols: u16, rows: u16, checkout: Option<std::fs::File>) -> Result<Self, String> {
         let pair = native_pty_system()
             .openpty(size(cols, rows))
             .map_err(|e| e.to_string())?;
@@ -514,6 +515,7 @@ impl Attachment {
         });
         Ok(Self {
             tab: tab.into(),
+            _checkout: checkout,
             master: pair.master,
             child: Some(child),
             keys,

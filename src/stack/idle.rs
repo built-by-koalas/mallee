@@ -1,6 +1,19 @@
 use crate::{acts, alone, mux, sub, switching};
 use std::{fs::File, path::{Path, PathBuf}};
 
+// A new pane is missing from the input locks until it is published. An attached
+// agent terminal can also send input directly for as long as it stays open.
+pub(crate) fn opening(cwd: &str) -> Result<Option<File>, String> {
+    let path = mallee_branches::resolved(Path::new(cwd));
+    let Some(dir) = path.ancestors().find(|p| p.join(".git").exists()) else { return Ok(None) };
+    let file = File::open(dir).map_err(|e| e.to_string())?;
+    file.try_lock_shared().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => "The checkout is changing. Wait for it to finish and try again.".into(),
+        std::fs::TryLockError::Error(e) => e.to_string(),
+    })?;
+    Ok(Some(file))
+}
+
 fn here(p: &mux::Pane, dir: &Path, trees: &[(PathBuf, String)]) -> bool {
     if !p.machine.is_empty() || p.alive == Some(false) { return false; }
     if p.folder().is_empty() { return p.in_directory(&dir.to_string_lossy()); }
@@ -12,7 +25,12 @@ fn here(p: &mux::Pane, dir: &Path, trees: &[(PathBuf, String)]) -> bool {
 pub(super) fn hold(repo: &mallee_branches::Repo, dir: &Path) -> Result<Vec<File>, String> {
     let trees = repo.checkout_names()?;
     if !trees.iter().any(|(path, _)| path == dir) { return Err("The worktree changed. Check it and try again.".into()); }
-    let mut locks = Vec::new();
+    let checkout = File::open(dir).map_err(|e| e.to_string())?;
+    checkout.try_lock().map_err(|e| match e {
+        std::fs::TryLockError::WouldBlock => "Wait for the agent to start or close its Terminal before changing this worktree.".into(),
+        std::fs::TryLockError::Error(e) => e.to_string(),
+    })?;
+    let mut locks = vec![checkout];
     for p in mux::try_all_panes()?.into_iter().filter(|p| here(p, dir, &trees)) {
         locks.push(mux::input_known(&p.id)?);
         switching::may_go(&p.id)?;

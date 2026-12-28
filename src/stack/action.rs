@@ -40,14 +40,16 @@ pub(crate) fn action(root: &str, params: &serde_json::Value) -> Result<String, S
     let request: Request = serde_json::from_value(params.clone()).map_err(|_| "Choose a layer in this project.")?;
     let Request { checkout, branch, layers, action } = request;
     let root_path = Path::new(root);
+    // Shared with sub::worktree. Read even the repository settings under the lock.
+    let common = mallee_branches::common_dir(root_path).ok_or(CHANGED)?;
+    let _turn = crate::files::turn(&common.join("mallee/places/turn"))?;
+    let repo = Repo::open(root_path)?;
+    if repo.common != mallee_branches::resolved(&common) { return Err(CHANGED.into()); }
     // Missing objects in partial clones can trigger a network fetch during checkout.
     let config = super::git(root_path, &["config", "--name-only", "--list"])?;
     if config.lines().any(|k| k == "extensions.partialclone" || k.starts_with("remote.") && (k.ends_with(".promisor") || k.ends_with(".partialclonefilter"))) {
         return Err("Use a full local checkout for stack changes. Nothing changed.".into());
     }
-    let repo = Repo::open(root_path)?;
-    // Shared with sub::worktree, including when a second window uses another checkout.
-    let _turn = crate::files::turn(&repo.common.join("mallee/places/turn"))?;
     let checkouts = crate::session::project_checkouts(root);
     if !checkouts.iter().any(|(path, b)| Path::new(path) == checkout && b == &branch) {
         return Err(CHANGED.into());
@@ -148,6 +150,25 @@ mod tests {
             action(root, &insert).unwrap();
             assert_eq!(g(&["branch", "--show-current"]), "three");
             assert_eq!(action(root, &insert).unwrap_err(), CHANGED);
+        });
+    }
+
+    #[test]
+    fn a_start_excludes_a_switch_and_a_switch_excludes_a_start() {
+        with_shop(|root, request| {
+            let path = Path::new(root);
+            let sub = path.join("code");
+            std::fs::create_dir(&sub).unwrap();
+            let first = idle::opening(sub.to_str().unwrap()).unwrap().unwrap();
+            let second = idle::opening(root).unwrap().unwrap();
+            let r = request();
+            drop(first);
+            assert!(action(root, &r).unwrap_err().contains("agent"));
+            drop(second);
+            let hold = idle::hold(&Repo::open(path).unwrap(), path).unwrap();
+            assert!(idle::opening(sub.to_str().unwrap()).is_err());
+            drop(hold);
+            action(root, &r).unwrap();
         });
     }
 
