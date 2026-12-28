@@ -553,7 +553,9 @@ fn threads(sources: &Sources, heads: Vec<ConversationHead>, host: &str, current:
         let title = if koala { koala::title(&h.conv.asked) }
             else if let Some(p) = pane.filter(|p| !p.parent.is_empty() && !p.task.is_empty()) { koala::short(&p.task) }
             else if let Some(short) = pane.filter(|p| h.title() == p.task).and_then(mux::Pane::left_over_row) { short }
-            else { koala::short(work_name(h.title()).unwrap_or("")) };
+            else if let Some(name) = work_name(h.title()) { koala::short(name) }
+            else if let Some(p) = pane.filter(|p| machine.is_empty() && crate::wired::is(&p.id)) { koala::short(&mux::tagged(&p.id, "first_title")) }
+            else { String::new() };
         let row = Row {
             thread, parent: None,
             machine: if machine.is_empty() { host.into() } else { machine.into() },
@@ -879,6 +881,23 @@ mod tests {
         assert_eq!(home.links[0].offline_since, Some(since));
         home.hear(News::There("box".into(), Word::Up(channel().0, "fedora".into())));
         assert_eq!(home.links[0].offline_since, None);
+    }
+
+    #[test]
+    fn a_thread_without_a_transcript_uses_only_its_first_delivered_message_for_a_title() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        crate::wired::open(&id, &[]).unwrap();
+        let mut p = pane(&id, "/src/shop", "idle");
+        let title = |p: &Pane, saved| list(&sources(vec![p.clone()]), saved, 100, &mut Seen::default()).remove(0).title;
+        crate::wired::note_said(&dir, "A follow-up on a resumed stream");
+        assert_eq!(title(&p, vec![]), "New thread");
+        mux::tag(&id, "first_title", "Count the pears");
+        crate::wired::note_said(&dir, "And the figs?");
+        assert_eq!(title(&p, vec![]), "Count the pears");
+        assert_eq!(title(&p, vec![saved(&p.agent_session, &p.cwd, 100)]), format!("Do {}", p.agent_session));
+        p.name = "Inventory".into();
+        assert_eq!(title(&p, vec![]), "Inventory");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

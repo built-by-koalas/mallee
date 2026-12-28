@@ -191,6 +191,11 @@ pub fn start(new: Start, typed: &std::cell::Cell<bool>) -> (Option<String>, Resu
         s.say(&new.words);
         finish(&mut s)
     })();
+    // A protocol thread may never get a local transcript. Only a confirmed new start names it.
+    if result.is_ok() && crate::wired::is(&id) {
+        let title = crate::readers::title(&new.words);
+        mux::tag(&id, "first_title", crate::compose::title(crate::plan::title(&title)));
+    }
     mux::release(&id);
     (Some(id), result)
 }
