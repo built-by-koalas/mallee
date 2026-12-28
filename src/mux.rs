@@ -35,6 +35,8 @@ pub struct Pane {
     /// Live sub metadata. The pane id remains the target for all operations.
     pub name: String,
     pub task: String,
+    /// A longer first line for display only. A task's identity still uses `task`.
+    pub task_title: String,
     pub from: String,
     pub branch: String,
     /// the mallee following it (its process id), "" for none
@@ -643,7 +645,7 @@ fn wired_panes(keys: &[&str]) -> Vec<mallee_mux::Pane> {
 pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result<Vec<Pane>, String> {
     let mux = under();
     // Keep task last: a headline may itself contain a tab.
-    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "turn", "model_at", "moving", "task"].map(key);
+    let names = ["agent", "conv", "state", "parent", "follower", "session", "space", "worktree", "started", "machine", "since", "model", "effort", "name", "branch", "from", "stream", "ssh", "factory", "own", "turn", "model_at", "moving", "task_title", "task"].map(key);
     let keys: Vec<&str> = names.iter().map(String::as_str).collect();
     // mallee's are labelled mallee=1; tmux's are every pane (its panes from before, and mallee's
     // agents' windows, carry no such label), and cheap to list
@@ -704,7 +706,8 @@ pub(crate) fn listed(session: Option<&str>, replacement: Option<&str>) -> Result
                 limit: String::new(),
                 model_at: l(21).parse().unwrap_or(0),
                 moving: l(22),
-                task: if lost { tagged(&p.id, "task") } else { l(23) },
+                task_title: if lost { String::new() } else { l(23) },
+                task: if lost { tagged(&p.id, "task") } else { l(24) },
                 follower: l(4),
                 agent_session: terminal.as_ref().map_or_else(|| l(5), |sh| sh.session.clone()),
                 terminal,
@@ -738,6 +741,11 @@ impl Pane {
 /// Labels a terminal: its `key` is `value`.
 pub fn tag(pane: &str, k: &str, value: &str) {
     if wired::is(pane) { return wired::label(pane, &key(k), value); }
+    if k == "task_title" && under() == Mux::Tmux {
+        // Keep the extra words out of the process list.
+        if tmux::label_words(pane, &key(k), value).is_err() { untag(pane, k); }
+        return;
+    }
     under().label(pane, &key(k), value)
 }
 

@@ -323,6 +323,21 @@ fn headline(task: &str) -> String {
     task.lines().next().unwrap_or("").chars().take(80).collect()
 }
 
+// Keep the matching key exactly as it was. The same helper can take two
+// different tasks with that prefix, so give its row the current words here.
+fn task_labels(task: &str) -> (String, String) {
+    let head = headline(task);
+    let line = task.lines().next().unwrap_or("");
+    let title = if line.len() > head.len() { readers::one_line(line) } else { String::new() };
+    (head, title)
+}
+
+fn retask(p: &mux::Pane, task: &str) {
+    let (head, title) = task_labels(task);
+    if !title.is_empty() || !p.task_title.is_empty() { mux::tag(&p.id, "task_title", &title); }
+    mux::tag(&p.id, "task", &head);
+}
+
 /// Pin a legacy alias before replacing the task it was derived from.
 fn pin(p: &mux::Pane) -> Result<(), String> {
     if tag(&p.id, "name").is_empty() {
@@ -335,7 +350,7 @@ fn pin(p: &mux::Pane) -> Result<(), String> {
 fn assign(p: &mux::Pane, task: &str) -> Result<(), String> {
     pin(p)?;
     mux::untag(&p.id, "task_head");
-    mux::tag(&p.id, "task", &headline(task));
+    retask(p, task);
     Ok(())
 }
 
@@ -468,7 +483,7 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
             if key == "boards" && value != assigned { return Err("the task board changed during the switch, try again".into()); }
             if !value.is_empty() { mux::tag(new, key, &value); }
         }
-        for (k, v) in [("space", p.session.as_str()), ("worktree", &p.worktree), ("branch", &p.branch), ("task", &p.task), ("model", model)] {
+        for (k, v) in [("space", p.session.as_str()), ("worktree", &p.worktree), ("branch", &p.branch), ("task", &p.task), ("task_title", &p.task_title), ("model", model)] {
             if !v.is_empty() { mux::tag(new, k, v); }
         }
         mux::tag(new, "since", &now().to_string());
@@ -838,7 +853,7 @@ fn mode_to_keep(agent: &str, said: Option<&str>, started: &str) -> Result<String
 }
 
 /// What goes along as a thread moves between its protocol and a terminal of its own.
-const MOVES: [&str; 14] = ["task", "since", "model", "effort", "mode", "worktree", "base", "ssh", "machine", "branch", "forked", "sent", "boards", "replied"];
+const MOVES: [&str; 15] = ["task", "task_title", "since", "model", "effort", "mode", "worktree", "base", "ssh", "machine", "branch", "forked", "sent", "boards", "replied"];
 
 fn moved(from: &str) -> Vec<(&'static str, String)> {
     MOVES.iter().map(|k| (*k, mux::tagged(from, k))).filter(|(_, v)| !v.is_empty()).collect()
@@ -2173,7 +2188,7 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
             tell_with_input(&p, &message, by, input)?;
             by.went(&p.id);
             mux::tag(&p.id, "task_head", revision.as_deref().unwrap_or_default());
-            mux::tag(&p.id, "task", &headline(&task));
+            retask(&p, &task);
             let _ = writeln!(out, "Reuse {} · {}", p.name, rank.reason());
             let _ = writeln!(out, "{} {} was idle and took the task (its thread goes on; --new starts another); mallee sub wait {} for its reply", p.name, agent, p.name);
             return Ok(out);
@@ -2215,7 +2230,7 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
     // a thread carried on: the agent's own fork of it where it has one (and the thread is here), else
     // the thread said to it with the task
     let (mut then, mut forked) = (Vec::new(), String::new());
-    let mut shown = headline(&task);
+    let (mut shown, mut title) = task_labels(&task);
     // Keep the person's words before a brief, history or startup rules can be added.
     let opening = (wired && !resume && task != shown).then(|| task.clone());
     if !from.is_empty() {
@@ -2227,7 +2242,7 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
                 crate::threads::find(&fetched, &from)?
             }
         };
-        if resume && !c.asked.is_empty() { shown = headline(&c.asked); }
+        if resume && !c.asked.is_empty() { (shown, title) = task_labels(&c.asked); }
         forked = c.id.clone();
         let how = if summary {
             let turns = readers::Follower::new(c.clone()).changes();
@@ -2394,6 +2409,7 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
         }
         if independent || compare { mux::tag(&pane, "isolated", "1"); }
         if let Some(head) = &revision { mux::tag(&pane, "task_head", head); }
+        if !title.is_empty() { mux::tag(&pane, "task_title", &title); }
         for (k, v) in [("task", shown), ("since", now().to_string()), ("model", model.clone()), ("effort", effort.clone()), ("mode", mode.clone()), ("own", own.clone()), ("forked", forked), ("press", press)] {
             mux::tag(&pane, k, &v);
         }
@@ -3792,6 +3808,32 @@ fn carried_on(thread: &str, task: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_task_words_keep_the_short_match_key_and_one_display_line() {
+        let key = format!("{}\tcal", "é".repeat(76));
+        assert_eq!(task_labels(&key), (key.clone(), String::new()));
+        let (head, title) = task_labels(&format!("{key}culate the receipt\nDo not show this line"));
+        assert_eq!(head, key);
+        assert_eq!(title, format!("{} calculate the receipt", "é".repeat(76)));
+        assert_eq!(task_labels(&"梨".repeat(201)).1, format!("{}…", "梨".repeat(200)));
+    }
+
+    #[test]
+    fn reusing_a_helper_replaces_the_title_even_with_the_same_task_prefix() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        crate::wired::open(&id, &[]).unwrap();
+        let key = "Pear ".repeat(16);
+        let mut p = mux::Pane { id, ..Default::default() };
+        for ending in ["total", "discount", ""] {
+            let task = format!("{key}{ending}");
+            retask(&p, &task);
+            assert_eq!(tag(&p.id, "task"), key);
+            p.task_title = tag(&p.id, "task_title");
+            assert_eq!(p.task_title, if ending.is_empty() { String::new() } else { task });
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn short_report_keeps_blockers_and_bounds_a_long_line() {
         let said = format!("Partial result\nworking\nBlocked on approval\nTests failed\n{}\n\nA\nB\nC\nD", "ø".repeat(900));
