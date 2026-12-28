@@ -491,10 +491,10 @@ fn settings_of(v: &Value) -> Vec<Setting> {
 /// The setting that is the older `modes`, changed by its own call.
 const MODES: &str = "session/set_mode";
 
-fn model_and_effort(s: &Start) -> [(Kind, &str); 2] {
-    let (mut model, mut effort) = (s.model.as_str(), s.effort.as_str());
+/// Split a policy-approved model into the settings sent at startup and on a live switch.
+pub fn model_and_effort<'a>(agent: &str, mut model: &'a str, mut effort: &'a str) -> [(Kind, &'a str); 2] {
     // Agy combines these for the CLI and policy, but ACP sets thought_level separately.
-    if s.agent == "agy" && let Some((base, level)) = crate::agents::split_agy_effort(model) {
+    if agent == "agy" && let Some((base, level)) = crate::agents::split_agy_effort(model) {
         model = base;
         if effort.is_empty() { effort = level; }
     }
@@ -520,7 +520,13 @@ fn set_raw(dir: &Path, setting: &str, value: &str) -> Result<(), String> {
     if setting == MODES {
         return call(dir, MODES, json!({"sessionId": session, "modeId": value})).map(drop);
     }
-    call(dir, "session/set_config_option", json!({"sessionId": session, "configId": setting, "value": value}))?;
+    let reply = call(dir, "session/set_config_option", json!({"sessionId": session, "configId": setting, "value": value}))?;
+    if let Some(now) = reply["configOptions"].as_array().into_iter().flatten()
+        .find(|c| c["id"] == setting).and_then(|c| c["currentValue"].as_str())
+        && now != value
+    {
+        return Err(format!("{setting} is still {} after requesting {value}", clean(now, 100)));
+    }
     Ok(())
 }
 
@@ -644,7 +650,7 @@ fn begin(acp: &Acp, s: &Start) -> Result<(), String> {
     keep(dir, "mode.id", &seen(dir).mode_now(dir))?;
     // grok takes these on its line
     if s.agent != "grok" {
-        for (kind, value) in model_and_effort(s) {
+        for (kind, value) in model_and_effort(&s.agent, &s.model, &s.effort) {
             if !value.is_empty() { choose(dir, acp, kind, value)?; }
         }
     }

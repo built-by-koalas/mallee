@@ -11,6 +11,7 @@
 //! is allowed without the person: an answer goes to one open request, once; what is unknown is refused.
 
 mod acp;
+pub use acp::model_and_effort;
 mod claude;
 pub mod codex;
 

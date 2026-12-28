@@ -910,7 +910,12 @@ pub fn choose(pane: &str, s: Switch) -> Result<Option<Job>, NotSwitched> {
     // over a protocol nothing is typed or started again: set there, it holds from the next turn
     if crate::wired::is(pane) {
         if !s.agent.is_empty() { return Err(NotSwitched::Unsupported("Not switched: this thread can't be handed to another agent yet.".into())); }
-        crate::wired::set_model(pane, &s.model, &s.effort).map_err(|e| NotSwitched::Unsupported(format!("Not switched: {e}")))?;
+        let agent = crate::wired::labelled(pane, "mallee_agent");
+        crate::models::may_switch(&agent, &s.model, &s.effort, Some(&s.was.0)).map_err(NotSwitched::NotOffered)?;
+        crate::wired::set_model(pane, &s.model, &s.effort).map_err(|e| match e {
+            crate::wired::SetError::Unchanged(why) => NotSwitched::Unsupported(format!("Not switched: {why}")),
+            crate::wired::SetError::ModelOnly { why, .. } => NotSwitched::Failed(why),
+        })?;
         return Ok(None);
     }
     may_type(pane, None).map_err(|e| if e == CUT { NotSwitched::Unsupported(e) } else { NotSwitched::Busy(e) })?;
