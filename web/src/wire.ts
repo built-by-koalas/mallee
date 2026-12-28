@@ -93,6 +93,8 @@ export type SideRow = {
   hidden:boolean; address:string|null; pinned: boolean; folded: boolean; state: SideState | null;
   /** Previous thread address for a confirmed move. Its source row stays visible while it has unsent words. */
   moved_from?: ThreadId; unsent?: true;
+  /** A local project in the saved recent list, not just discovered from history. */
+  saved?: true;
 };
 export type RowState = "asks" | "working" | "unread" | "failed" | "idle";
 
@@ -370,7 +372,7 @@ export interface LayoutTold { new_layout?: boolean; notices?:{asks:boolean; fail
 /** One line of the stream. An event with another name is passed over. */
 export type FromServer =
   /** first, on each connection: `stream` goes with everything the page sends */
-  | { event: "hello"; stacks?: boolean; stack_action?: boolean; stream: string; host: string; version: string; os: "mac" | "linux"; /** of tui.toml, what the page follows too */ layout?: LayoutTold }
+  | { event: "hello"; stacks?: boolean; stack_action?: boolean; worktree_name?: boolean; forget_project?: boolean; stream: string; host: string; version: string; os: "mac" | "linux"; /** of tui.toml, what the page follows too */ layout?: LayoutTold }
   /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer in it: that says nothing
    *  of the thread, which can be open here. `machines`, whole each time and this computer first, says how many aren't in it,
    *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
@@ -596,6 +598,7 @@ export type CodexHook = {
 
 export interface Calls extends FindCalls, StopCalls, BackCalls {
   stacks: {params:{machine:string;project:string};result:{position:number;branch:string;parent:string;tip?:string;parent_tip?:string;worktree?:string;open_elsewhere?:boolean;behind?:boolean}[][]};
+  worktree_name: {params:{machine:string;project:string;text:string};result:{branch:string;name:string}};
   stack_action: {params:{machine:string;project:string;checkout:string;branch:string;layers:{branch:string;parent:string;tip:string;parent_tip:string}[];action:{op:"switch";target:string}|{op:"restack"}|{op:"new";name:string;insert:boolean}};result:string};
   codex_hooks: {params:CodexHookScope;result:CodexHook[]};
   codex_hook_approve: {params:CodexHookScope & {hook:Pick<CodexHook,"key"|"currentHash">};result:CodexHook[]};
@@ -632,7 +635,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   tasks: { params: { checkout:string }; result: BoardTask[] };
   task: { params: { checkout:string; action:BoardEdit }; result: true };
   side: { params: { group?: SideGroup }; result: SideRow[] };
-  side_set: { params: { group?: SideGroup; fold?: [string, boolean] } | { forget_missing: string }; result: true };
+  side_set: { params: { group?: SideGroup; fold?: [string, boolean] } | { forget_missing: string } | { forget_project: string }; result: true };
   terminals: { params: ({thread:ThreadId}|{checkout:string}) & {op:"list"}; result: TerminalTab[] };
   agent_ready: { params: { thread: ThreadId; target: Target }; result: boolean };
   terminal_tab: { params: ({thread:ThreadId}|{checkout:string}) & ({op:"create"} | {op:"restart";tab:string} | {op:"end"; tab:string} | {op:"close"; tab:string; sure:boolean}); result: TerminalTab[] };

@@ -33,20 +33,26 @@ fn stem(task: &str, branch: &str, agent: &str) -> String {
 }
 
 pub(crate) fn slug(source: &str) -> String {
+    slug_words(source, LIMIT, &[])
+}
+
+pub(crate) fn slug_words(source: &str, limit: usize, skip: &[&str]) -> String {
     // A common assignment starts "You are the lead on GitHub issue #41 …".
     if let Some((_, issue)) = source.split_once("issue #") {
         let number: String = issue.chars().take_while(char::is_ascii_digit).take(10).collect();
         if !number.is_empty() { return format!("issue-{number}"); }
     }
     let mut base = String::new();
-    for word in source.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).take(3) {
+    let words = source.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty())
+        .filter(|w| !skip.iter().any(|s| w.eq_ignore_ascii_case(s)));
+    for word in words.take(3) {
         if base.is_empty() {
             if !word.as_bytes()[0].is_ascii_alphabetic() { continue; }
         } else {
-            if base.len() + 1 + word.len() > LIMIT { break; }
+            if base.len() + 1 + word.len() > limit { break; }
             base.push('-');
         }
-        base.push_str(&word[..word.len().min(LIMIT)].to_ascii_lowercase());
+        base.push_str(&word[..word.len().min(limit)].to_ascii_lowercase());
     }
     base
 }
