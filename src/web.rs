@@ -1517,6 +1517,9 @@ impl Server {
         if let Some((words, why, sure)) = unsaid {
             if self.words.leaves(&next, &json!({}), key, &words, stream, &|_| Ok(())).is_err() { return maybe(); }
             if sure { let _ = self.words.failed(&next, key, &why); }
+        } else {
+            // The echo will only appear in the new thread.
+            let _ = self.words.sent_elsewhere(thread, &next, key);
         }
         json!({"result": {"through": p["seen"].as_u64().unwrap_or(0), "thread": next}})
     }
@@ -2033,6 +2036,35 @@ mod tests {
         }
         let kept = server.act(&Ask { stream: "one".into(), method: "kept".into(), params: json!({"thread": "claude:one"}), key: None }, "");
         assert_eq!(kept, json!({"result": {"draft": "", "queue": [], "sent": []}}));
+    }
+
+    #[test]
+    fn only_an_acknowledged_handoff_leaves_the_previous_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path());
+        let (old, new) = ("@shop/pane:7:%1", "@shop/codex:c2");
+        let p = json!({"with": {"agent": "codex", "model": "two", "effort": "low"}, "seen": 4});
+        let kept = |thread: &str| server.words.asked("kept", &json!({"thread": thread}), "", "", &|_| Ok(())).unwrap().unwrap();
+        let send = |key: &str, next: &str, unsaid: Value| {
+            assert_eq!(server.words.leaves(old, &p, key, "Check the cart", "", &|_| Ok(())), Ok(None));
+            let told = server.hands_over(old, &p, key, "Check the cart", "", || json!({"result": {"id": key, "thread": next, "unsaid": unsaid}}));
+            assert_eq!(told["result"]["thread"], next);
+            server.words.heard(old, key, &told, false).unwrap();
+        };
+        send("same-pane", old, Value::Null);
+        send("uncertain", new, json!(["Check the cart", "No answer", false]));
+        send("not-taken", new, json!(["Check the cart", "Refused", true]));
+        server.words.asked("draft", &json!({"thread": old, "text": "Keep this draft"}), "", "", &|_| Ok(())).unwrap().unwrap();
+        server.words.adds(old, &added::Added { id: "abcdef123456".into(), name: "cart.txt".into(), ..Default::default() }, &|_| Ok(())).unwrap();
+        let here = kept(old);
+        assert_eq!(here["sent"].as_array().unwrap().len(), 3);
+        send("taken-now", new, Value::Null);
+        assert_eq!(kept(old), here);
+        let there = kept(new);
+        assert_eq!(there["sent"].as_array().unwrap().len(), 2);
+        assert_eq!(there["sent"][0]["key"], "uncertain");
+        assert_eq!(there["sent"][1]["failed"], "Refused");
+        assert_eq!(server.words.leaves(old, &p, "taken-now", "Check the cart", "", &|_| Ok(())), Ok(Some(maybe())));
     }
 
     #[test]
