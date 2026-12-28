@@ -147,8 +147,17 @@ fn did(t: &readers::Turn) -> Part {
             detail,
         };
     }
+    // The tool request precedes permission. Only its result says what happened.
+    let what = match (t.text.strip_prefix("Ran "), t.status.as_str()) {
+        (Some(command), "rejected") => format!("Not run: {command}"),
+        (Some(command), "interrupted" | "stopped") => format!("Interrupted: {command}"),
+        (Some(command), "error" | "failed") => format!("Failed: {command}"),
+        (Some(command), "running") => format!("Running {command}"),
+        (Some(command), "" | "pending") => format!("Proposed command: {command}"),
+        _ => t.text.clone(),
+    };
     Part::Did {
-        what: t.text.clone(),
+        what,
         target: t.file.clone(),
         added: plus.min(u32::MAX as u64) as u32,
         removed: minus.min(u32::MAX as u64) as u32,
@@ -527,6 +536,29 @@ impl Backend {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_command_is_not_run_just_because_it_was_requested() {
+        for (status, label) in [
+            ("", "Proposed command: echo a"),
+            ("running", "Running echo a"),
+            ("rejected", "Not run: echo a"),
+            ("interrupted", "Interrupted: echo a"),
+            ("error", "Failed: echo a"),
+            ("ok", "Ran echo a"),
+        ] {
+            let turn = readers::Turn {
+                kind: "tool".into(),
+                text: "Ran echo a".into(),
+                note: "echo a\necho b".into(),
+                status: status.into(),
+                ..Default::default()
+            };
+            let Part::Did { what, detail, .. } = did(&turn) else { panic!() };
+            assert_eq!(what, label);
+            assert_eq!(detail, turn.note);
+        }
+    }
 
     #[test]
     fn only_confirmed_edits_count_as_changes() {
