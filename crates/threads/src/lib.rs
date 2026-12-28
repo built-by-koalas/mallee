@@ -498,7 +498,7 @@ pub fn tool(name: &str, input: &Value) -> String {
         "agent" | "task" | "spawn_subagent" => format!("Asked an agent: {}", short(s("description"))),
         "webfetch" | "web_fetch" | "fetch" => format!("Fetched {}", s("url")),
         "websearch" | "web_search" => format!("Searched the web for {}", short(s("query"))),
-        "todowrite" | "todo" => "Updated its to-do list".into(),
+        "todowrite" | "todo" | "update_plan" => "Updated its to-do list".into(),
         "skill" => format!("Used the skill {}", s("skill")),
         // a question put to you (claude's, agy's, grok's): its words; your answer is its output
         "askuserquestion" | "ask_question" | "askquestion" => {
@@ -541,6 +541,17 @@ impl Patch {
     }
 }
 
+/// Accept a whole snapshot only. A partial list could falsely look complete.
+pub fn todos(name: &str, input: &Value) -> Vec<turn::Todo> {
+    let key = match name.to_lowercase().as_str() {
+        "todowrite" | "todo" => "todos",
+        "update_plan" => "plan",
+        _ => return vec![],
+    };
+    let rows: Vec<turn::Todo> = serde::Deserialize::deserialize(&input[key]).unwrap_or_default();
+    if rows.iter().any(|r| r.text.trim().is_empty()) { vec![] } else { rows }
+}
+
 /// A tool call's turn: what it did in a line (tool), its name, the file it read, wrote or edited, and
 /// of a command run, the whole of it (note).
 pub(crate) fn tool_turn(name: &str, input: &Value, at: &str) -> Turn {
@@ -558,7 +569,7 @@ pub(crate) fn tool_turn(name: &str, input: &Value, at: &str) -> Turn {
         }
         _ => {}
     }
-    Turn { kind: "tool".into(), at: at.into(), text: tool(name, input), name: name.into(), file, note, described, folder, wrote: wrote(name, input), ..Default::default() }
+    Turn { kind: "tool".into(), at: at.into(), text: tool(name, input), name: name.into(), file, note, described, folder, wrote: wrote(name, input), todos: todos(name, input), ..Default::default() }
 }
 
 /// The lines an edit or a write put in: of each edit, its new text's lines the old text did not have.
@@ -2193,6 +2204,28 @@ mod homes_tests {
         ctx.output("c1999", "on time", "");
         let changed = ctx.changes(ctx.turns.len());
         assert_eq!(changed.iter().map(|t| (t.n, t.output.as_str())).collect::<Vec<_>>(), [(2001, "on time")]);
+    }
+
+    #[test]
+    fn todos_keep_the_item_status_but_never_request_approval() {
+        use crate::{Ctx, claude, codex, turn::TodoStatus};
+        use serde_json::json;
+        let mut ctx = Ctx::default();
+        let rows = json!({"todos":[{"content":"Count the cart","status":"completed","activeForm":"Counting"},{"content":"Check the price","status":"in_progress"}]});
+        claude::line(&json!({"type":"assistant","timestamp":"t","message":{"id":"m","content":[{"type":"tool_use","id":"c","name":"TodoWrite","input":rows}]}}), &mut ctx);
+        let t = &ctx.turns[0];
+        assert!(t.plan.is_none());
+        assert_eq!(t.todos[0].text, "Count the cart");
+        assert_eq!(t.todos[0].status, TodoStatus::Completed);
+        assert_eq!(t.todos[1].status, TodoStatus::InProgress);
+        let mut ctx = Ctx::default();
+        let args = json!({"plan":[{"step":"Test","status":"pending"}]});
+        codex::line(&json!({"type":"response_item","payload":{"type":"function_call","name":"update_plan","call_id":"p","arguments":args.to_string()}}), &mut ctx);
+        codex::line(&json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"p","output":"Plan updated"}}), &mut ctx);
+        assert_eq!(ctx.turns[0].status, "ok");
+        assert_eq!(ctx.turns[0].todos[0].status, TodoStatus::Pending);
+        assert!(crate::todos("Bash", &rows).is_empty());
+        assert!(crate::todos("TodoWrite", &json!({"todos":[rows["todos"][0],{"content":"unknown"}]})).is_empty());
     }
 
     #[test]

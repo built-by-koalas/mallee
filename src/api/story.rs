@@ -80,6 +80,8 @@ pub enum Part {
         added: u32,
         removed: u32,
         detail: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        todos: Vec<readers::turn::Todo>,
     },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,6 +149,7 @@ fn did(t: &readers::Turn, open: bool) -> Part {
             added: 0,
             removed: 0,
             detail,
+            todos: vec![],
         };
     }
     // The tool request precedes permission. Only its result says what happened.
@@ -165,6 +168,7 @@ fn did(t: &readers::Turn, open: bool) -> Part {
         added: plus.min(u32::MAX as u64) as u32,
         removed: minus.min(u32::MAX as u64) as u32,
         detail,
+        todos: if t.status == "ok" { t.todos.clone() } else { vec![] },
     }
 }
 
@@ -545,6 +549,23 @@ impl Backend {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn todos_reach_the_story_only_after_a_successful_tool_result() {
+        let mut turn = readers::Turn {
+            todos: readers::todos("todo", &json!({"todos":[{"content":"Cart","status":"completed"}]})),
+            ..Default::default()
+        };
+        for status in ["", "running", "interrupted", "rejected", "error", "ok"] {
+            turn.status = status.into();
+            let data = serde_json::to_value(did(&turn, true)).unwrap();
+            if status == "ok" {
+                assert_eq!(data["data"]["todos"], json!([{"text":"Cart","status":"completed"}]));
+            } else {
+                assert!(data["data"].get("todos").is_none());
+            }
+        }
+    }
 
     #[test]
     fn a_command_is_not_run_just_because_it_was_requested() {

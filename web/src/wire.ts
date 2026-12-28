@@ -60,7 +60,7 @@ export type StoryOf = ({kind:"thread"} & ThreadKey) | {kind:"step";run:string;st
 export type StoryComment = {file:string;line:number;was:string;text:string};
 export type StoryPicture = {id:string;name:string;width:number;height:number;bytes:number};
 export type StoryAbout = {kind:"line";file:string;line:number} | {kind:"design";name:string;version:number;mark:string} | {kind:"note";name:string;line:number};
-export type StoryPart = {kind:"text"|"thought";data:string} | {kind:"did";data:{what:string;target:string;added:number;removed:number;detail:string}};
+export type StoryPart = {kind:"text"|"thought";data:string} | {kind:"did";data:{what:string;target:string;added:number;removed:number;detail:string;todos?:{text:string;status:"pending"|"in_progress"|"completed"|"cancelled"}[]}};
 export type StoryBody =
   | {kind:"you";text:string;about:StoryAbout|null;comments:StoryComment[];pictures:StoryPicture[]}
   | {kind:"agent";by:string;parts:StoryPart[];state:SideState;why:string|null}
