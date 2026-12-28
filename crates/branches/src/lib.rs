@@ -252,13 +252,18 @@ impl Config {
     }
 }
 
-/// Proof of a new branch and checkout created together, never an adopted one.
+/// A new branch at a verified commit, or an existing local branch still at its verified commit.
+#[derive(Clone, Copy)]
+pub enum AtTip<'a> { New(&'a str), Existing(&'a str) }
+
+/// Proof of a new checkout, never an adopted one.
 pub struct Fresh {
     home: PathBuf,
     root: PathBuf,
     path: PathBuf,
-    branch: String,
+    branch: Option<String>,
     head: String,
+    made_branch: bool,
 }
 
 impl Fresh {
@@ -268,15 +273,17 @@ impl Fresh {
         let repo = Repo::at(&self.root, self.home)?;
         let path = self.path.to_str().ok_or("The new folder's name changed.")?;
         let w = repo.resolve(path)?;
-        if w.path != self.path || w.main || w.branch.as_ref() != Some(&self.branch) || w.head != self.head
+        if w.path != self.path || w.main || w.branch != self.branch || w.head != self.head
             || !git(&self.path, &["status", "--porcelain", "--untracked-files=all", "--ignored"])?.is_empty() {
             return Err(format!("Kept {path} because it changed."));
         }
         repo.remove(path, false)?;
-        if repo.worktrees()?.iter().any(|w| w.branch.as_ref() == Some(&self.branch)) {
-            return Err(format!("Kept {} because it is checked out.", self.branch));
+        if !self.made_branch { return Ok(()); }
+        let Some(branch) = self.branch else { return Ok(()) };
+        if repo.worktrees()?.iter().any(|w| w.branch.as_ref() == Some(&branch)) {
+            return Err(format!("Kept {branch} because it is checked out."));
         }
-        git(&self.root, &["update-ref", "-d", &format!("refs/heads/{}", self.branch), &self.head]).map(drop)
+        git(&self.root, &["update-ref", "-d", &format!("refs/heads/{branch}"), &self.head]).map(drop)
     }
 }
 
@@ -359,7 +366,8 @@ impl Repo {
         Ok(self.listed()?.into_iter().map(|w| (w.path, w.branch.unwrap_or(w.name))).collect())
     }
 
-    fn listed(&self) -> Result<Vec<Worktree>, String> {
+    /// The checkout, attached branch and HEAD in one listing. Does not resolve bases.
+    pub fn listed(&self) -> Result<Vec<Worktree>, String> {
         let records = self.records()?;
         let mut list: Vec<Worktree> = vec![];
         let porcelain = self.said(&["worktree", "list", "--porcelain"])?;
@@ -418,16 +426,32 @@ impl Repo {
     /// config's base, else where the main checkout is; then readied as mallee readies one (the config's
 /// `clone` and `commit_times`; its `setup` is not run). A branch already in a worktree is that one.
     pub fn create(&self, branch: &str, from: Option<&str>, name: Option<&str>) -> Result<Record, String> {
-        self.make(branch, from, name, None)
+        self.make(branch, from, name, None, None)
     }
 
     pub fn fresh(&self, branch: &str, name: &str, made: &mut Option<Fresh>) -> Result<Record, String> {
         let base = self.config.base.as_ref().and_then(|b| git(&self.root, &["rev-parse", "--verify", &format!("{b}^{{commit}}")]).ok());
         let head = match base { Some(id) => id, None => git(&self.root, &["rev-parse", "HEAD"])? };
-        self.make(branch, Some(&head), Some(name), Some(made))
+        self.make(branch, Some(&head), Some(name), Some(made), None)
     }
 
-    fn make(&self, branch: &str, from: Option<&str>, name: Option<&str>, fresh: Option<&mut Option<Fresh>>) -> Result<Record, String> {
+    /// An unambiguous local branch, even when the repository silences ambiguity warnings.
+    pub fn at_tip(&self, branch: &str, tip: &str) -> bool {
+        git(&self.root, &["-c", "core.warnAmbiguousRefs=true", "for-each-ref", "--format=%(refname:short) %(objectname)", &format!("refs/heads/{branch}")])
+            .is_ok_and(|s| s == format!("{branch} {tip}"))
+    }
+
+    pub fn checked(&self, branch: &str, at: AtTip<'_>, name: &str, made: &mut Option<Fresh>) -> Result<Record, String> {
+        let (AtTip::New(tip) | AtTip::Existing(tip)) = at;
+        if !matches!(tip.len(), 40 | 64) || !tip.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("Choose a branch with a known commit.".into());
+        }
+        check_branch(branch)?;
+        let from = matches!(at, AtTip::New(_)).then_some(tip);
+        self.make(branch, from, Some(name), Some(made), Some(at))
+    }
+
+    fn make(&self, branch: &str, from: Option<&str>, name: Option<&str>, fresh: Option<&mut Option<Fresh>>, checked: Option<AtTip<'_>>) -> Result<Record, String> {
         at::here_only("new")?;
         if branch.is_empty() {
             return Err("a worktree needs a branch name".into());
@@ -440,7 +464,7 @@ impl Repo {
         let has = |b: &str| git(&self.root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).is_ok();
         let on_origin = |b: &str| git(&self.root, &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{b}")]).is_ok();
         let mut branch = branch.to_string();
-        if let Some(p) = &self.config.prefix
+        if !matches!(checked, Some(AtTip::Existing(_))) && let Some(p) = &self.config.prefix
             && !branch.starts_with(p.as_str())
             && !has(&branch)
             && !on_origin(&branch)
@@ -460,6 +484,12 @@ impl Repo {
             }
             return Ok(record);
         }
+        if let Some(AtTip::Existing(tip)) = checked && !self.at_tip(&branch, tip) {
+            return Err(format!("{branch} changed. Choose the layer again."));
+        }
+        if matches!(checked, Some(AtTip::New(_))) && (has(&branch) || git(&self.root, &["show-ref", "--verify", "--quiet", &format!("refs/tags/{branch}")]).is_ok()) {
+            return Err(format!("{branch} already exists — a new start needs a new branch"));
+        }
         let names_path = self.names_path();
         let names = self.names(&names_path);
         let at = |n: &str| PathBuf::from(format!("{}.{n}", self.root.display()));
@@ -475,7 +505,7 @@ impl Repo {
             None => names.allocate_for(|n| Some(at(n)).filter(|p| !p.exists()))?,
         };
         let path = at(&name);
-        let create = !has(&branch);
+        let create = !matches!(checked, Some(AtTip::Existing(_))) && !has(&branch);
         if from.is_some() && !create {
             let _ = names.release(&path);
             return Err(format!("{branch} already exists — a new start needs a new branch"));
@@ -484,23 +514,38 @@ impl Repo {
             .map(str::to_string)
             .or_else(|| (create && on_origin(&branch)).then(|| format!("origin/{branch}")))
             .or_else(|| self.config.base.clone().filter(|b| create && git(&self.root, &["rev-parse", b]).is_ok()));
-        let _ = git(&self.root, &["worktree", "prune"]);
+        if checked.is_none() { let _ = git(&self.root, &["worktree", "prune"]); }
         let p = path.to_string_lossy();
         let mut args = vec!["worktree", "add"];
-        match (create, &start) {
-            (true, Some(s)) => args.extend(["-b", &branch, &p, s]),
-            (true, None) => args.extend(["-b", &branch, &p]),
-            (false, _) => args.extend([&*p, &branch]),
+        // An explicit but missing branch passed to worktree add can be created
+        // from a remote. Attach only with switch --no-guess, never by that name here.
+        match (checked, create, &start) {
+            (Some(AtTip::Existing(tip)), _, _) => args.extend(["--detach", &p, tip]),
+            (_, true, Some(s)) => args.extend(["-b", &branch, &p, s]),
+            (_, true, None) => args.extend(["-b", &branch, &p]),
+            (_, false, _) => args.extend([&*p, &branch]),
         }
         if let Err(e) = git(&self.root, &args) {
             let _ = names.release(&path);
             return Err(e);
         }
         let record = Record::new(resolved(&path), &name);
-        if let (Some(receipt), Some(head)) = (fresh, from) {
-            *receipt = Some(Fresh { home: self.home.clone(), root: self.root.clone(), path: record.path.clone(), branch, head: head.into() });
-        }
+        let head = match checked { Some(AtTip::Existing(tip)) => Some(tip), _ => from };
+        let receipt = fresh.zip(head).map(|(slot, head)| slot.insert(Fresh {
+            home: self.home.clone(), root: self.root.clone(), path: record.path.clone(),
+            branch: create.then(|| branch.clone()), head: head.into(), made_branch: create,
+        }));
         records::put(&self.mallee_dir(), record.clone())?;
+        if let (Some(guard), Some(made)) = (checked, receipt) {
+            if matches!(guard, AtTip::Existing(_)) {
+                stack::switch(&record.path, &branch)?;
+                made.branch = Some(branch.clone());
+            }
+            if git(&record.path, &["symbolic-ref", "--quiet", "HEAD"])? != format!("refs/heads/{branch}")
+                || git(&record.path, &["rev-parse", "--verify", "HEAD"])? != made.head || !self.at_tip(&branch, &made.head) {
+                return Err(format!("{branch} changed. Choose the branch again."));
+            }
+        }
         prepare::prepare(&self.root, &record.path, &self.config.clone, self.config.commit_times).map_err(|e| format!("{name} created, but preparing it failed: {e}"))?;
         Ok(record)
     }

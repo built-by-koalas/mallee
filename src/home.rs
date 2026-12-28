@@ -754,6 +754,7 @@ mod tests {
             roots: vec!["/src/shop".into()],
             folders: [("/src/shop".into(), 0), ("/src/shop.cart".into(), 0)].into(),
             branches: [("/src/shop".into(), "main".into()), ("/src/shop.cart".into(), "fix-cart".into())].into(),
+            tips: Default::default(),
             unread: vec![("/src/shop".into(), "local:/src/shop#%1".into()), ("/src/shop".into(), "box:/srv/shop#%9".into())],
             home: "/agent".into(),
             states: panes.iter().map(|p| (p.id.clone(), sub::State::word(&p.state).unwrap_or(sub::State::Idle))).collect(),

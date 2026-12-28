@@ -2205,7 +2205,7 @@ fn start_inner(root: &str, rest: &[String], group: Option<names::Preparing>, rou
                 branch = full;
             }
         } else {
-            cwd = worktree(&repo, &branch, None)?;
+            cwd = worktree(&repo, &branch, None, None)?;
             branch = git(&cwd, &["branch", "--show-current"]);
             if branch.is_empty() { return Err(format!("No branch checked out in {cwd}")); }
             // Only a branch created for this sub may be removed when it stops.
@@ -2617,17 +2617,26 @@ fn start_of(repo: &mallee_branches::Repo, branch: &str) -> Result<String, String
 
 /// A worktree of its own for a thread the phone starts: on `branch`, or one named after its first words.
 pub(crate) fn new_worktree(root: &str, branch: Option<&str>, words: &str) -> Result<String, String> {
-    make_tree(root, branch, words, None)
+    make_tree(root, branch, words, None, None)
 }
 
 #[derive(Default)]
 pub(crate) struct StartedTree {
     pub tree: Option<mallee_branches::Fresh>,
     pub setup: Option<String>,
+    // Bridge the repository turn to the agent's own checkout lock at launch.
+    checkout: Option<std::fs::File>,
 }
 
-pub(crate) fn make_tree(root: &str, branch: Option<&str>, words: &str, fresh: Option<&mut StartedTree>) -> Result<String, String> {
-    let repo = mallee_branches::Repo::open(std::path::Path::new(root))?;
+pub(crate) fn make_tree(root: &str, branch: Option<&str>, words: &str, fresh: Option<&mut StartedTree>, guard: Option<&crate::start::Guard>) -> Result<String, String> {
+    let (repo, checked) = match guard {
+        Some(g) => {
+            let (repo, turn) = crate::stack::locked(root)?;
+            let source = g.check(root, &repo)?;
+            (repo, Some((source, turn)))
+        }
+        None => (mallee_branches::Repo::open(std::path::Path::new(root))?, None),
+    };
     let known = crate::branch::Names::load(&repo)?;
     let branch = match branch {
         Some(branch) => branch.to_owned(),
@@ -2641,19 +2650,27 @@ pub(crate) fn make_tree(root: &str, branch: Option<&str>, words: &str, fresh: Op
     if let Some(w) = repo.worktrees()?.into_iter().find(|w| w.branch.as_deref() == Some(&full)) {
         return Err(format!("{full} is already checked out as {}. Choose that worktree.", w.name));
     }
-    worktree(&repo, &branch, fresh).map_err(|e| e.trim_start_matches("mallee sub start: ").to_owned())
+    worktree(&repo, &branch, fresh, checked).map_err(|e| e.trim_start_matches("mallee sub start: ").to_owned())
 }
 
 /// A worktree of its own for a sub, on a new branch: made, recorded and readied (its setup run). Its path.
-fn worktree(repo: &mallee_branches::Repo, branch: &str, mut fresh: Option<&mut StartedTree>) -> Result<String, String> {
+fn worktree(repo: &mallee_branches::Repo, branch: &str, mut fresh: Option<&mut StartedTree>, checked: Option<(mallee_branches::AtTip<'_>, std::fs::File)>) -> Result<String, String> {
     // (one at a time from the folder's name to the folder: two at once would take the same)
-    let turn = crate::files::turn(&repo.common.join("mallee/places/turn"))?;
+    let (at, turn) = match checked {
+        Some((at, turn)) => (Some(at), turn),
+        None => (None, crate::files::turn(&repo.common.join("mallee/places/turn"))?),
+    };
     let place = crate::branch::next_place(repo)?.unwrap_or_else(|| crate::alone::worktree_name(branch));
-    let created = match fresh.as_deref_mut() {
-        Some(new) => repo.fresh(branch, &place, &mut new.tree),
-        None => repo.create(branch, None, Some(&place)),
+    let created = match (at, fresh.as_deref_mut()) {
+        (Some(at), Some(new)) => repo.checked(branch, at, &place, &mut new.tree),
+        (Some(_), None) => return Err("A checked start needs its own worktree.".into()),
+        (None, Some(new)) => repo.fresh(branch, &place, &mut new.tree),
+        (None, None) => repo.create(branch, None, Some(&place)),
     };
     let path = created.map(|r| r.path.to_string_lossy().into_owned()).map_err(|e| format!("mallee sub start: no worktree for {branch}: {e}"))?;
+    if at.is_some() && let Some(new) = fresh.as_deref_mut() {
+        new.checkout = crate::stack::opening(&path)?;
+    }
     drop(turn);
     // the repository's setup, run in a pane of the worktree's session
     if !repo.config.setup.is_empty() {
