@@ -1207,6 +1207,54 @@ fn desk_and_native_terminal_share_the_open_threads_tab() {
 }
 
 #[test]
+fn forget_project_keeps_files_and_stays_empty_until_reopened() {
+    use std::fs;
+    let (_tmp, root) = project();
+    let home = root.parent().unwrap();
+    let config = home.join("mallee");
+    fs::create_dir_all(&config).unwrap();
+    let file = config.join("projects");
+    let log = home.join(".claude/projects/shop/one.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let words = json!({"cwd":root}).to_string();
+    fs::write(&log, &words).unwrap();
+    fs::write(root.join("cart"), "keep").unwrap();
+    let mut client = Client::at(home, home);
+    let forget = json!({"op":"side_set","forget_project":root});
+    assert!(client.request(forget.clone()).get("error").is_some());
+    fs::write(config.join("tui.toml"), "new-layout = true\n").unwrap();
+    let listed = |c: &mut Client| c.call(json!({"op":"side","group":"project"}))
+        .as_array().unwrap().iter().find(|row| row["kind"] == "project" && row["project"] == json!(root))
+        .map(|row| row["saved"] == true);
+    assert_eq!(listed(&mut client), Some(false), "first use finds projects from history");
+    assert!(client.request(forget.clone()).get("error").is_some(), "not a saved entry");
+    let other = home.join("project-other");
+    fs::create_dir(&other).unwrap();
+    let saved = format!("{}\n{}\n", root.display(), other.display());
+    fs::write(&file, &saved).unwrap();
+    for request in [
+        json!({"op":"side_set","forget_project":root.join(".git")}),
+        json!({"op":"side_set","forget_project":root,"forget_missing":other}),
+        json!({"op":"side_set","forget_project":root,"group":"state"}),
+    ] {
+        assert!(client.request(request).get("error").is_some());
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+    client.call(forget.clone());
+    assert_eq!(fs::read_to_string(&file).unwrap(), format!("{}\n", other.display()));
+    assert!(client.request(forget).get("error").is_some());
+    client.call(json!({"op":"side_set","forget_project":other}));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    assert_eq!(listed(&mut client), None);
+    let mut again = Client::at(home, home);
+    assert_eq!(listed(&mut again), None);
+    mallee::alone::opened(&file, root.to_str().unwrap());
+    assert_eq!(listed(&mut again), Some(true));
+    assert_eq!(fs::read_to_string(root.join("cart")).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(log).unwrap(), words);
+}
+
+#[test]
 fn forget_missing_only_removes_the_selected_recent_project() {
     let (_tmp, root) = project();
     let home = root.parent().unwrap();

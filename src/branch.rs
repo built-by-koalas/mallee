@@ -32,6 +32,21 @@ impl Names {
     }
 
     pub fn exists(&self, name: &str) -> bool { self.existing.contains(name) }
+
+    /// A new checkout's short branch, before the configured prefix. Preview and creation
+    /// both check the local and origin names, including the prefix Git will see.
+    pub(crate) fn for_words(&self, text: &str) -> String {
+        const LIMIT: usize = 24;
+        const SKIP: [&str; 10] = ["the", "a", "on", "each", "to", "of", "and", "for", "with", "in"];
+        let mut base = crate::sub::names::slug_words(text, LIMIT, &SKIP);
+        if base.is_empty() { base.push_str("thread"); }
+        (1usize..).map(|n| {
+            if n == 1 { return base.clone(); }
+            let suffix = format!("-{n}");
+            let end = base.len().min(LIMIT - suffix.len());
+            format!("{}{suffix}", base[..end].trim_end_matches('-'))
+        }).find(|b| !self.exists(b) && !self.exists(&self.worktree(b))).expect("a free branch name")
+    }
 }
 
 /// Branches offered as "From" when creating a worktree, plus the index of `source`'s current branch.
@@ -177,6 +192,25 @@ pub fn set_prefix(dir: &Path, prefix: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_words_skip_fillers_and_number_collisions_within_the_limit() {
+        let mut names = Names { prefix: "feat/".into(), ..Names::default() };
+        let text = "Show the discount on each line";
+        assert_eq!(names.for_words(text), "show-discount-line");
+        assert_eq!(names.for_words("Work on issue #43 in cart"), "issue-43");
+        assert_eq!(crate::sub::names::slug(text), "show-the");
+        assert_eq!(names.for_words("A fix TO the end of the queue and back"), "fix-end-queue");
+        assert_eq!(names.for_words("in with each and for on the"), "thread");
+        names.existing.insert("show-discount-line".into());
+        names.existing.insert("feat/show-discount-line-2".into());
+        assert_eq!(names.worktree("show-discount-line"), "show-discount-line");
+        assert_eq!(names.worktree(&names.for_words(text)), "feat/show-discount-line-3");
+        let long = "abcdefghijklmnopqrstuvwxyz";
+        assert_eq!(names.for_words(long), &long[..24]);
+        names.existing.insert(long[..24].to_owned());
+        assert_eq!(names.for_words(long), "abcdefghijklmnopqrstuv-2");
+    }
 
     #[test]
     fn destination_path_uses_place_or_branch_and_from_branches_lists_base_then_checkouts() {

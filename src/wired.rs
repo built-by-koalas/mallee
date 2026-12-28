@@ -368,6 +368,8 @@ pub(crate) struct Heard {
     /// the reply being written, emptied as a turn ends
     pub writing: String,
     message_ended: bool,
+    /// Claude's last_said is only its final result. Codex and ACP return the whole turn.
+    final_only: bool,
     /// the tool it runs
     pub doing: String,
     step: String,
@@ -386,6 +388,7 @@ pub(crate) struct Heard {
     turn: usize,
     /// the context's fill and size, where it says them
     pub full: Option<(u64, u64)>,
+    pub mode: String,
     pub failed: Option<String>,
 }
 
@@ -402,6 +405,7 @@ impl Heard {
     pub fn hear(&mut self, pane: &str) -> bool {
         let dir = dir(pane);
         let driver = wire::at(&dir);
+        self.final_only = driver.name() == "claude";
         let (events, at) = driver.events(&dir, self.from);
         let news = at != self.from;
         self.from = at;
@@ -415,18 +419,22 @@ impl Heard {
                 }
                 if steer { continue; } // The same turn keeps its words and steps.
             }
-            self.take(e);
+            self.take_from(driver.name(), e);
         }
         news
     }
 
-    fn take(&mut self, e: Event) {
+    #[cfg(test)]
+    fn take(&mut self, e: Event) { self.take_from("", e); }
+
+    fn take_from(&mut self, driver: &str, e: Event) {
         match e {
             Event::You(_) => {
                 (self.writing, self.doing, self.failed) = (String::new(), String::new(), None);
                 (self.ended, _) = (false, self.steps.clear());
             }
             Event::MessageEnd => self.message_ended = true,
+            Event::Mode(mode) => self.mode = mode,
             Event::Words(words) => {
                 if words.is_empty() { return; }
                 if std::mem::take(&mut self.message_ended) && !self.writing.is_empty() { self.writing.push_str("\n\n"); }
@@ -481,6 +489,15 @@ impl Heard {
                 match command.filter(|c| !c.is_empty()) {
                     Some(c) => step.command = mallee_driver::asks::visible(&c),
                     None => if !title.is_empty() { step.title = title.clone(); }
+                }
+                // Claude's result names the call, not its tool. Codex also calls a patch "Edit".
+                if driver == "claude" && status == Status::Done && title.is_empty() && !id.is_empty()
+                    && matches!(step.files.as_deref(), Some([file]) if !file.is_empty()) {
+                    match step.title.as_str() {
+                        "Edit" => step.title = "Edited".into(),
+                        "Write" => step.title = "Wrote".into(),
+                        _ => {}
+                    }
                 }
                 if matches!(status, Status::Pending | Status::Running) {
                     if !title.is_empty() { (self.step, self.doing) = (id, title); }
@@ -542,8 +559,11 @@ impl Heard {
                 (&self.steps, self.ended, asking, reply)
             };
             for step in steps {
-                // The current reply already includes its earlier words.
-                if k < current && !step.before.is_empty() { all.push(turn("said", step.before.clone())); }
+                // Words before a tool have left the live line. Keep them while it asks
+                // and when the result doesn't carry them, as in Claude's final reply.
+                if !step.before.is_empty() && (k < current || words.is_empty() || self.final_only && words != step.before) {
+                    all.push(turn("said", step.before.clone()));
+                }
                 let Some(t) = drawn(step, k, ended, asking, notes) else { continue };
                 if step.questions.is_empty() {
                     all.push(t);
@@ -616,6 +636,11 @@ fn drawn(Step { id, title, status, command, files, todos, .. }: &Step, turns: us
             t.text = format!("Not edited: {} files", files.len());
             t.files = files.clone();
         }
+    } else if done && command.is_empty() && matches!(title.as_str(), "Edited" | "Wrote") && let Some([file]) = files.as_deref() {
+        t.text = format!("{title} {file}");
+        t.file = file.clone();
+        // Keep the path list too: without a patch, files_changed knows no line totals.
+        t.files.push(file.clone());
     }
     Some(t)
 }
@@ -1061,8 +1086,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("out.jsonl"), lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
         let mut h = Heard::default();
-        for event in wire::of(agent).unwrap().events(dir.path(), 0).0 { h.take(event); }
+        let driver = wire::of(agent).unwrap();
+        for event in driver.events(dir.path(), 0).0 { h.take_from(driver.name(), event); }
         h
+    }
+
+    #[test]
+    fn claude_protocol_mode_follows_the_lead_and_clears_an_unknown_mode() {
+        use serde_json::json;
+        let lead = |mode: &str| json!({"type":"system","permissionMode":mode});
+        let child = json!({"type":"system","permissionMode":"acceptEdits","parent_tool_use_id":"helper"});
+        assert_eq!(heard_from("claude", &[lead("plan"), child]).mode, "plan");
+        assert_eq!(heard_from("claude", &[lead("plan"), lead("default")]).mode, "ask");
+        assert_eq!(heard_from("claude", &[lead("plan"), lead("unknown")]).mode, "");
+        assert_eq!(heard_from("claude", &[]).mode, "");
     }
 
     #[test]
@@ -1150,6 +1187,42 @@ mod tests {
                 json!({"type":"user","tool_use_result":"User rejected tool use","message":{"content":[{"type":"tool_result","tool_use_id":"e","is_error":true}]}}),
             ]));
         }
+    }
+
+    #[test]
+    fn only_a_completed_claude_edit_or_write_reports_a_changed_file() {
+        use serde_json::json;
+        let path = "/shop/red, plum.txt";
+        for (tool, verb) in [("Edit", "Edited"), ("Write", "Wrote")] {
+            // The input preview can end before the path.
+            let call = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"e","name":tool,
+                "input":{"content":"x".repeat(5000),"file_path":path}}]}});
+            let result = |error, text| json!({"type":"user","tool_use_result":text,
+                "message":{"content":[{"type":"tool_result","tool_use_id":"e","is_error":error}]}});
+            let shown = |lines: &[serde_json::Value]| heard_from("claude", lines).turns(String::new(), "", None, &[], &[]);
+            let turns = shown(&[call.clone(), result(false, "ok"), json!({"type":"result"})]);
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].text, format!("{verb} {path}"));
+            assert_eq!(turns[0].file, path);
+            assert_eq!(crate::transcript::files_changed(&turns, "/shop"), [crate::transcript::Changed {
+                path: "red, plum.txt".into(), added: None, removed: None,
+            }]);
+            let dir = tempfile::tempdir().unwrap();
+            let (file, _) = crate::handoff::write(dir.path(), "claude", "c", "/shop", &turns).unwrap();
+            assert_eq!(std::fs::read_to_string(file).unwrap().matches(path).count(), 1);
+            for (turns, status) in [
+                (shown(std::slice::from_ref(&call)), "running"),
+                (shown(&[call.clone(), result(true, "disk full")]), "error"),
+                (shown(&[call, result(true, "User rejected tool use")]), "rejected"),
+            ] {
+                assert_eq!(turns[0].status, status);
+                assert!(!turns[0].is_edit());
+                assert!(crate::transcript::files_changed(&turns, "/shop").is_empty());
+            }
+        }
+        let codex = heard_from("codex", &[json!({"method":"item/completed","params":{"item":{"id":"f","type":"fileChange",
+            "status":"completed","changes":[{"path":path}]}}})]);
+        assert_eq!(codex.turns(String::new(), "", None, &[], &[])[0].text, "Edit");
     }
 
     #[test]
@@ -1352,6 +1425,54 @@ mod tests {
         hear(&mut h, &[json!({"method":"turn/completed","params":{"threadId":"t","turn":{"status":"completed"}}})]);
         let turns = h.turns("First".into(), "", None, &[], &[(1, "Next".into())]);
         assert_eq!(turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["First", expected, "Next"]);
+    }
+
+    #[test]
+    fn claude_keeps_the_plan_before_its_question_and_after_no() {
+        use serde_json::json;
+        let (pane, dir) = fresh().unwrap();
+        let claude = wire::at(&dir);
+        let delta = |text: &str| json!({"type":"stream_event","event":{"delta":{"type":"text_delta","text":text}}});
+        let plan = "## Plan\n\nCheck the cart.";
+        let mut log = [
+            delta("## Plan\n\n"), delta("Check the cart."),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":plan}]}}),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"p","name":"ExitPlanMode","input":{}}]}}),
+            json!({"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_use_id":"p","tool_name":"ExitPlanMode","input":{}}}),
+        ].map(|l| format!("{l}\n")).concat();
+        std::fs::write(dir.join("out.jsonl"), &log).unwrap();
+        let mut h = Heard::default();
+        assert!(h.hear(&pane));
+        let request = claude.pending(&dir).unwrap();
+        assert_eq!(request.asks.options, ["No"]);
+        assert!(h.writing.is_empty() && claude.last_said(&dir).is_empty());
+        let shown = talk(&h, &[], "Plan it.".into(), "", request.call.as_deref(), &[], &[]);
+        assert_eq!(shown.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Plan it.", plan]);
+        for line in [
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"p","is_error":true}]},"tool_use_result":"User rejected tool use"}),
+            delta("I stopped."), json!({"type":"result","result":"I stopped."}),
+        ] { log += &format!("{line}\n"); }
+        std::fs::write(dir.join("out.jsonl"), log).unwrap();
+        assert!(h.hear(&pane));
+        let reply = claude.last_said(&dir);
+        let words = |said: &[(usize, String)]| talk(&h, &[], "Plan it.".into(), &reply, None, &[], said)
+            .into_iter().filter(|t| t.kind == "said").map(|t| t.text).collect::<Vec<_>>();
+        assert_eq!(words(&[]), [plan, "I stopped."]);
+        assert_eq!(words(&[(1, "Next".into())]), [plan, "I stopped."]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn claude_keeps_a_table_before_a_task_update_once() {
+        let table = "| Item | Price |\n| --- | --- |\n| Kiwi | $2 |";
+        let mut h = Heard { final_only: true, ..Default::default() };
+        h.take(Event::Words(table.into()));
+        h.take(Event::Step { id: "t".into(), title: "TaskUpdate".into(), detail: String::new(), files: None, status: Status::Done });
+        h.take(Event::Ended { failed: None });
+        let words = |reply| h.turns(String::new(), reply, None, &[], &[])
+            .into_iter().filter(|t| t.kind == "said").map(|t| t.text).collect::<Vec<_>>();
+        assert_eq!(words("Use $2.00."), [table, "Use $2.00."]);
+        assert_eq!(words(table), [table]);
     }
 
     #[test]

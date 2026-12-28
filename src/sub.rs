@@ -2641,9 +2641,9 @@ pub(crate) fn make_tree(root: &str, branch: Option<&str>, words: &str, fresh: Op
     let branch = match branch {
         Some(branch) => branch.to_owned(),
         None => {
-            let base = Some(names::slug(words)).filter(|b| !b.is_empty()).unwrap_or_else(|| "thread".into());
-            (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
-                .find(|b| !known.exists(b) && !known.exists(&known.worktree(b))).expect("a free name")
+            // Attachment paths are part of the delivered text, never the branch name.
+            let text = crate::web::added::apart(words).map(|(text, _)| text);
+            known.for_words(text.as_deref().unwrap_or(words))
         }
     };
     let full = known.worktree(&branch);

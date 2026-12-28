@@ -170,6 +170,8 @@ pub enum Event {
     /// a plan limit (codex): how much is used, and when it starts again (unix seconds)
     Limit { name: String, used_pct: f64, resets_at: Option<i64> },
     Settings(Vec<Setting>),
+    /// The agent reported a mode in its stream. An unknown one clears the display.
+    Mode(String),
     Notice(String),
     /// the turn ended; `failed` says why when it did not end well
     Ended { failed: Option<String> },
@@ -264,6 +266,10 @@ pub trait Wire: Sync {
     /// The agent's id of the session: how it is taken up again, here or in its own terminal.
     fn session(&self, dir: &Path) -> Option<String>;
     fn settings(&self, dir: &Path) -> Vec<Setting>;
+    /// Settings and the mode for display only. None where the stream reports it as an event.
+    fn screen(&self, dir: &Path) -> (Vec<Setting>, Option<String>) {
+        (self.settings(dir), None)
+    }
     /// Holds from the next turn.
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String>;
     /// What came after `from` (a byte of out.jsonl, 0 at first), and where to read on. Cheap to

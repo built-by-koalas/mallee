@@ -846,12 +846,13 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
         let working = mux::tagged(&t.pane, "state") == "busy";
         // Codex keeps a switch locally until the next turn. Check on the existing heartbeat too.
         let heartbeat = sent.elapsed() > Duration::from_secs(1);
-        if news || t.agent == "codex" && heartbeat {
+        if last.is_empty() || news || t.agent == "codex" && heartbeat {
             use mallee_driver::wire::Kind;
             let at = std::path::Path::new(&dir);
             let wire = mallee_driver::wire::at(at);
             if news { reply = wire.last_said(at); }
-            let settings = wire.settings(at);
+            let (settings, mode) = wire.screen(at);
+            if let Some(mode) = mode { heard.mode = mode; }
             let current = |kind| settings.iter().find(|s| s.kind == kind && !s.current.is_empty()).map(|s| s.current.clone());
             if let Some(now) = current(Kind::Model) {
                 let level = current(Kind::Effort);
@@ -893,7 +894,7 @@ fn wired_screen(target: &Mutex<Target>, t: &Target, tx: &Sender<Msg>) -> Result<
             background: 0,
             asks,
             live: live::Live { writing: heard.writing.clone(), doing: heard.doing.clone(), detail: String::new() },
-            mode: String::new(),
+            mode: heard.mode.clone(),
             sign_in: false,
             works_on: false,
             draws_work: false,
@@ -3660,7 +3661,8 @@ impl Session {
             self.note.clear();
             self.dirty = true;
         }
-        if !state.mode.is_empty() && state.mode != self.mode {
+        // A protocol's display id must not change the permissions inherited by the next agent.
+        if !state.mode.is_empty() && state.mode != self.mode && !crate::wired::is(&self.pane()) {
             self.mode = state.mode.clone();
             self.dirty = true;
         }
@@ -5620,8 +5622,9 @@ mod tests {
     fn an_idle_codex_reports_model_and_effort_without_waiting_for_output() {
         let (pane, dir) = crate::wired::fresh().unwrap();
         std::fs::write(dir.join("wire"), "codex").unwrap();
+        std::fs::write(dir.join("mode"), "").unwrap();
         std::fs::write(dir.join("out.jsonl"), concat!(
-            "{\"id\":\"open-1\",\"result\":{\"model\":\"old\"}}\n",
+            "{\"id\":\"open-1\",\"result\":{\"model\":\"old\",\"thread\":{\"id\":\"shop\"},\"approvalPolicy\":\"on-request\",\"approvalsReviewer\":\"user\",\"sandbox\":{\"type\":\"workspaceWrite\"}}}\n",
             "{\"id\":\"models-1\",\"result\":{\"data\":[{\"model\":\"new\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"}]}]}}\n"
         )).unwrap();
         let t = super::Target { pane: pane.clone(), agent: "codex".into(), epoch: 1, ..Default::default() };
@@ -5632,10 +5635,16 @@ mod tests {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
             let mut received = std::iter::from_fn(|| rx.recv_timeout(until.checked_duration_since(std::time::Instant::now())?).ok());
             let opened = received.any(|m| matches!(m, super::Msg::Model(1, ref model, _) if model == "old"));
+            let default = received.any(|m| matches!(m, super::Msg::State(1, ref state) if state.mode == "edits"));
+            let kept = mallee_driver::wire::at(&dir).mode(&dir);
             let switched = crate::wired::set_model(&pane, "new", "low");
+            let planned = crate::wired::set_mode(&pane, "plan");
             let shown = received.any(|m| matches!(m, super::Msg::Switched(1, ref model, Some(ref level)) if model == "new" && level == "low"));
+            let plan = received.any(|m| matches!(m, super::Msg::State(1, ref state) if state.mode == "plan"));
             target.lock().unwrap().epoch = 2;
             assert!(opened && switched.is_ok() && shown);
+            assert_eq!(kept.unwrap(), "", "account defaults are still inherited as defaults");
+            assert!(default && planned.is_ok() && plan);
         });
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -5643,10 +5652,13 @@ mod tests {
     #[test]
     fn a_thread_with_no_terminal_shows_the_model_its_agent_last_confirmed() {
         let (pane, dir) = crate::wired::fresh().unwrap();
-        let options = |model: &str| serde_json::json!({"configOptions": [{"id": "model", "category": "model", "type": "select", "name": "Model", "currentValue": model, "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]}]});
+        let options = |model: &str, mode: &str| serde_json::json!({"configOptions": [
+            {"id": "model", "category": "model", "type": "select", "name": "Model", "currentValue": model, "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]},
+            {"id": "mode", "category": "mode", "currentValue": mode, "options": [{"value":"default"}, {"value":"plan"}]}
+        ]});
         std::fs::write(dir.join("wire"), "acp").unwrap();
         std::fs::write(dir.join("session"), "shop").unwrap();
-        std::fs::write(dir.join("session.json"), options("a").to_string()).unwrap();
+        std::fs::write(dir.join("session.json"), options("a", "default").to_string()).unwrap();
         let mut window = crate::places::Window { pane: pane.clone(), agent: "grok".into(), ..Default::default() };
         super::InboxPreview::read(&mut window);
         assert!(window.inbox.is_some(), "protocol threads have no screen to capture");
@@ -5654,16 +5666,20 @@ mod tests {
         let (target, (tx, rx)) = (std::sync::Arc::new(std::sync::Mutex::new(t.clone())), std::sync::mpsc::channel());
         let (held, its) = (target.clone(), t.clone());
         let looks = std::thread::spawn(move || super::wired_screen(&held, &its, &tx));
-        let mut update = options("b");
-        update["sessionUpdate"] = "config_option_update".into();
-        std::fs::write(dir.join("out.jsonl"), format!("{}\n", serde_json::json!({"method": "session/update", "params": {"sessionId": "shop", "update": update}}))).unwrap();
-        // (its state comes each second, so the wait has its own end)
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let heard = std::iter::from_fn(|| rx.recv_timeout(until.checked_duration_since(std::time::Instant::now())?).ok()).find_map(|m| match m { super::Msg::Model(_, model, _) if model == "b" => Some(model), _ => None });
+        let mut received = std::iter::from_fn(|| rx.recv_timeout(until.checked_duration_since(std::time::Instant::now())?).ok());
+        let opening = received.any(|m| matches!(m, super::Msg::State(_, ref state) if state.mode == "default"));
+        let mut update = options("b", "plan");
+        update["sessionUpdate"] = "config_option_update".into();
+        let ours = serde_json::json!({"method": "session/update", "params": {"sessionId": "shop", "update": update}});
+        let other = serde_json::json!({"method": "session/update", "params": {"sessionId": "other", "update": {"sessionUpdate":"current_mode_update","currentModeId":"auto"}}});
+        std::fs::write(dir.join("out.jsonl"), format!("{ours}\n{other}\n")).unwrap();
+        let heard = received.any(|m| matches!(m, super::Msg::Model(_, ref model, _) if model == "b"));
+        let plan = received.any(|m| matches!(m, super::Msg::State(_, ref state) if state.mode == "plan"));
         target.lock().unwrap().epoch = 2;
         let _ = looks.join();
         std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(heard.as_deref(), Some("b"));
+        assert!(opening && heard && plan);
     }
 
     #[test]

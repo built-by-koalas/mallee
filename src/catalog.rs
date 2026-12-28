@@ -52,15 +52,21 @@ pub struct Sources {
 
 impl Sources {
     pub fn read(cwd: &Path) -> (Vec<String>, Self) {
-        Self::read_with_checkouts(cwd, |_, _| {})
+        Self::read_with_checkouts(cwd, |_, _, _| {})
     }
 
-    pub(crate) fn read_with_checkouts(cwd: &Path, mut visit: impl FnMut(&[(String, String)], bool)) -> (Vec<String>, Self) {
+    pub(crate) fn read_with_checkouts(cwd: &Path, mut visit: impl FnMut(&[(String, String)], bool, bool)) -> (Vec<String>, Self) {
         let home = config_file("agent").to_string_lossy().into_owned();
         // Read again each round: the agents' folders only once, and only while nothing else names a project.
         static FOUND: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
         let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-        let roots: Vec<String> = alone::app_projects(cwd, alone::projects(&config_file("projects")), &user_home, || FOUND.get_or_init(readers::folders).clone())
+        let file = config_file("projects");
+        let recent = alone::projects(&file);
+        let saved: HashSet<_> = recent.iter().cloned().collect();
+        let roots: Vec<String> = alone::app_projects(cwd, recent, &user_home, || {
+            // Discover on first use, never refill a recent list the person emptied.
+            if file.exists() { Vec::new() } else { FOUND.get_or_init(readers::folders).clone() }
+        })
             .into_iter()
             .filter(|root| Path::new(root) != Path::new(&home))
             .collect();
@@ -89,7 +95,7 @@ impl Sources {
                 if !tip.is_empty() { tips.insert(path.clone(), tip); }
                 (path, name)
             }).collect();
-            visit(&trees, git);
+            visit(&trees, git, saved.contains(&roots[i]));
             for (path, branch) in trees {
                 if !branch.is_empty() {
                     branches.insert(path.clone(), branch);

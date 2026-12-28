@@ -761,12 +761,14 @@ fn the_mode_now_is_what_its_own_terminal_made_it_or_nothing() {
     Codex.tell(&s.dir, "tui-auto", &[]).unwrap();
     until(|| (Codex.mode(&s.dir).as_deref() == Ok("auto")).then_some(()));
     assert_eq!(Codex.settings(&s.dir)[2].current, "auto");
+    assert_eq!(Codex.screen(&s.dir).1.as_deref(), Some("auto"));
     rests(&s.dir);
     Codex.tell(&s.dir, "hello", &[]).unwrap();
     assert_eq!(sent()["params"]["approvalsReviewer"], "auto_review");
     rests(&s.dir);
     Codex.tell(&s.dir, "tui-open", &[]).unwrap();
     until(|| Codex.mode(&s.dir).is_err().then_some(()));
+    assert_eq!(Codex.screen(&s.dir).1.as_deref(), Some(""));
     assert!(Codex.terminal(&s.dir, "codex", "th-1").is_err());
     // one mallee has no word for is left as the person set it, not overridden
     rests(&s.dir);

@@ -66,6 +66,8 @@ pub struct Row {
     pub moved_from: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsent: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved: bool,
     pub count: u32,
     pub project: String,
 }
@@ -94,6 +96,7 @@ impl Row {
             address: None,
             moved_from: None,
             unsent: false,
+            saved: false,
             count: 0,
         }
     }
@@ -114,6 +117,10 @@ pub fn group() -> Group {
 }
 /// Remove only the exact entry from recent projects. A disconnected disk can come back.
 pub fn forget_missing(project: &str) -> Result<()> {
+    forget_project(project, true)
+}
+
+pub(super) fn forget_project(project: &str, missing_only: bool) -> Result<()> {
     if !enabled() { return Err("Turn on New layout first.".into()); }
     let file = crate::config_file("projects");
     let _turn = crate::files::turn(&file)?;
@@ -121,8 +128,13 @@ pub fn forget_missing(project: &str) -> Result<()> {
     if !was.lines().any(|line| line == project) {
         return Err("This folder is not in recent projects.".into());
     }
-    if !super::panes::missing_checkout(Path::new(project)) {
-        return Err("This folder is available again or cannot be checked. The project was kept.".into());
+    let path = Path::new(project);
+    if missing_only {
+        if !super::panes::missing_checkout(path) {
+            return Err("This folder is available again or cannot be checked. The project was kept.".into());
+        }
+    } else if !path.is_absolute() || path.parent().is_none() || !path.is_dir() {
+        return Err("Choose a listed local project.".into());
     }
     let keep: String = was.split_inclusive('\n').filter(|line| line.trim_end_matches(['\r', '\n']) != project).collect();
     crate::files::write(&file, &keep)
@@ -228,7 +240,7 @@ impl Backend {
     pub(super) fn catalog(&mut self, group: Group) -> Result<Catalog> {
         // Keep Git's order and the same checkout snapshot used to assign threads to projects.
         let mut checkouts = Vec::new();
-        let (paths, sources) = Sources::read_with_checkouts(&self.root, |trees, git| checkouts.push((trees.to_vec(), git)));
+        let (paths, sources) = Sources::read_with_checkouts(&self.root, |trees, git, saved| checkouts.push((trees.to_vec(), git, saved)));
         let conversations = if let Some(bg) = &mut self.background {
             if bg
                 .last
@@ -262,7 +274,7 @@ impl Backend {
             .map(|j| &j.run)
             .collect();
         let mut saved = vec![];
-        for (root, (_, git)) in sources.roots.iter().zip(&mut checkouts) {
+        for (root, (_, git, _)) in sources.roots.iter().zip(&mut checkouts) {
             // A broken Mallee config can prevent Repo::open even inside Git.
             *git = *git || crate::notes::repo_dir_in(Path::new(root)).is_some();
             if *git {
@@ -285,7 +297,7 @@ impl Backend {
             };
             signals.local(entry,key,state);
         }
-        for (i, (project, (mut trees, git))) in sources.roots.iter().zip(checkouts).enumerate() {
+        for (i, (project, (mut trees, git, saved_project))) in sources.roots.iter().zip(checkouts).enumerate() {
             let mut items = vec![];
             let mut project_row = Row::new(
                 Kind::Project,
@@ -294,6 +306,7 @@ impl Backend {
                 format!("project:{project}"),
                 name(project),
             );
+            project_row.saved = saved_project;
             let mut members = vec![];
             for entry in &local {
                 let h = &entry.head;

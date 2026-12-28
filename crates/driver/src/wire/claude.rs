@@ -149,14 +149,7 @@ impl Wire for Claude {
     fn mode(&self, dir: &Path) -> Result<String, String> {
         // what its stream said last of it (it leaves plan by itself), else what it was started in
         let said = read(&dir.join("out.jsonl"), 0).0.iter().rev().find_map(|e| e["permissionMode"].as_str().map(String::from));
-        match said.as_deref() {
-            None => super::started_in(dir),
-            Some("plan") => Ok("plan".into()),
-            Some("acceptEdits") => Ok("edits".into()),
-            Some("auto") => Ok("auto".into()),
-            Some("default" | "manual") => Ok("ask".into()),
-            Some(_) => Err("Its mode has changed to one mallee can't start it in, so it isn't opened elsewhere".into()),
-        }
+        said.as_deref().map_or_else(|| super::started_in(dir), permission_mode)
     }
 
     fn session(&self, dir: &Path) -> Option<String> {
@@ -173,7 +166,11 @@ impl Wire for Claude {
 
     fn events(&self, dir: &Path, from: u64) -> (Vec<Event>, u64) {
         let (lines, at) = read(&dir.join("out.jsonl"), from);
-        (lines.iter().flat_map(events).collect(), at)
+        let mut heard: Vec<_> = lines.iter().flat_map(events).collect();
+        if let Some(mode) = lines.iter().rev().filter(|e| e["parent_tool_use_id"].is_null()).find_map(|e| e.get("permissionMode")) {
+            heard.push(Event::Mode(permission_mode(mode.as_str().unwrap_or_default()).unwrap_or_default()));
+        }
+        (heard, at)
     }
 
     fn last_said(&self, dir: &Path) -> String {
@@ -182,6 +179,16 @@ impl Wire for Claude {
 
     fn terminal(&self, dir: &Path, _: &str, id: &str) -> Result<Vec<String>, String> {
         super::mode_argv("claude", &self.mode(dir)?, vec!["claude".into(), "--resume".into(), id.into()])
+    }
+}
+
+fn permission_mode(mode: &str) -> Result<String, String> {
+    match mode {
+        "plan" => Ok("plan".into()),
+        "acceptEdits" => Ok("edits".into()),
+        "auto" => Ok("auto".into()),
+        "default" | "manual" => Ok("ask".into()),
+        _ => Err("Its mode has changed to one mallee can't start it in, so it isn't opened elsewhere".into()),
     }
 }
 

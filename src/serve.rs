@@ -899,8 +899,10 @@ pub(crate) fn state(s: &Session) -> Value {
         shown
     });
     let asks = asks.filter(|shown| !s.answered_just_now(&shown["request"]));
+    let pane = s.pane();
+    let mode = if crate::wired::is(&pane) { &s.state.mode } else { &s.mode };
     let mut value = json!({
-        "event": "state", "agent": s.agent, "model": s.model, "effort": s.effort, "pane": s.pane(), "mode": s.mode,
+        "event": "state", "agent": s.agent, "model": s.model, "effort": s.effort, "pane": pane, "mode": mode,
         "conv": s.conv.as_ref().map_or(String::new(), |c| c.id.clone()),
         "busy": s.busy, "stopping": s.stopping.is_some(), "interrupted": s.stopped.is_some(), "background": s.state.background,
         "starting": s.starting.is_some(), "recapping": s.recapping, "asks": asks, "sign_in": s.state.sign_in,
@@ -1398,6 +1400,26 @@ mod tests {
         let rows: Vec<Value> = out.as_slice().lines().map(|line| serde_json::from_str(&line.unwrap()).unwrap()).collect();
         assert_eq!(rows[0], json!({"event":"reset","count":3}));
         for (i, row) in rows[1..4].iter().enumerate() { assert_eq!(row["turn"]["n"], i + 1); }
+    }
+
+    #[test]
+    fn protocol_mode_updates_are_display_only_and_clear_when_unknown() {
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/x".into(), "opencode".into(), Default::default(), tx, rx);
+        s.target.lock().unwrap().pane = "w-abc123".into();
+        s.mode = "ask".into();
+        let mut said = Said::default();
+        for mode in ["build", "plan", ""] {
+            said.take(&mut s, Msg::State(0, crate::types::WindowState { mode: mode.into(), ..Default::default() }));
+            let mut out = Vec::new();
+            said.tell(&s, &mut out).unwrap();
+            let row: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(row["mode"], mode);
+            assert_eq!(s.mode, "ask");
+            assert_eq!(s.planned("hello".into()), "hello");
+        }
+        s.target.lock().unwrap().pane.clear();
+        assert_eq!(state(&s)["mode"], "ask");
     }
 
     #[test]
