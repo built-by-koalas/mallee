@@ -1348,8 +1348,8 @@ mod tests {
         assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Another"), json!([])));
         let sent = |page: &Page| page.words.asked("kept", &json!({"thread": "claude:c3"}), "", "", ANY).unwrap().unwrap()["sent"].clone();
         assert_eq!(sent(&page), json!([one]));
-        page.words.failed("claude:c3", "start-one", "Answer the startup question first.", &Value::Null).unwrap();
-        assert_eq!(sent(&page)[0]["failed"], "Answer the startup question first.");
+        page.words.failed("claude:c3", "start-one", crate::delivery::STARTUP, &Value::Null).unwrap();
+        assert_eq!(sent(&page)[0]["failed"], "The agent is asking something first. Nothing was sent. Answer it, then send again.");
         // taken out, it doesn't come again
         page.words.asked("draft", &json!({"thread": "claude:c3", "text": "", "done": ["start-one"]}), "", "", ANY).unwrap().unwrap();
         assert_eq!(start(&page), Ok(super::super::maybe()));

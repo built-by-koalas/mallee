@@ -88,7 +88,7 @@ pub fn finish(s: &mut Session) -> Result<(), String> {
     }
 }
 
-pub(crate) const STARTUP: &str = "Waiting for the agent’s startup screen. Nothing was sent.";
+pub(crate) const STARTUP: &str = "The agent is asking something first. Nothing was sent. Answer it, then send again.";
 
 /// `tell` says the person's words, once the agent that took the conversation up is ready for them.
 pub fn resume<T>(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, tell: impl FnOnce(&mut Session, &Pane) -> Result<T, String>) -> Result<T, String> {
