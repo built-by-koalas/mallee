@@ -141,11 +141,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let p = sub(rest.first().ok_or(HELP)?)?;
             let who = crate::halt::asked(&p.id)?;
             if cmd == "terminal" && p.agent == "codex" && crate::wired::is(&p.id) {
-                let dir = std::path::Path::new(&p.stream);
-                let wire = mallee_driver::wire::at(dir);
-                let id = wire.session(dir).ok_or("Codex has no thread to attach to yet")?;
-                let mut argv = wire.terminal(dir, &p.agent, &id)?;
-                codex_updates(&mut argv);
+                let argv = codex_terminal(&p)?;
                 let status = std::process::Command::new(&argv[0]).args(&argv[1..]).current_dir(p.folder()).status().map_err(|e| e.to_string())?;
                 return if status.success() { Ok(()) } else { Err(format!("Codex terminal exited with {status}")) };
             }
@@ -1446,6 +1442,19 @@ pub(crate) fn tell_or_hold(p: &mux::Pane, task: &str) -> Result<Option<String>, 
             Err(lost) => Err(format!("{e} {lost}")),
         }
     })
+}
+
+pub(crate) fn codex_terminal(p: &mux::Pane) -> Result<Vec<String>, String> {
+    let dir = std::path::Path::new(&p.stream);
+    let wire = mallee_driver::wire::at(dir);
+    let id = p.conversation();
+    if id.is_empty() { return Err("Codex has no thread to attach to yet".into()); }
+    if wire.name() != "codex" || wire.session(dir).as_deref() != Some(id) {
+        return Err("The Codex thread changed. Open it again.".into());
+    }
+    let mut argv = wire.terminal(dir, &p.agent, id)?;
+    codex_updates(&mut argv);
+    Ok(argv)
 }
 
 fn codex_updates(argv: &mut Vec<String>) {

@@ -70,6 +70,8 @@ struct Sent {
     /// why they surely weren't
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    startup: Option<(String, To)>,
     /// when they first left a box, in ms
     #[serde(skip_serializing_if = "Option::is_none")]
     left: Option<u64>,
@@ -277,6 +279,7 @@ impl Words {
                         if let Some(through) = s.through { told["through"] = json!(through); }
                         if let Some(why) = &s.failed {
                             told["failed"] = json!(why);
+                            if let Some((run, to)) = &s.startup && *run == self.run { told["startup"] = json!(to); }
                             if let Some(age) = s.left.and_then(crate::acts::before_now) { told["age"] = json!(age); }
                         }
                         if let Some(from) = &s.from { told["from"] = json!(from); }
@@ -376,6 +379,7 @@ impl Words {
             let goes_on = p["goes_on"].as_str().map(|at| (at.to_owned(), key.to_owned()));
             if goes_on.iter().any(|new| k.gone_on.iter().any(|was| new.0 == was.0 && new.1 != was.1)) { return Err(super::refused(crate::serve::WENT_ON, "went_on")); }
             if let Some(s) = k.sent.iter_mut().find(|s| s.key == key) {
+                if p["startup"].is_string() { return changed("Check the waiting message before sending again."); }
                 // (tried again, they can be there; and the box has gone on since)
                 if s.failed.is_some() { self.all_there(&s.files)?; }
                 if s.failed.take().is_some() {
@@ -387,6 +391,14 @@ impl Words {
             }
             if k.used(key) { return Ok(Some(super::maybe())); }
             let files = self.goes(k, p)?;
+            // Claim the exact unsent message once, even if two windows saw the same startup screen.
+            if let Some(old) = p["startup"].as_str() {
+                let to = k.sent.iter().find(|s| s.key == old && s.failed.is_some() && s.text == text && s.files == files)
+                    .and_then(|s| s.startup.as_ref());
+                if !has(&p["done"], old) || !to.is_some_and(|(run, to)| *run == self.run && To::read(&p["target"]).is_some_and(|now| to.is(&now))) {
+                    return changed("The waiting message changed. Nothing was sent.");
+                }
+            }
             self.go(k, &files);
             remember(&mut k.past, key);
             k.goes_on(goes_on);
@@ -417,8 +429,14 @@ impl Words {
     }
 
     /// The agent that was started for them was surely not told them.
-    pub fn failed(&self, thread: &str, key: &str, why: &str) -> Result<(), Value> {
-        self.change(thread, |k| { k.fails(key, why); Ok(()) })
+    pub fn failed(&self, thread: &str, key: &str, why: &str, startup: &Value) -> Result<(), Value> {
+        self.change(thread, |k| {
+            k.fails(key, why);
+            if let Some(s) = k.sent.iter_mut().find(|s| s.key == key && s.failed.is_some()) {
+                s.startup = To::read(startup).map(|to| (self.run.clone(), to));
+            }
+            Ok(())
+        })
     }
 
     /// It is there now, and its first words are its own.
@@ -1330,7 +1348,7 @@ mod tests {
         assert_eq!((page.kept("draft"), page.kept("sent")), (json!("Another"), json!([])));
         let sent = |page: &Page| page.words.asked("kept", &json!({"thread": "claude:c3"}), "", "", ANY).unwrap().unwrap()["sent"].clone();
         assert_eq!(sent(&page), json!([one]));
-        page.words.failed("claude:c3", "start-one", "Answer the startup question first.").unwrap();
+        page.words.failed("claude:c3", "start-one", "Answer the startup question first.", &Value::Null).unwrap();
         assert_eq!(sent(&page)[0]["failed"], "Answer the startup question first.");
         // taken out, it doesn't come again
         page.words.asked("draft", &json!({"thread": "claude:c3", "text": "", "done": ["start-one"]}), "", "", ANY).unwrap().unwrap();
@@ -1339,6 +1357,28 @@ mod tests {
         assert_eq!((sent(&page), page.kept("sent")), (json!([]), json!([])));
         assert_eq!(page.ask("b", "kept", "", json!({"mine": ["start-late"]})).unwrap()["never"], json!(["start-late"]));
         assert_eq!(page.ask("a", "say", "start-late", json!({"text": "Late"})).unwrap_err()["code"], "not_started");
+    }
+
+    #[test]
+    fn startup_message_can_only_leave_once_and_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = page(&dir);
+        let leave = |key, text, p: &Value| page.words.leaves("claude:c3", p, key, text, "a", ANY);
+        let first = json!({"target": {"pane":"%1", "agent":"claude", "pid":123, "conv":"c3"}, "done":["start-one"], "startup":"start-one"});
+        leave("start-one", "Check the cart", &json!({})).unwrap();
+        assert!(leave("retry-one", "Check the cart", &first).is_err());
+        page.words.failed("claude:c3", "start-one", crate::delivery::STARTUP, &first["target"]).unwrap();
+        assert!(leave("start-one", "Check the cart", &first).is_err());
+        let other_run = Words::new(page.words.dir.clone(), "restarted".into());
+        assert!(other_run.leaves("claude:c3", &first, "retry-one", "Check the cart", "a", ANY).is_err());
+        for (field, value) in [("pid", json!(124)), ("conv", json!("other")), ("pane", json!("%2"))] {
+            let mut other = first.clone();
+            other["target"][field] = value;
+            assert!(leave("retry-one", "Check the cart", &other).is_err());
+        }
+        assert!(leave("retry-one", "Check another", &first).is_err());
+        assert_eq!(leave("retry-one", "Check the cart", &first), Ok(None));
+        assert!(leave("retry-two", "Check the cart", &first).is_err());
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! One same-origin socket per window. Only the existing, authenticated window can attach.
-use super::{Server, http};
+use super::{Server, Stream, http};
 use crate::terminal::Attachment;
 use serde::Deserialize;
 use serde_json::json;
@@ -30,6 +30,12 @@ enum Action {
         cols: u16,
         rows: u16,
     },
+    WatchAgent {
+        thread: String,
+        target: serde_json::Value,
+        cols: u16,
+        rows: u16,
+    },
     UnwatchTerminal,
     Write {
         seq: u64,
@@ -49,7 +55,24 @@ struct Request {
     action: Action,
 }
 
-fn act(panes: &mut HashMap<String, Attachment>, id: &str, action: Action) -> Result<(), String> {
+struct View {
+    pane: Attachment,
+    agent: Option<serde_json::Value>,
+}
+
+impl View {
+    fn current(&mut self, stream: &Stream) -> bool {
+        let Some(target) = &mut self.agent else { return true };
+        let open = stream.thread.lock().unwrap().clone();
+        open.is_some_and(|thread| stream.terminal.lock().unwrap().follows(&thread, target))
+    }
+}
+
+fn act(stream: &Stream, panes: &mut HashMap<String, View>, id: &str, action: Action) -> Result<(), String> {
+    if matches!(action, Action::WatchTerminal { .. } | Action::WatchAgent { .. })
+        && (panes.len() >= 8 || panes.contains_key(id)) {
+        return Err("Detach a terminal before attaching another.".into());
+    }
     match action {
         Action::WatchTerminal {
             checkout,
@@ -57,23 +80,29 @@ fn act(panes: &mut HashMap<String, Attachment>, id: &str, action: Action) -> Res
             cols,
             rows,
         } => {
-            if panes.len() >= 8 || panes.contains_key(id) {
-                return Err("Detach a terminal before attaching another.".into());
-            }
             let dir = crate::api::Backend::everywhere()?.checkout_dir(&checkout)?;
-            panes.insert(id.into(), Attachment::open(&dir, &tab, cols, rows)?);
+            panes.insert(id.into(), View { pane: Attachment::open(&dir, &tab, cols, rows)?, agent: None });
+        }
+        Action::WatchAgent { thread, target, cols, rows } => {
+            if stream.thread.lock().unwrap().as_ref() != Some(&thread)
+                || !stream.terminal.lock().unwrap().agent(&thread, &target) {
+                return Err("The thread changed. Open its terminal again.".into());
+            }
+            let pane = super::terminal::attach_agent(target.clone(), cols, rows)?;
+            panes.insert(id.into(), View { pane, agent: Some(target) });
         }
         Action::UnwatchTerminal => {
             panes.remove(id);
         }
-        Action::Write { seq, data } => panes
-            .get_mut(id)
-            .ok_or("Terminal detached.")?
-            .write(seq, &data)?,
+        Action::Write { seq, data } => {
+            let view = panes.get_mut(id).ok_or("Terminal detached.")?;
+            if !view.current(stream) { return Err("The agent changed. Open its terminal again.".into()); }
+            view.pane.write(seq, &data)?;
+        }
         Action::Resize { seq, cols, rows } => panes
             .get_mut(id)
             .ok_or("Terminal detached.")?
-            .resize(seq, cols, rows)?,
+            .pane.resize(seq, cols, rows)?,
     }
     Ok(())
 }
@@ -139,8 +168,8 @@ impl Server {
                     if !super::is_key(&id) {
                         break;
                     }
-                    let watch = matches!(action, Action::WatchTerminal { .. });
-                    let result = act(&mut panes, &id, action);
+                    let watch = matches!(action, Action::WatchTerminal { .. } | Action::WatchAgent { .. });
+                    let result = act(&stream, &mut panes, &id, action);
                     if let Err(error) = result {
                         panes.remove(&id);
                         ws.send(Message::text(json!({"id":id,"error":error}).to_string()))
@@ -159,11 +188,16 @@ impl Server {
                 _ => break,
             }
             let mut ended = vec![];
-            for (id, pane) in &panes {
+            for (id, view) in &mut panes {
                 // Bound each turn so one busy log cannot starve a neighbour or input.
                 for _ in 0..4 {
-                    let (data, closed) = pane.read(0).map_err(io::Error::other)?;
+                    let (data, closed) = view.pane.read(0).map_err(io::Error::other)?;
                     if data.is_empty() && !closed {
+                        break;
+                    }
+                    if !view.current(&stream) {
+                        ws.send(Message::text(json!({"id":id,"closed":true}).to_string())).map_err(io::Error::other)?;
+                        ended.push(id.clone());
                         break;
                     }
                     ws.send(Message::text(

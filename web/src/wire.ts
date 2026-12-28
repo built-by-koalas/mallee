@@ -286,6 +286,7 @@ export interface ModeOf { id: string; does: string; free: boolean }
 
 /** The open thread, besides its turns. Whole each time. */
 export interface OpenState {
+  agent_terminal?: boolean;
   event: "state";
   /** Pictures and files can go with words to this thread's agent. Words: why not. Missing: not said, so no button. */
   adds?: true | string;
@@ -388,7 +389,7 @@ export type FromServer =
   | { event: "note"; text: string }
   /** words were taken for an agent that had to be started, and it wasn't told them. `key`: of the `say` or `start` they came
    *  with. `typed`: they may stand there, or half of them, so they are not surely unsent. `thread` missing: the open one */
-  | { event: "send_failed"; thread?: ThreadId; key?: string; error: string; disconnected: boolean; typed?: boolean }
+  | { event: "send_failed"; thread?: ThreadId; key?: string; error: string; disconnected: boolean; typed?: boolean; startup?: Target }
   /** another window opened this window's thread: nothing more comes of it here until it is opened again */
   | { event: "taken"; thread: ThreadId }
   /** nothing; at least every 5 s. After 12 s without a line the connection counts as lost */
@@ -499,6 +500,7 @@ export interface Waiting {
 /** Words that left the box. Kept by the server from before any of them is typed until the page says `done`: once a turn has
  *  them, or the person took them back. Neither `through` nor `failed`: nobody knows whether they are there */
 export interface Sent {
+  startup?: Target;
   /** of the `say` or `start` they went with */
   key: string;
   text: string;
@@ -628,6 +630,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
   side: { params: { group?: SideGroup }; result: SideRow[] };
   side_set: { params: { group?: SideGroup; fold?: [string, boolean] } | { forget_missing: string }; result: true };
   terminals: { params: ({thread:ThreadId}|{checkout:string}) & {op:"list"}; result: TerminalTab[] };
+  agent_ready: { params: { thread: ThreadId; target: Target }; result: boolean };
   terminal_tab: { params: ({thread:ThreadId}|{checkout:string}) & ({op:"create"} | {op:"restart";tab:string} | {op:"end"; tab:string} | {op:"close"; tab:string; sure:boolean}); result: TerminalTab[] };
   terminal: { params: { thread: ThreadId; id: string; tab: string; op: "start"; second?: true; rows: number; cols: number }; result: true };
   terminal_io: { params: { thread: ThreadId; id: string } & (
@@ -666,7 +669,7 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
    *  two minutes, with the new `thread` to open; it shows the words as not sent if they weren't. Refused, the old agent is there
    *  as before. `never_asks`: the person said yes to an agent that never asks. `ends_programs`: they were told that some end */
   say: {
-    params: StorySay | { thread: ThreadId; target?: Target; text: string; /** ids of what goes with the words, from the box */ files?: string[]; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
+    params: StorySay | { thread: ThreadId; target?: Target; startup?: string; text: string; /** ids of what goes with the words, from the box */ files?: string[]; steer?: true; draft?: string; over?: string[]; seen?: number; done?: string[]; n?: number; goes_on?: string; again?: number; from?: Choice; with?: Choice; never_asks?: true; ends_programs?: true } | { thread: ThreadId; target: Target; queued: string; pressed?: true };
     result: { through: number; thread?: ThreadId; id?:string; before?:{app:string;factory?:string;project:string;title:string;words:string;steps:string[]} };
   };
   /** 3. What is in the box, what waits and what was sent; "new" for the thread that isn't there yet. To be asked after `open`

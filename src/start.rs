@@ -138,14 +138,12 @@ impl Home {
                 let koala = (place == Place::Koala).then_some(project);
                 let typed = std::cell::Cell::new(false);
                 let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), pressed, call: Default::default() }, &typed);
-                // A verified startup question is a live thread. Keep the unsent words for explicit retry.
-                let trust = begin && !typed.get() && said.is_err() && pane.as_ref().is_some_and(|id| {
-                    mux::all_panes().into_iter().find(|p| &p.id == id && p.managed && p.agent == "claude"
-                        && p.machine.is_empty() && p.stream.is_empty() && p.terminal.is_none())
-                        .and_then(|p| sub::observe(&p).1)
-                        .is_some_and(|q| crate::asks::claude_folder(&q.asks, &mux::cwd(id)))
-                });
-                if begin && !trust && let Err(e) = &said {
+                // Keep the original process for its startup screen. This grants no permission to answer it.
+                let started = pane.as_ref().and_then(|id| mux::all_panes().into_iter().find(|p| &p.id == id));
+                let waiting = begin && !typed.get() && said.is_err() && started.as_ref().is_some_and(|p|
+                    p.managed && p.machine.is_empty() && p.stream.is_empty() && p.terminal.is_none()
+                        && (sub::observe(p).0 == sub::State::Waiting || !mux::tagged(&p.id, mux::BOXLESS).is_empty()));
+                if begin && !waiting && let Err(e) = &said {
                     if typed.get() {
                         return Err(after_attempt(cwd, e, pane.as_deref()));
                     }
@@ -157,15 +155,14 @@ impl Home {
                     }
                     return Err(format!("Could not start the conversation. {e}").into());
                 }
-                let Some(pane) = pane else { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) };
-                unsaid = said.err().map(|e| (if trust {
-                    "Review Claude’s folder question below, then retry your message.".into()
-                } else { e }, typed.get()));
+                if pane.is_none() { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) }
                 // gone again already: its words say why
-                let p = mux::all_panes().into_iter().find(|p| p.id == pane).ok_or_else(|| {
+                let p = started.ok_or_else(|| {
                     if begin && typed.get() {Refusal::Maybe(format!("The agent closed after the message. Kept {cwd}."))}
                     else { "The agent closed as it started.".into() }
                 })?;
+                unsaid = said.err().map(|e| (if waiting { delivery::STARTUP.into() } else { e },
+                    typed.get(), waiting.then(|| crate::koala::Target::of(&p))));
                 Ok(crate::home::named(&p))
             });
             let _ = tx.send(Msg::Home(News::Began(id, thread, unsaid)));

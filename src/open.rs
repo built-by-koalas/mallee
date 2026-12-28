@@ -1162,7 +1162,11 @@ impl Home {
             News::Resumed(key, pane, result) => {
                 self.phone.resuming.remove(key);
                 if let Err((e, typed)) = result {
-                    self.phone.out.push(json!({"event": "send_failed", "thread": key, "error": e, "disconnected": pane.is_none(), "typed": typed}));
+                    let mut event = json!({"event": "send_failed", "thread": key, "error": e, "disconnected": pane.is_none(), "typed": typed});
+                    if !typed && e == crate::delivery::STARTUP && let Some(p) = pane {
+                        event["startup"] = json!(crate::koala::Target::of(p));
+                    }
+                    self.phone.out.push(event);
                 }
                 if let Some(o) = s.opened.as_mut().filter(|o| o.is(key)) {
                     o.starting = None;
@@ -1187,8 +1191,10 @@ impl Home {
                     Ok(thread) => json!({"id": id, "result": {"thread": thread}}),
                     Err(e) => e.clone().reply(id.clone()),
                 });
-                if let (Ok(thread), Some((e, typed))) = (thread, unsaid) {
-                    self.phone.out.push(json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false, "typed": typed}));
+                if let (Ok(thread), Some((e, typed, startup))) = (thread, unsaid) {
+                    let mut event = json!({"event": "send_failed", "thread": thread, "error": e, "disconnected": false, "typed": typed});
+                    if let Some(to) = startup { event["startup"] = json!(to); }
+                    self.phone.out.push(event);
                 }
                 return;
             }

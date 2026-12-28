@@ -14,6 +14,7 @@ type Output = Weak<SyncSender<String>>;
 #[derive(Default)]
 pub(super) struct Panel {
     here: Option<(String, PathBuf)>,
+    target: Option<Value>,
     output: Output,
     shells: [Option<Shell>; 2],
 }
@@ -86,10 +87,29 @@ impl Panel {
             path.is_absolute()
                 .then_some((state["thread"].as_str()?.to_owned(), path))
         })();
+        self.target = here.as_ref().and_then(|_| {
+            let target = &state["target"];
+            let pane = target["pane"].as_str()?;
+            (pane.starts_with('%') || (crate::wired::is(pane) && target["agent"] == "codex"))
+                .then(|| target.clone())
+        });
         if here != self.here {
             self.shells = Default::default();
             self.here = here;
         }
+    }
+
+    pub(super) fn agent(&self, thread: &str, target: &Value) -> bool {
+        self.here.as_ref().is_some_and(|(open, _)| !thread.is_empty() && thread == open)
+            && self.target.as_ref() == Some(target)
+    }
+
+    // The agent can get its first conversation ID while attached. Pin that ID on first sight.
+    pub(super) fn follows(&self, thread: &str, target: &mut Value) -> bool {
+        if let Some(now) = &self.target && target["conv"] == "" {
+            target["conv"] = now["conv"].clone();
+        }
+        self.agent(thread, target)
     }
 
     pub(super) fn folder(&self, p: &Value) -> Result<&Path, String> {
@@ -227,9 +247,83 @@ impl Panel {
     }
 }
 
+// A startup question disappearing is not proof the agent is ready for the held words.
+pub(super) fn ready(target: &Value) -> bool {
+    let Ok(t) = serde_json::from_value::<crate::koala::Target>(target.clone()) else { return false };
+    if crate::wired::is(&t.pane) || crate::mux::pid(&t.pane) != Some(t.pid) { return false; }
+    let screen = crate::mux::capture(&t.pane);
+    crate::asks::on_pane(&t.pane, &t.agent, &screen).is_none() && !crate::live::sign_in(&screen)
+        && crate::tmux::check_phone_input(&t.pane, &t.agent, &screen).is_ok()
+}
+
+// The client can echo a target, never choose a command, socket or path.
+pub(super) fn attach_agent(target: Value, cols: u16, rows: u16) -> Result<crate::terminal::Attachment, String> {
+    use crate::{koala::Target, mux, tmux, wired};
+    use portable_pty::CommandBuilder;
+    const CHANGED: &str = "The agent changed. Open the thread again.";
+    let target: Target = serde_json::from_value(target).map_err(|_| CHANGED)?;
+    let _input = mux::pane_lock(&target.pane, "input")?.ok_or("A message is on its way.")?;
+    let p = mux::try_all_panes()?.into_iter().find(|p| p.id == target.pane && p.pid != 0
+        && p.managed && p.machine.is_empty() && p.terminal.is_none() && p.alive == Some(true)
+        && Target::of(p) == target).ok_or(CHANGED)?;
+    tmux::check_unattached(&p.id)?;
+    let mut cmd = if wired::is(&p.id) {
+        if p.agent != "codex" || Path::new(&p.stream) != wired::dir(&p.id) {
+            return Err(CHANGED.into());
+        }
+        let argv = crate::sub::codex_terminal(&p)?;
+        let mut cmd = CommandBuilder::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        cmd
+    } else {
+        if !p.stream.is_empty() { return Err(CHANGED.into()); }
+        let view = tmux::screen_command(&p.id, false, Some(p.pid))?;
+        let mut cmd = CommandBuilder::new(view.get_program());
+        cmd.args(view.get_args());
+        cmd
+    };
+    cmd.cwd(p.folder());
+    cmd.env("TERM", "xterm-256color");
+    cmd.env_remove("TMUX");
+    cmd.env_remove("TMUX_PANE");
+    crate::terminal::Attachment::spawn(cmd, &p.id, cols, rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_terminal_belongs_to_the_open_local_thread_and_process() {
+        let mut panel = Panel::default();
+        let host = "here".to_string();
+        let target = json!({"agent":"claude","pid":23,"pane":"%5","conv":""});
+        let mut state = json!({"thread":"shop","machine":host,"cwd":"/shop","target":target});
+        panel.state(&state, Some(&host), Weak::new());
+        assert!(panel.agent("shop", &target));
+        assert!(!panel.agent("other", &target));
+        for field in ["pid", "pane", "agent", "conv"] {
+            let mut stale = target.clone();
+            stale[field] = Value::Null;
+            assert!(!panel.agent("shop", &stale));
+        }
+        let mut attached = target.clone();
+        for (id, ok) in [("first", true), ("second", false)] {
+            state["target"]["conv"] = json!(id);
+            panel.state(&state, Some(&host), Weak::new());
+            assert_eq!(panel.follows("shop", &mut attached), ok);
+        }
+        state["machine"] = json!("away");
+        panel.state(&state, Some(&host), Weak::new());
+        assert!(!panel.agent("shop", &target));
+        state["machine"] = json!(host);
+        state["target"]["pane"] = json!("w-abc123");
+        panel.state(&state, Some(&host), Weak::new());
+        assert!(!panel.agent("shop", &state["target"]));
+        state["target"]["agent"] = json!("codex");
+        panel.state(&state, Some(&host), Weak::new());
+        assert!(panel.agent("shop", &state["target"]));
+    }
 
     #[test]
     fn only_the_current_local_thread_can_start_a_terminal() {
