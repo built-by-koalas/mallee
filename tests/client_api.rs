@@ -872,7 +872,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 100);
+    assert_eq!(count, 101);
 }
 
 #[test]
