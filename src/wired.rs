@@ -63,12 +63,18 @@ pub(crate) fn past(pane: &str) -> Option<BTreeMap<String, String>> {
     read(&dir(pane)).or_else(|| read_at(&dir(pane).join(CLOSED)))
 }
 
-/// The one that had this session of the agent's last, of those that run no more.
+/// A hidden replacement takes precedence over an older record, so resume can't fall through to a terminal.
 pub(crate) fn last_of(agent: &str, session: &str) -> Option<String> {
     let entries = std::fs::read_dir(streams()).ok()?;
-    entries.flatten().filter_map(|e| e.file_name().into_string().ok())
-        .filter(|w| past(w).is_some_and(|l| l.get("mallee_agent").is_some_and(|a| a == agent)) && wire::at(&dir(w)).session(&dir(w)).as_deref() == Some(session))
-        .max_by_key(|w| std::fs::metadata(dir(w).join("session")).and_then(|m| m.modified()).ok())
+    entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|w| is(w))
+        .filter_map(|w| {
+            let at = dir(&w);
+            let open = labels(&w);
+            let hidden = open.as_ref().and_then(|l| l.get("mallee_parent")).is_some_and(|p| p == crate::mux::SWITCHING);
+            let labels = if hidden { open } else { past(&w) }?;
+            if labels.get("mallee_agent")? != agent || wire::at(&at).session(&at).as_deref() != Some(session) { return None; }
+            Some((hidden, std::fs::metadata(at.join("session")).and_then(|m| m.modified()).ok(), w))
+        }).max().map(|(_, _, w)| w)
 }
 
 /// Said once that it can't go on over its protocol: `past` offers it no more.
