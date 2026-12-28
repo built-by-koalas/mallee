@@ -147,7 +147,7 @@ impl Home {
                 });
                 if begin && !trust && let Err(e) = &said {
                     if typed.get() {
-                        return Err(Refusal::Maybe(format!("The message may have reached the agent. Kept {cwd}. {e}")));
+                        return Err(after_attempt(cwd, e, pane.as_deref()));
                     }
                     if let Some(id) = pane {
                         mux::close(&id);
@@ -191,6 +191,14 @@ impl Home {
             _ => Err("Two worktrees have that name. Start this one on the computer.".into()),
         }
     }
+}
+
+fn after_attempt(cwd: &str, why: &str, pane: Option<&str>) -> Refusal {
+    // The terminal checks for a box before it pastes. The agent still started, so keep its checkout and start key.
+    if why == mux::NO_BOX && pane.is_some_and(|id| !id.is_empty() && !crate::wired::is(id)) {
+        return Refusal::Maybe(format!("{why} Kept {cwd}."));
+    }
+    Refusal::Maybe(format!("The message may have reached the agent. Kept {cwd}. {why}"))
 }
 
 /// A koala asked for with no agent named: the one last chosen here, on its model, else claude, as koala opens itself.
@@ -276,6 +284,24 @@ fn start_once(dir: &Path, key: &str, place: impl FnOnce(&mut sub::StartedTree) -
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    #[test]
+    fn a_missing_box_prevents_delivery_but_the_start_is_not_repeated() {
+        let keys = tempfile::tempdir().unwrap();
+        let first = once(keys.path(), "first-key", || Ok("shop".into()), |cwd| Err(after_attempt(cwd, mux::NO_BOX, Some("%1"))));
+        assert_eq!(first, Err(Refusal::Maybe(format!("{} Kept shop.", mux::NO_BOX))));
+        assert!(began(keys.path(), "first-key"));
+        assert!(matches!(once(keys.path(), "first-key", || unreachable!(), |_| unreachable!()), Err(Refusal::Maybe(_))));
+    }
+
+    #[test]
+    fn an_uncertain_send_stays_uncertain_even_if_it_quotes_the_box_error() {
+        let unknown = format!("What you sent {} there: {}", crate::remote::machine::MAYBE_SENT, mux::NO_BOX);
+        for (why, pane) in [(unknown.as_str(), Some("%1")), (mux::NO_BOX, Some("w-abc123")), (mux::NO_BOX, None), (mux::NO_BOX, Some(""))] {
+            assert_eq!(after_attempt("shop", why, pane),
+                Refusal::Maybe(format!("The message may have reached the agent. Kept shop. {why}")));
+        }
+    }
 
     #[test]
     fn begin_undo_is_limited_to_an_unchanged_new_checkout_before_delivery() {
