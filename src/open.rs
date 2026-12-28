@@ -145,12 +145,7 @@ impl Opened {
             state["since"] = json!(at);
         }
         (state["plan"], state["review"]) = (json!(s.plan().is_some()), json!(self.reviewed(!files.is_empty())));
-        if !state["target"].is_null() {
-            state["target"]["machine"] = json!(row.machine);
-            state["agent_terminal"] = json!(self.t.pane.as_ref().is_some_and(|p|
-                p.managed && p.machine.is_empty() && p.terminal.is_none()
-                && (p.stream.is_empty() || (crate::wired::is(&p.id) && p.agent == "codex"))));
-        }
+        if !state["target"].is_null() { state["target"]["machine"] = json!(row.machine); }
         if state["asks"].is_object() { self.tell_leave(s, &mut state["asks"], &self.works_in()); }
         if let Some(words) = &self.starting { (state["starting"], state["pending"]) = (json!(true), json!(crate::plan::shown(words))); }
     }
@@ -1485,20 +1480,6 @@ mod tests {
         s.dirty = false;
         home.refresh(&mut s);
         assert!(s.dirty && crate::serve::state(&s).get("folder_gone").is_none());
-    }
-
-    #[test]
-    fn headless_pane_has_no_agent_terminal() {
-        let (mut home, mut s) = (Home::new("/project".into()), session());
-        let mut t = at_rest("a", Path::new("/shop"));
-        for (stream, expected) in [("", true), ("stream", false)] {
-            t.pane = Some(mux::Pane { id: "%5".into(), agent: "claude".into(), managed: true, stream: stream.into(), ..Default::default() });
-            home.threads = vec![t.clone()];
-            home.sample_open(&mut s);
-            let mut state = json!({"target":{"pane":"%5","agent":"claude"}});
-            s.opened.as_ref().unwrap().tell(&s, &mut state);
-            assert_eq!(state["agent_terminal"], expected);
-        }
     }
 
     #[test]
