@@ -41,7 +41,8 @@ impl Look {
     /// As things are now, the agent's own box too. (Panes that can't be read are never taken for nobody there)
     fn now(t: &Thread) -> Result<Self, String> {
         let look = Self::at(t, &mux::try_all_panes()?);
-        let own_box = look.agent.as_ref().is_some_and(|p| tmux::box_screen(&p.id, &p.agent).and_then(|screen| tmux::check_box(&p.agent, &screen, true)).is_err());
+        let own_box = look.agent.as_ref().is_some_and(|p| !crate::wired::is(&p.id)
+            && tmux::box_screen(&p.id, &p.agent).and_then(|screen| tmux::check_box(&p.agent, &screen, true)).is_err());
         // (a helper by its name, for in this thread there is nothing to choose)
         let of = |p: &mux::Pane| crate::switching::may_type(&p.id, None).err();
         let switched = look.agent.as_ref().and_then(of).or_else(|| look.helpers.iter().find_map(|p| of(p).map(|why| format!("{}: {why}", sub::called(p)))));
@@ -192,6 +193,32 @@ mod tests {
 
     fn pane(id: &str, pid: u32, conv: &str, parent: &str) -> mux::Pane {
         mux::Pane { id: id.into(), pid, agent: "claude".into(), agent_session: conv.into(), parent: parent.into(), alive: Some(true), state: "done".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_running_protocol_thread_has_no_terminal_box_to_check() {
+        if std::env::var_os("MALLEE_TEST_WIRED_END").is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"]);
+            for var in ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TMUX_TMPDIR"] { run.env(var, home.path()); }
+            for var in ["TMUX", "TMUX_PANE", "MALLEE_MUX"] { run.env_remove(var); }
+            run.env("MALLEE_TEST_WIRED_END", "1").env("MALLEE_MUX_TMUX_SOCKET", home.path().join("mux"));
+            let out = run.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        let (id, dir) = crate::wired::fresh().unwrap();
+        let held = std::fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "claude"), ("mallee_started", "1"), ("mallee_stream", &dir.to_string_lossy())]).unwrap();
+        let mut t = thread();
+        t.pane = Some(pane(&id, 0, "c1", ""));
+        let told = Look::now(&t).unwrap().told(&t);
+        assert_eq!(told["delete"], "claude is running in it. End it first.");
+        assert_eq!(told["end"], true);
+        assert!(told.get("own_box").is_none());
     }
 
     #[test]
