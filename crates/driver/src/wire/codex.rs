@@ -299,13 +299,25 @@ impl Wire for Codex {
     }
 
     fn settings(&self, dir: &Path) -> Vec<Setting> {
+        self.screen(dir).0
+    }
+
+    fn screen(&self, dir: &Path) -> (Vec<Setting>, Option<String>) {
         let seen = Seen::of(dir);
+        let mode = self.mode(dir);
+        // Account defaults stay unnamed for starts and switches. Only show what Codex confirmed.
+        let shown = match mode.as_deref() {
+            _ if seen.thread.as_ref().is_none_or(String::is_empty) => "",
+            Ok("") => ["ask", "edits", "auto"].into_iter().find(|m| held(m, &seen.opened).is_ok()).unwrap_or_default(),
+            Ok(m @ ("ask" | "edits" | "auto" | "plan")) => m,
+            _ => "",
+        }.to_string();
         if seen.models.is_null() {
-            return Vec::new();
+            return (Vec::new(), Some(shown));
         }
         let mut now = kept_settings(dir);
-        now.insert("mode".into(), json!(self.mode(dir).unwrap_or_default()));
-        choices(&seen.models, &seen.opened, &now)
+        now.insert("mode".into(), json!(mode.unwrap_or_default()));
+        (choices(&seen.models, &seen.opened, &now), Some(shown))
     }
 
     fn set(&self, dir: &Path, setting: &str, value: &str) -> Result<(), String> {

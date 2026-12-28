@@ -258,11 +258,13 @@ fn peer_reported_modes_do_not_restore_the_auto_flag() {
         };
         report("B", "plan");
         assert_eq!(Acp.mode(&dir).unwrap(), "auto");
+        assert_eq!(Acp.screen(&dir).1.as_deref(), Some("ask"));
         report("A", "plan");
         assert_eq!(seen(&dir).mode_now(&dir), "plan");
         report("A", "ask");
         SEEN.lock().unwrap().remove(&dir);
         assert_eq!(seen(&dir).mode_now(&dir), "ask");
+        assert_eq!(Acp.screen(&dir).1.as_deref(), Some("ask"));
         assert_eq!(Acp.terminal(&dir, "grok", "A").unwrap(), ["grok", "--resume", "A", "--permission-mode", "plan"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
