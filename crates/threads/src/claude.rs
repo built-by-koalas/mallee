@@ -369,6 +369,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
             if !corrects(e) && e["message"]["content"].as_array().into_iter().flatten().any(|b| b["text"].as_str().is_some_and(|t| t.starts_with("[Request interrupted by user for tool use]")))
                 && let Some(t) = ctx.turns.iter_mut().rev().find(|t| t.kind == "tool").filter(|t| t.status == "rejected") {
                     t.status = "interrupted".into();
+                    t.refused_by_user = false;
                 }
             let said = typed(e);
             let shown = pictures(e);
@@ -384,7 +385,7 @@ fn entry(e: &Value, ctx: &mut Ctx) {
             // the message, so it identifies the call only when there is one result.
             let content = e["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
             let decision = &e["permissionDecision"];
-            let refused = decision["decision"] == "reject" && decision["source"] == "user_reject"
+            let refused = decision["decision"] == "reject"
                 && content.iter().filter(|b| b["type"] == "tool_result").count() == 1;
             // what tools gave back, a picture pasted beside it or not
             for b in content {
@@ -397,7 +398,11 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                     };
                     let failed = b["is_error"] == true;
                     if failed && (refused || e["toolUseResult"] == "User rejected tool use" || out.starts_with("The user doesn't want to proceed with this tool use.")) {
-                        ctx.outcome(id, if corrects(e) && out.contains(CORRECTION) { "interrupted" } else { "rejected" });
+                        if let Some(t) = ctx.result_turn(id) {
+                            let stopped = corrects(e) && out.contains(CORRECTION);
+                            t.status = if stopped { "interrupted" } else { "rejected" }.into();
+                            t.refused_by_user = !stopped && refused && decision["source"] == "user_reject";
+                        }
                     } else {
                         ctx.result(id, failed);
                     }
@@ -913,7 +918,7 @@ mod tests {
     fn a_protocol_refusal_is_a_decision_not_an_error_message() {
         let result = |id: &str| json!({"type":"tool_result","tool_use_id":id,"is_error":true,"content":"Please leave it alone."});
         let mut ctx = Ctx::default();
-        for id in ["no", "failed", "other", "accepted"] {
+        for id in ["no", "failed", "other", "accepted", "rule"] {
             ctx.call(id, Turn { kind: "tool".into(), ..Default::default() });
         }
         let mut row = json!({"type":"user","permissionDecision":{"decision":"reject","source":"user_reject"},
@@ -925,7 +930,11 @@ mod tests {
         row["permissionDecision"] = json!({"decision":"accept","source":"user_temporary"});
         row["message"]["content"] = json!([result("accepted")]);
         line(&row, &mut ctx);
-        assert_eq!(ctx.turns.iter().map(|t| t.status.as_str()).collect::<Vec<_>>(), ["rejected", "error", "error", "error"]);
+        row["permissionDecision"] = json!({"decision":"reject","source":"config"});
+        row["message"]["content"] = json!([result("rule")]);
+        line(&row, &mut ctx);
+        let outcomes = ctx.turns.iter().map(|t| (t.status.as_str(), t.refused_by_user)).collect::<Vec<_>>();
+        assert_eq!(outcomes, [("rejected", true), ("error", false), ("error", false), ("error", false), ("rejected", false)]);
     }
 
     #[test]
@@ -935,6 +944,7 @@ mod tests {
         line(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","is_error":true,
             "content":"The user doesn't want to proceed with this tool use. The tool use was rejected."}]}}), &mut ctx);
         assert_eq!(ctx.turns[0].status, "rejected");
+        assert!(!ctx.turns[0].refused_by_user);
     }
 
     #[test]

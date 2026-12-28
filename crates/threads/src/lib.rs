@@ -822,6 +822,7 @@ impl Ctx {
         if let Some(result) = self.unmatched.as_mut().and_then(|m| m.remove(id)) {
             if result.status != "returned" || t.shell_command().is_some() || t.is_edit() {
                 t.status = result.status;
+                t.refused_by_user = result.refused_by_user;
             }
             if !result.patch.is_empty() {
                 t.patch = result.patch;
@@ -933,6 +934,7 @@ impl Ctx {
     fn outcome(&mut self, id: &str, status: &str) {
         if let Some(t) = self.result_turn(id) {
             t.status = status.into();
+            t.refused_by_user = false;
         }
     }
 
@@ -1676,13 +1678,16 @@ mod tests {
             "toolUseResult":{"structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-a","+b"]}]}});
         let no = |id: &str| json!({"type":"user","toolUseResult":"User rejected tool use","message":{"content":[
             {"type":"tool_result","tool_use_id":id,"is_error":true,"content":"declined"}]}});
-        let tail = format!("{}\n{}\n", ok("applied"), no("declined"));
+        let mut declined = no("declined");
+        declined["permissionDecision"] = json!({"decision":"reject","source":"user_reject"});
+        let tail = format!("{}\n{declined}\n", ok("applied"));
         std::fs::write(&file, format!("{calls}\n{tail}")).unwrap();
         let c = Conversation { agent: "claude", file, ..Default::default() };
         let (mut f, start) = Follower::from_end(c.clone(), tail.len() as u64);
         assert!(f.changes().is_empty());
         let (older, _) = f.read_before(start.unwrap(), CHUNK as u64, FROM_END + 1);
         assert_eq!(older[0].status, "rejected");
+        assert!(older[0].refused_by_user);
         assert_eq!(older[1].status, "ok");
         assert_eq!(older[1].patch, "@@ -1,1 +1,1 @@\n-a\n+b");
         assert!(older[2..].iter().all(|t| t.status.is_empty()));
@@ -1696,6 +1701,7 @@ mod tests {
         assert_eq!(updated[0].patch, older[1].patch);
         assert_eq!(updated[1].n, older[3].n);
         assert_eq!(updated[1].status, "rejected");
+        assert!(!updated[1].refused_by_user);
         assert!(f.changes().is_empty());
         std::fs::remove_file(c.file).unwrap();
     }

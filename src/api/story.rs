@@ -151,7 +151,7 @@ fn did(t: &readers::Turn, open: bool) -> Part {
     }
     // The tool request precedes permission. Only its result says what happened.
     let what = match (t.text.strip_prefix("Ran "), t.status.as_str()) {
-        (Some(_), "rejected") => crate::transcript::rejected_tool(t),
+        (Some(command), "rejected") => format!("Not run: {command}"),
         (Some(command), "interrupted" | "stopped") => format!("Interrupted: {command}"),
         (Some(command), "error" | "failed") => format!("Failed: {command}"),
         (Some(command), "running") => format!("Running {command}"),
@@ -561,6 +561,7 @@ mod tests {
                 text: "Ran echo a".into(),
                 note: "echo a\necho b".into(),
                 status: status.into(),
+                refused_by_user: status == "rejected",
                 ..Default::default()
             };
             let Part::Did { what, detail, .. } = did(&turn, true) else {

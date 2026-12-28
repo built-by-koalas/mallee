@@ -11,6 +11,9 @@ pub struct Turn {
     pub at: String,
     pub text: String,
     pub status: String,
+    /// An explicit user rejection in the result. A declined tool alone names no actor.
+    #[serde(skip)]
+    pub refused_by_user: bool,
     pub options: Vec<String>,
     pub from: String,
     pub to: String,
@@ -72,6 +75,7 @@ impl Turn {
     /// A call that was cut before it gave anything: it is not said to have run.
     pub fn stopped(&mut self) {
         self.status = "interrupted".into();
+        self.refused_by_user = false;
         if let Some(what) = self.text.strip_prefix("Ran ") {
             self.text = format!("Stopped {what}");
         }

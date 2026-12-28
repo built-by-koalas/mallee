@@ -129,15 +129,18 @@ pub fn tool_skipped(t: &Turn) -> bool {
 
 /// A saved tool label describes the request in the past tense, even after No.
 pub(crate) fn rejected_tool(t: &Turn) -> String {
-    if let Some(command) = t.text.strip_prefix("Ran ") {
-        return format!("Not run: {command}");
+    if let Some(command) = t.text.strip_prefix("Ran ").or_else(|| t.text.strip_prefix("You refused ")) {
+        let why = if t.refused_by_user { "Not run, the person refused it" } else { "Not run" };
+        return format!("{why}: {command}");
     }
-    if t.is_edit() {
+    if t.is_edit() || t.text == "Rejected edit" {
+        let why = if t.refused_by_user { "Edit refused by the person" } else { "Rejected edit" };
         return match std::path::Path::new(&t.file).file_name() {
-            Some(file) => format!("Rejected edit: {}", file.to_string_lossy()),
-            None => "Rejected edit".into(),
+            Some(file) => format!("{why}: {}", file.to_string_lossy()),
+            None => why.into(),
         };
     }
+    if t.refused_by_user { return format!("Refused by the person: {}", t.text); }
     if t.name.is_empty() { t.text.clone() } else { format!("Rejected: {}", t.text) }
 }
 

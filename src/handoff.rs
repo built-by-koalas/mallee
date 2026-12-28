@@ -190,19 +190,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (file, _) = write(dir.path(), "claude", "c", "/shop", &turns).unwrap();
         let text = std::fs::read_to_string(file).unwrap();
-        assert!(text.ends_with("- Not run: printf stock\n- Ran false (it failed)\n"), "{text}");
+        assert!(text.ends_with("- Not run, the person refused it: printf stock\n- Ran false (it failed)\n"), "{text}");
         assert_eq!((turns[0].status.as_str(), turns[1].status.as_str()), ("rejected", "error"));
     }
 
     #[test]
     fn a_protocol_refusal_and_a_failed_command_in_the_recap() {
-        assert_eq!(crate::recap::transcript("claude", &claude_protocol_tools()), "claude: Not run: printf stock\nclaude ran false (failed)\n");
+        assert_eq!(crate::recap::transcript("claude", &claude_protocol_tools()), "claude: Not run, the person refused it: printf stock\nclaude ran false (failed)\n");
     }
 
     #[test]
     fn a_rejected_edit_keeps_the_file_without_claiming_changes() {
         let t = Turn { kind: "tool".into(), text: "Edited cart.rs +1 −1".into(), file: "src/cart.rs".into(),
-            status: "rejected".into(), ..Turn::default() };
+            status: "rejected".into(), refused_by_user: true, ..Turn::default() };
+        assert_eq!(written("claude", &t), "- Edit refused by the person: cart.rs\n");
+        assert_eq!(crate::recap::transcript("claude", &[t]), "claude: Edit refused by the person: cart.rs\n");
+    }
+
+    #[test]
+    fn a_rejection_with_no_actor_names_no_person() {
+        let mut t = Turn { kind: "tool".into(), text: "Ran pwd".into(), status: "rejected".into(), ..Turn::default() };
+        assert_eq!(written("codex", &t), "- Not run: pwd\n");
+        t.text = "You refused pwd".into();
+        assert_eq!(crate::recap::transcript("codex", std::slice::from_ref(&t)), "codex: Not run: pwd\n");
+        t.text = "Edited cart.rs +1 −1".into();
+        t.file = "src/cart.rs".into();
         assert_eq!(written("claude", &t), "- Rejected edit: cart.rs\n");
         assert_eq!(crate::recap::transcript("claude", &[t]), "claude: Rejected edit: cart.rs\n");
     }
