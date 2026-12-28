@@ -43,6 +43,7 @@ pub struct Sources {
     pub roots: Vec<String>,
     pub folders: HashMap<String, usize>,
     pub branches: HashMap<String, String>,
+    pub tips: HashMap<String, String>,
     pub unread: Vec<(String, String)>,
     pub home: String,
     pub panes: Vec<mux::Pane>,
@@ -65,6 +66,7 @@ impl Sources {
             .collect();
         let mut folders = HashMap::new();
         let mut branches = HashMap::new();
+        let mut tips = HashMap::new();
         // Home, sidebar and inbox can start together. Bound cold Git probes across readers
         // and merge each batch in saved order so folder indices stay stable.
         static LANES: [std::sync::Mutex<()>; 6] = [const { std::sync::Mutex::new(()) }; 6];
@@ -76,13 +78,17 @@ impl Sources {
                     let _turn = lane.lock().unwrap_or_else(|e| e.into_inner());
                     for (root, slot) in chunk.iter().zip(out) {
                         let repo = mallee_branches::Repo::open(Path::new(root)).ok();
-                        *slot = Some((session::checkout_names(root, repo.as_ref()), repo.is_some()));
+                        *slot = Some((session::checkout_heads(root, repo.as_ref()), repo.is_some()));
                     }
                 });
             }
         });
         for (i, project) in projects.into_iter().enumerate() {
-            let (trees, git) = project.unwrap();
+            let (heads, git) = project.unwrap();
+            let trees: Vec<_> = heads.into_iter().map(|(path, name, tip)| {
+                if !tip.is_empty() { tips.insert(path.clone(), tip); }
+                (path, name)
+            }).collect();
             visit(&trees, git);
             for (path, branch) in trees {
                 if !branch.is_empty() {
@@ -91,7 +97,7 @@ impl Sources {
                 folders.insert(path, i);
             }
         }
-        let mut sources = Self { roots, folders, branches, home, ..Default::default() };
+        let mut sources = Self { roots, folders, branches, tips, home, ..Default::default() };
         sources.look();
         let Self { folders, panes, home, .. } = &sources;
         let mut paths: Vec<_> = folders.keys().cloned().collect();

@@ -150,6 +150,9 @@ export interface Agent {
   /** missing: not known, and nothing is said */
   left?: Left;
   model: string;
+  /** What an unnamed start would use, where known. Omission leaves the choice to the agent. */
+  default_model?: string;
+  default_effort?: string;
   models: Model[];
   efforts: string[];
 }
@@ -370,7 +373,7 @@ export interface LayoutTold { new_layout?: boolean; notices?:{asks:boolean; fail
 /** One line of the stream. An event with another name is passed over. */
 export type FromServer =
   /** first, on each connection: `stream` goes with everything the page sends */
-  | { event: "hello"; stacks?: boolean; stack_action?: boolean; stream: string; host: string; version: string; os: "mac" | "linux"; /** of tui.toml, what the page follows too */ layout?: LayoutTold }
+  | { event: "hello"; checked_start?: boolean; stacks?: boolean; stack_action?: boolean; stream: string; host: string; version: string; os: "mac" | "linux"; /** of tui.toml, what the page follows too */ layout?: LayoutTold }
   /** the list: whole, or with `changes` only new and different rows, and in `gone` those no longer in it: that says nothing
    *  of the thread, which can be open here. `machines`, whole each time and this computer first, says how many aren't in it,
    *  whose addresses open all the same: `more` at rest and older, for they are too many, and `away` that were archived or
@@ -466,7 +469,7 @@ export interface Places {
     state: "ok" | "connecting" | "offline" | "old";
     offline_since?: number;
     /** `id` is opaque; a worktree's name is "" for the main checkout */
-    projects: { id: string; name: string; worktrees: { name: string; branch: string }[] }[];
+    projects: { id: string; name: string; worktrees: { name: string; branch: string; tip?: string }[] }[];
     agents: Agent[];
   }[];
 }
@@ -727,7 +730,10 @@ export interface Calls extends FindCalls, StopCalls, BackCalls {
    *  new thread instead before this is answered. The same key asks again what came of it, and begins it only where surely none began.
    *  In the mode the agent's own settings say, as from the terminal; the state has it. No `project`: a koala. No `worktree`: a new one, on `branch` or one named after the words */
   start: {
-    params: { machine: string; project?: string; worktree?: string; branch?: string; agent: AgentName; model: string; effort: string; text: string; /** ids of what goes with the first words, from New thread's box */ files?: string[]; n?: number };
+    params: { machine: string; project?: string; worktree?: string; branch?: string;
+      /** Local checked_start only. Either make a branch from this base, or check out this exact existing layer without making a branch. */
+      base?: { branch: string; tip: string }; existing?: { branch: string; tip: string };
+      agent: AgentName; model: string; effort: string; text: string; /** ids of what goes with the first words, from New thread's box */ files?: string[]; n?: number };
     result: { thread: ThreadId };
   };
   /** 5. The folders in one, the home folder first; `up` is the one around it, `path` is only to be read, `more` how many

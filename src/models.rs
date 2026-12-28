@@ -1038,8 +1038,12 @@ pub fn catalog(agents: &[crate::agents::AgentInfo], rules: &[Rule], recent: &[(S
 
 /// The catalog under the person's rules as they are now. A file that can't be read leaves nothing usable, and says why.
 pub fn catalog_now(agents: &[crate::agents::AgentInfo], recent: &[(String, String)]) -> Vec<CatalogAgent> {
-    let why = match load() {
-        Ok(rules) => return catalog(agents, &rules, recent),
+    catalog_with(agents, recent, &load())
+}
+
+pub(crate) fn catalog_with(agents: &[crate::agents::AgentInfo], recent: &[(String, String)], rules: &Result<Vec<Rule>, String>) -> Vec<CatalogAgent> {
+    let why = match rules {
+        Ok(rules) => return catalog(agents, rules, recent),
         Err(why) => why,
     };
     let mut entries = catalog(agents, &[], recent);

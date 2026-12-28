@@ -527,11 +527,36 @@ pub(crate) fn session_request(s: &mut Session, method: &str, p: &Value) -> Resul
 /// (per agent `usable`, `why`, `until`, `switches`, `more`; per model `rule`, `usable`, `why`,
 /// `until`, `efforts`), keeping `AgentInfo`'s existing fields and `missing` for uninstalled ones.
 pub(crate) fn catalog_agents(agents: &[agents::AgentInfo], machine: &str, recent: &[(String, String)]) -> Value {
-    let mut entries = crate::models::catalog_now(agents, recent);
+    let rules = crate::models::load();
+    let mut entries = crate::models::catalog_with(agents, recent, &rules);
     crate::models::mark_limits(&mut entries);
     let mut told = json!(entries);
+    if let Ok(rules) = rules { say_defaults(&mut told, agents, &rules); }
     say_missing(&mut told, machine);
     told
+}
+
+/// Report only what an unnamed start resolves to or the agent marked as its
+/// own default. Discovery can supply the list after AgentInfo was created.
+pub(crate) fn say_defaults(told: &mut Value, agents: &[agents::AgentInfo], rules: &[crate::models::Rule]) {
+    let last = crate::session::last_chosen();
+    for (row, a) in told.as_array_mut().into_iter().flatten().zip(agents) {
+        if !a.installed || row["usable"] == false { continue; }
+        let previous = last.as_ref().filter(|(name, _)| name == &a.name).map(|(_, m)| m.as_str());
+        let Ok(start) = crate::models::may_start_person_in(rules, &a.name, "", "", &a.models, previous) else { continue };
+        let mut candidates = a.models.iter().filter(|m| {
+            if !start.model.is_empty() { m.id == start.model }
+            else { m.default || m.id == a.model }
+        });
+        let Some(m) = candidates.next() else { continue };
+        if candidates.next().is_some() || m.id.is_empty() || m.id == "default" { continue; }
+        let (model, effort) = (a.name == "agy").then(|| agents::split_agy_effort(&m.id)).flatten()
+            .unwrap_or((&m.id, &m.effort));
+        if !effort.is_empty() && !a.efforts.iter().any(|e| e == effort) { continue; }
+        if crate::models::may_start_person_in(rules, &a.name, model, effort, &a.models, None).is_err() { continue; }
+        row["default_model"] = json!(model);
+        if !effort.is_empty() { row["default_effort"] = json!(effort); }
+    }
 }
 
 /// A model its agent listed the last time and doesn't now is told once more, as one that can't be taken. An agent that
@@ -1536,7 +1561,7 @@ mod tests {
                 efforts: vec!["low".into(), "high".into()],
                 models: vec![
                     agents::Model { id: "gemini-4-carbon-low".into(), label: "Gemini 4 Carbon (Low)".into(), ..Default::default() },
-                    agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), ..Default::default() },
+                    agents::Model { id: "gemini-4-carbon-high".into(), label: "Gemini 4 Carbon (High)".into(), default: true, ..Default::default() },
                 ],
                 ..Default::default()
             },
@@ -1563,6 +1588,24 @@ mod tests {
         assert_eq!(agy["switches"], "restart");
         assert_eq!(agy["models"][0]["id"], "gemini-4-carbon");
         assert_eq!(agy["models"][0]["efforts"], json!(["low", "high"]));
+        assert_eq!(agy["default_model"], "gemini-4-carbon");
+        assert_eq!(agy["default_effort"], "high");
+        assert!(claude.get("default_model").is_none(), "the first allowed model is not a default");
+        let mut home = crate::home::sample();
+        home.web = true;
+        home.sources.tips.insert(home.sources.roots[0].clone(), "1".repeat(40));
+        let local = &home.places(&list)["machines"][0];
+        assert_eq!(local["projects"][0]["worktrees"][0]["tip"], "1".repeat(40));
+        assert_eq!(local["agents"][1]["default_model"], agy["default_model"]);
+        assert_eq!(local["agents"][1]["default_effort"], agy["default_effort"]);
+        let mut defaults = list.clone();
+        defaults[1].models[0].default = true;
+        assert!(catalog_agents(&defaults, "shop-box", &[])[1].get("default_model").is_none(), "two defaults are ambiguous");
+        defaults[0].models[0].effort = "low".into();
+        std::fs::write(crate::config_file("last"), "claude\nopus\n").unwrap();
+        let resumed = catalog_agents(&defaults, "shop-box", &[]);
+        assert_eq!(resumed[0]["default_model"], "opus");
+        assert_eq!(resumed[0]["default_effort"], "low");
         let pi = &told[2];
         assert_eq!(pi["usable"], false);
         assert_eq!(pi["why"], "not installed");
@@ -1572,6 +1615,7 @@ mod tests {
         std::fs::write(&cfg, "bad = [\n").unwrap();
         let broken = catalog_agents(&list, "shop-box", &[]);
         for a in broken.as_array().unwrap() {
+            assert!(a.get("default_model").is_none());
             assert_eq!(a["usable"], false);
             assert!(a["why"].as_str().is_some_and(|w| w.contains("models.toml")));
             for m in a["models"].as_array().unwrap() {

@@ -1036,16 +1036,20 @@ pub(crate) fn every_head(threads: Vec<Conversation>, mut panes: Vec<mux::Pane>) 
 
 /// Timeline folders and their branches (checkout name when detached), from the same Git listing.
 pub fn project_checkouts(root: &str) -> Vec<(String, String)> {
-    checkout_names(root, mallee_branches::Repo::open(Path::new(root)).ok().as_ref())
+    checkout_heads(root, mallee_branches::Repo::open(Path::new(root)).ok().as_ref())
+        .into_iter().map(|(path, name, _)| (path, name)).collect()
 }
 
-pub(crate) fn checkout_names(root: &str, repo: Option<&mallee_branches::Repo>) -> Vec<(String, String)> {
-    let trees = repo.and_then(|r| r.checkout_names().ok()).unwrap_or_default();
-    let mut roots: Vec<_> = trees.into_iter().map(|(path, name)| (path.to_string_lossy().into_owned(), name))
-        .filter(|(p, _)| !p.contains("/.claude/worktrees/")).collect();
+/// A detached checkout bears its folder's name, but never offers it as a branch.
+pub(crate) fn checkout_heads(root: &str, repo: Option<&mallee_branches::Repo>) -> Vec<(String, String, String)> {
+    let trees = repo.and_then(|r| r.listed().ok()).unwrap_or_default();
+    let mut roots: Vec<_> = trees.into_iter().map(|w| {
+        let tip = if w.branch.is_some() && !w.head.bytes().all(|c| c == b'0') { w.head } else { String::new() };
+        (w.path.to_string_lossy().into_owned(), w.branch.unwrap_or(w.name), tip)
+    }).filter(|(p, _, _)| !p.contains("/.claude/worktrees/")).collect();
     match roots.as_mut_slice() {
-        [] => roots.push((root.to_owned(), String::new())),
-        [(path, _)] => root.clone_into(path),
+        [] => roots.push((root.to_owned(), String::new(), String::new())),
+        [(path, _, _)] => root.clone_into(path),
         _ => {}
     }
     roots

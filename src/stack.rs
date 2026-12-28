@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 pub use mallee_branches::stack::{Layer, REBASE_STOPPED, stopped};
 mod action;
 mod idle;
-pub(crate) use action::action;
+pub(crate) use action::{action, locked};
 pub(crate) use idle::opening;
 
 pub const HELP: &str = "mallee stack [show]                 list branches and their parents, base first

@@ -36,13 +36,12 @@ fn matches(rows: &[SidebarLayer], seen: &[Seen]) -> bool {
     })
 }
 
-pub(crate) fn action(root: &str, params: &serde_json::Value) -> Result<String, String> {
-    let request: Request = serde_json::from_value(params.clone()).map_err(|_| "Choose a layer in this project.")?;
-    let Request { checkout, branch, layers, action } = request;
+/// Keep checked starts, switches and restacks on the same repository turn.
+pub(crate) fn locked(root: &str) -> Result<(Repo, std::fs::File), String> {
     let root_path = Path::new(root);
     // Shared with sub::worktree. Read even the repository settings under the lock.
     let common = mallee_branches::common_dir(root_path).ok_or(CHANGED)?;
-    let _turn = crate::files::turn(&common.join("mallee/places/turn"))?;
+    let turn = crate::files::turn(&common.join("mallee/places/turn"))?;
     let repo = Repo::open(root_path)?;
     if repo.common != mallee_branches::resolved(&common) { return Err(CHANGED.into()); }
     // Missing objects in partial clones can trigger a network fetch during checkout.
@@ -50,6 +49,13 @@ pub(crate) fn action(root: &str, params: &serde_json::Value) -> Result<String, S
     if config.lines().any(|k| k == "extensions.partialclone" || k.starts_with("remote.") && (k.ends_with(".promisor") || k.ends_with(".partialclonefilter"))) {
         return Err("Use a full local checkout for stack changes. Nothing changed.".into());
     }
+    Ok((repo, turn))
+}
+
+pub(crate) fn action(root: &str, params: &serde_json::Value) -> Result<String, String> {
+    let request: Request = serde_json::from_value(params.clone()).map_err(|_| "Choose a layer in this project.")?;
+    let Request { checkout, branch, layers, action } = request;
+    let (repo, _turn) = locked(root)?;
     let checkouts = crate::session::project_checkouts(root);
     if !checkouts.iter().any(|(path, b)| Path::new(path) == checkout && b == &branch) {
         return Err(CHANGED.into());
