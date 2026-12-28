@@ -214,18 +214,17 @@ fn protocol_modes_are_the_ones_this_thread_can_take() {
         }
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.overlay_key(key(KeyCode::Down));
+        assert!(menu(&mut app, 32).contains("› plan"));
+        app.overlay_key(key(KeyCode::Down));
         app.overlay_key(key(KeyCode::Enter));
         assert_eq!(std::fs::read_to_string(dir.join("mode")).unwrap(), "auto");
         app.open_modes();
         assert!(menu(&mut app, 32).contains("› auto"));
         app.overlay_key(key(KeyCode::Esc));
         app.input.set("/plan");
-        assert!(!app.menu().iter().any(|row| row.label == "/plan"));
+        assert!(app.menu().iter().any(|row| row.insert == "/plan"));
         app.key(key(KeyCode::Enter));
-        assert!(app.session.note.contains("no plan mode"), "{}", app.session.note);
-        app.session.note.clear();
-        app.session.send("/plan");
-        assert!(app.session.note.contains("no plan mode"));
+        assert_eq!(std::fs::read_to_string(dir.join("mode")).unwrap(), "plan");
         assert_eq!(std::fs::read_to_string(dir.join("in.jsonl")).unwrap(), "");
     });
 }
@@ -255,6 +254,12 @@ fn protocol_modes_never_take_a_label_in_place_of_a_withdrawn_id() {
         assert!(app.session.note.contains("no mode plan"), "{}", app.session.note);
         assert!(!dir.join("in.jsonl").exists());
         assert!(!app.menu().iter().any(|row| row.label == "/plan"));
+        app.key(KeyCode::Enter.into());
+        assert!(app.session.note.contains("no plan mode"), "{}", app.session.note);
+        app.session.note.clear();
+        app.session.send("/plan");
+        assert!(app.session.note.contains("no plan mode"));
+        assert!(!dir.join("in.jsonl").exists());
         app.open_modes();
         assert_eq!(app.modes.rows, [("auto".to_string(), String::new())]);
         app.session.target.lock().unwrap().pane = "w-shop03".into();
