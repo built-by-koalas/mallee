@@ -360,6 +360,7 @@ pub(crate) struct Heard {
     pub from: u64,
     /// the reply being written, emptied as a turn ends
     pub writing: String,
+    message_ended: bool,
     /// the tool it runs
     pub doing: String,
     step: String,
@@ -400,7 +401,10 @@ impl Heard {
                 (self.writing, self.doing, self.failed) = (String::new(), String::new(), None);
                 (self.ended, _) = (false, self.steps.clear());
             }
+            Event::MessageEnd => self.message_ended = true,
             Event::Words(words) => {
+                if words.is_empty() { return; }
+                if std::mem::take(&mut self.message_ended) && !self.writing.is_empty() { self.writing.push_str("\n\n"); }
                 self.writing.push_str(&words);
                 if self.writing.len() > SHOWN * 4 {
                     let cut = self.writing.char_indices().rev().nth(SHOWN).map_or(0, |(i, _)| i);
@@ -1163,6 +1167,35 @@ mod tests {
         h.take(Event::Ended { failed: None });
         let told = h.turns("One?".into(), "Two.", None, &[(0, "t".into(), Some(false))], &[(1, "Two?".into())]);
         assert_eq!(told.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["One?", "You refused pwd", "Two?", "Two."]);
+    }
+
+    #[test]
+    fn codex_keeps_messages_apart_and_their_deltas_together() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let codex = wire::of("codex").unwrap();
+        let mut log = String::new();
+        let mut h = Heard::default();
+        let mut hear = |h: &mut Heard, lines: &[serde_json::Value]| {
+            for line in lines { log += &format!("{line}\n"); }
+            std::fs::write(dir.path().join("out.jsonl"), &log).unwrap();
+            let (events, at) = codex.events(dir.path(), h.from);
+            h.from = at;
+            for event in events { h.take(event); }
+        };
+        let delta = |id, text| json!({"method":"item/agentMessage/delta","params":{"threadId":"t","itemId":id,"delta":text}});
+        let end = |id, phase, text| json!({"method":"item/completed","params":{"threadId":"t",
+            "item":{"type":"agentMessage","id":id,"phase":phase,"text":text}}});
+        hear(&mut h, &[json!({"id":"open-1","result":{"thread":{"id":"t"}}}), delta("a", "May I run it on"),
+            delta("a", "ce?"), end("a", "commentary", "May I run it once?")]);
+        assert_eq!(h.writing, "May I run it once?");
+        hear(&mut h, &[delta("b", "Appro"), delta("b", "val required."), end("b", "final_answer", "Approval required.")]);
+        let expected = "May I run it once?\n\nApproval required.";
+        assert_eq!(h.writing, expected);
+        assert_eq!(codex.last_said(dir.path()), expected);
+        hear(&mut h, &[json!({"method":"turn/completed","params":{"threadId":"t","turn":{"status":"completed"}}})]);
+        let turns = h.turns("First".into(), "", None, &[], &[(1, "Next".into())]);
+        assert_eq!(turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["First", expected, "Next"]);
     }
 
     #[test]

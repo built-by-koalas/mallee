@@ -1065,6 +1065,7 @@ fn item(i: &Value, done: bool) -> Vec<Event> {
     let text = |v: &Value| clean(v.as_str().unwrap_or(""), 4000);
     let mut files = None;
     let (title, detail) = match i["type"].as_str() {
+        Some("agentMessage") if done => return vec![Event::MessageEnd],
         // (told here, or in its own terminal)
         Some("userMessage") if !done => {
             let words: Vec<&str> = i["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
