@@ -150,7 +150,7 @@ pub struct Start {
 
 /// Starts the agent, as the TUI's first message does, and says the words once it is ready: the new
 /// pane, and how saying them went; `typed` where any of them may have been. Only ever called when the person sends a new thread's first message.
-pub fn start(new: Start, typed: &std::cell::Cell<bool>) -> (Option<String>, Result<(), String>) {
+pub fn start(new: Start, typed: &std::cell::Cell<bool>, before: impl FnOnce(&Pane) -> Result<(), String>) -> (Option<Pane>, Result<(), String>) {
     let root = match &new.koala {
         Some(_) => match crate::session::koala_home() {
             Ok(dir) => dir,
@@ -191,7 +191,8 @@ pub fn start(new: Start, typed: &std::cell::Cell<bool>) -> (Option<String>, Resu
                 .unwrap_or_else(|| "Startup question".into());
             return Err(format!("{}: {prompt} · Nothing was sent. Open {} in Terminal in {} to review the question before retrying.", p.agent, p.agent, p.cwd));
         }
-        s.target.lock().unwrap().recipient = Some(Arc::new(p));
+        before(&p)?;
+        s.target.lock().unwrap().recipient = Some(Arc::new(p.clone()));
         typed.set(true);
         s.say(&new.words);
         finish(&mut s)
@@ -202,5 +203,5 @@ pub fn start(new: Start, typed: &std::cell::Cell<bool>) -> (Option<String>, Resu
         mux::tag(&id, "first_title", crate::compose::title(crate::plan::title(&title)));
     }
     mux::release(&id);
-    (Some(id), result)
+    (Some(p), result)
 }

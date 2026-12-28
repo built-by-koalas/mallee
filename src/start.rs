@@ -140,7 +140,7 @@ impl Home {
         if !self.watched || !self.read { return Err("Ask for the list of threads first.".into()); }
         let machine = p["machine"].as_str().ok_or("Choose a machine.")?;
         let checked = p.get("base").is_some() || p.get("existing").is_some();
-        if checked && (!self.web || machine != self.host || !crate::api::side::enabled()) {
+        if (checked || p.get("task").is_some()) && (!self.web || machine != self.host || !crate::api::side::enabled()) {
             return Err("Choose a local project with New layout on.".into());
         }
         if machine != self.host {
@@ -161,6 +161,7 @@ impl Home {
         }
         self.just_added(&crate::config_file("projects"));
         let place = self.place(p)?;
+        let task = task_number(p, &place)?;
         let words = words(p)?;
         let koalas = (place == Place::Koala && p["agent"] == "").then(|| koalas(p, crate::session::last_chosen(), &s.agents));
         let (agent, model, effort) = serve::choice(&s.agents, koalas.as_ref().unwrap_or(p))?;
@@ -168,7 +169,7 @@ impl Home {
         let key = p["key"].as_str().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
             .ok_or("Send a key of its own with each new thread.")?.to_owned();
         let (tx, id, project, pressed) = (s.tx.clone(), id.clone(), self.project.clone(), crate::acts::now());
-        let begin = checked || p["begin"] == true && crate::api::side::enabled();
+        let begin = checked || task.is_some() || p["begin"] == true && crate::api::side::enabled();
         self.phone.work.go(move || {
             let mut unsaid = None;
             let made = |new: &mut sub::StartedTree| match &place {
@@ -178,15 +179,28 @@ impl Home {
                 Place::New { root, branch, .. } => sub::new_worktree(root, branch.as_deref(), &words),
             };
             let thread = start_once(&crate::config_file("phone-starts"), &key, checked, made, |cwd| {
+                if let Some(n) = task {
+                    if !matches!(&place, Place::Folder(root) if root == cwd) { return Err("The project changed.".into()); }
+                    crate::board::available(&crate::board::file(cwd), n, &words)?;
+                }
+                let mut board = None;
                 let koala = (place == Place::Koala).then_some(project);
                 let typed = std::cell::Cell::new(false);
-                let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), pressed, call: Default::default() }, &typed);
+                let (original, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), pressed, call: Default::default() }, &typed, |p| {
+                    if let Some(n) = task {
+                        if p.folder() != cwd || !p.machine.is_empty() || !p.parent.is_empty() { return Err("The agent changed.".into()); }
+                        board = Some(crate::board::starting(cwd, n, &words)?);
+                    }
+                    Ok(())
+                });
                 // Keep the original process for its startup screen. This grants no permission to answer it.
-                let started = pane.as_ref().and_then(|id| mux::all_panes().into_iter().find(|p| &p.id == id));
+                let started = original.as_ref().and_then(|old| mux::all_panes().into_iter().find(|p| p.id == old.id &&
+                    (task.is_none() || same_start(old, p))));
+                let pane = started.as_ref().map(|p| p.id.clone());
                 let waiting = begin && !typed.get() && said.is_err() && started.as_ref().is_some_and(|p|
                     p.managed && p.machine.is_empty() && p.stream.is_empty() && p.terminal.is_none()
                         && (sub::observe(p).0 == sub::State::Waiting || !mux::tagged(&p.id, mux::BOXLESS).is_empty()));
-                if begin && !waiting && let Err(e) = &said {
+                if begin && (!waiting || task.is_some()) && let Err(e) = &said {
                     if typed.get() {
                         return Err(after_attempt(cwd, e, pane.as_deref()));
                     }
@@ -196,14 +210,18 @@ impl Home {
                             return Err(Refusal::Maybe(format!("Could not confirm the agent stopped. Kept {cwd}. {e}")));
                         }
                     }
+                    if waiting { return Err("Start a thread in this folder and answer the startup question first. The task is still open.".into()); }
                     return Err(format!("Could not start the conversation. {e}").into());
                 }
-                if pane.is_none() { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) }
+                if original.is_none() { return Err(said.err().unwrap_or_else(|| "The agent did not start.".into()).into()) }
                 // gone again already: its words say why
                 let p = started.ok_or_else(|| {
                     if begin && typed.get() {Refusal::Maybe(format!("The agent closed after the message. Kept {cwd}."))}
                     else { "The agent closed as it started.".into() }
                 })?;
+                if let Some(board) = board {
+                    board.assign(&p).map_err(|e| Refusal::Maybe(format!("The thread started but could not take the task. Check it before retrying. {e}")))?;
+                }
                 unsaid = said.err().map(|e| (if waiting { delivery::STARTUP.into() } else { e },
                     typed.get(), waiting.then(|| crate::koala::Target::of(&p))));
                 Ok(crate::home::named(&p))
@@ -242,6 +260,22 @@ impl Home {
             _ => Err("Two worktrees have that name. Start this one on the computer.".into()),
         }
     }
+}
+
+fn same_start(old: &mux::Pane, new: &mux::Pane) -> bool {
+    old.same_process(new) && (old.conversation().is_empty() || old.conversation() == new.conversation())
+}
+
+// Tasks lists the board of the project checkout. A worktree has its own
+// board, where the same number can be a different task.
+fn task_number(p: &Value, place: &Place) -> Result<Option<u32>, Refusal> {
+    let Some(n) = p.get("task") else { return Ok(None) };
+    if !matches!(place, Place::Folder(path) if p["project"] == *path)
+        || p["worktree"] != "" || !p["branch"].is_null() {
+        return Err("Start a task in its own project checkout.".into());
+    }
+    let n = n.as_u64().and_then(|i| u32::try_from(i).ok()).filter(|&i| i > 0).ok_or("Choose one open task.")?;
+    Ok(Some(n))
 }
 
 fn after_attempt(cwd: &str, why: &str, pane: Option<&str>) -> Refusal {
@@ -426,6 +460,65 @@ mod tests {
         let _ = thread::scope(|t| t.spawn(|| once(&keys, "third-key", place, |_| panic!("killed"))).join());
         assert!(once(&keys, "third-key", || unreachable!(), |_| unreachable!()).is_err_and(|e| matches!(e, Refusal::Maybe(_))));
         assert!(began(&keys, "first-key") && began(&keys, "third-key"));
+    }
+
+    #[test]
+    fn checked_task_names_one_listed_project_board() {
+        let home = crate::home::sample();
+        let root = &home.sources.roots[0];
+        let request = |p: Value| task_number(&p, &home.place(&p)?);
+        let mut p = json!({"project":root,"worktree":"","branch":null});
+        assert_eq!(request(p.clone()), Ok(None));
+        p["task"] = json!(1);
+        assert_eq!(request(p.clone()), Ok(Some(1)));
+        for n in [json!(0), json!(-1), json!("1"), json!([1,2]), json!(null), json!(1u64<<32)] {
+            p["task"] = n;
+            assert!(request(p.clone()).is_err());
+        }
+        for bad in [json!({"task":1}), json!({"task":1,"project":root}), json!({"task":1,"project":root,"worktree":"factory"}),
+            json!({"task":1,"project":"other","worktree":""}), json!({"task":1,"project":root,"worktree":"","branch":"different"})] {
+            assert!(request(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn checked_task_assigns_only_after_a_confirmed_start() {
+        use crate::board;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let file = board::file(root);
+        let n = board::add(&file, "check").unwrap();
+        let keys = dir.path().join("keys");
+        let before = board::checked(&file).unwrap();
+        let result = start_once(&keys, "failed-key", false, |_| Ok(root.into()), |cwd| {
+            let _claim = board::starting(cwd, n, "check")?;
+            Err("no agent".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(board::checked(&file).unwrap(), before);
+        let p = mux::Pane { id: "%5".into(), pid: 33, cwd: root.into(), agent: "claude".into(), agent_session: "cart".into(), ..Default::default() };
+        assert!(board::starting(root, n, "edited").is_err());
+        assert!(board::starting(root, n, "check").unwrap().assign(&mux::Pane {cwd: "other".into(), ..p.clone()}).is_err());
+        assert_eq!(board::checked(&file).unwrap(), before);
+        assert!(same_start(&mux::Pane { agent_session: String::new(), ..p.clone() }, &p));
+        assert!(!same_start(&p, &mux::Pane { pid: 44, ..p.clone() }));
+        assert!(!same_start(&p, &mux::Pane { agent_session: "other".into(), ..p.clone() }));
+        let thread = start_once(&keys, "failed-key", false, |_| unreachable!(), |cwd| {
+            board::starting(cwd, n, "check")?.assign(&p)?;
+            Ok(crate::home::named(&p))
+        });
+        assert_eq!(thread, Ok("claude:cart".into()));
+        assert_eq!(start_once(&keys, "failed-key", false, |_| unreachable!(), |_| unreachable!()), thread);
+        let task = board::checked(&file).unwrap().pop().unwrap();
+        assert!(task.held_by(&p.id, p.pid));
+        assert_eq!(task.attempts.len(), 1);
+        assert_eq!(task.attempts[0].thread.as_deref(), Some("cart"));
+        assert!(board::starting(root, n, "check").is_err());
+        let after = board::add_after(&file, "next", Some(n)).unwrap();
+        assert!(board::starting(root, after, "next").is_err());
+        board::done(&file, n, "done").unwrap();
+        assert!(board::starting(root, n, "check").is_err());
+        assert!(board::starting(root, after, "next").is_ok());
     }
 
     #[test]

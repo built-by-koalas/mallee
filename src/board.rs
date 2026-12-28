@@ -48,6 +48,12 @@ impl Task {
         if let Some(a) = self.attempts.last_mut() { a.ended.get_or_insert(at); }
     }
 
+    fn holder(&mut self, p: &Pane) {
+        self.pid = p.pid;
+        self.agent.clone_from(&p.agent);
+        self.name = p.actor().into();
+    }
+
     pub fn held_by(&self, pane: &str, pid: u32) -> bool {
         // tmux 3.8 gives no pid (0) once the pane's program ended
         (self.pid == 0 || pid == 0 || self.pid == pid) && id_of(pane) == self.by
@@ -152,14 +158,51 @@ pub fn take(file: &Path, n: Option<u32>, by: &str, panes: &[Pane]) -> Result<Tas
     }
     if t.by.is_empty() && let Some(p) = holder.filter(|p| !p.parent.is_empty()) { t.begin(p, crate::session::now()); }
     t.by = by.to_string();
-    if let Some(p) = holder {
-        t.pid = p.pid;
-        t.agent.clone_from(&p.agent);
-        t.name = p.actor().into();
-    }
+    if let Some(p) = holder { t.holder(p); }
     let t = t.clone();
     write(file, &tasks)?;
     Ok(t)
+}
+
+// Hold the same writer lock as take/done across the first delivery. Until
+// that succeeds there is nothing to roll back, even if the server exits.
+pub(crate) struct Starting {
+    _lock: std::fs::File,
+    _names: std::fs::File,
+    file: PathBuf,
+    root: String,
+    seen: Task,
+}
+
+pub(crate) fn starting(root: &str, n: u32, words: &str) -> Result<Starting, String> {
+    // Same order as MCP. CLI board and handoff take names, workspace takes the file.
+    let names = crate::sub::names::lock()?;
+    let file = file(root);
+    let lock = crate::files::turn(&file)?;
+    let seen = available(&file, n, words)?;
+    Ok(Starting { _lock: lock, _names: names, file, root: root.to_owned(), seen })
+}
+
+pub(crate) fn available(file: &Path, n: u32, words: &str) -> Result<Task, String> {
+    let tasks = checked(file)?;
+    let t = tasks.iter().find(|t| t.n == n && !t.done && t.by.is_empty() && t.what == words)
+        .ok_or("The task changed or is no longer open. Check Tasks again.")?;
+    ready(&tasks, t)?;
+    Ok(t.clone())
+}
+
+impl Starting {
+    pub(crate) fn assign(self, p: &Pane) -> Result<(), String> {
+        if p.folder() != self.root || !p.machine.is_empty() || !p.parent.is_empty() || p.id.is_empty() {
+            return Err("The agent changed.".into());
+        }
+        let mut tasks = checked(&self.file)?;
+        let t = tasks.iter_mut().find(|t| **t == self.seen).ok_or("The task changed.")?;
+        t.begin(p, crate::session::now());
+        t.by = id_of(&p.id);
+        t.holder(p);
+        write(&self.file, &tasks)
+    }
 }
 
 /// As it was before `take`, for a task that was neither sent to its sub nor kept for it. Not where it changed since: done, or
