@@ -170,23 +170,45 @@ pub fn changed_files(path: &Path, base: &str, head: &str) -> Result<Vec<ChangedF
 /// detection on so moving a file doesn't count its contents as removed and re-added.
 pub fn diffed_files(path: &Path, revs: &str) -> Result<Vec<ChangedFile>, String> {
     let out = git(path, &["--no-optional-locks", "diff", "--raw", "--numstat", "-z", revs, "--"])?;
+    Ok(file_stats(&out)?.into_iter().map(|f| f.file).collect())
+}
+
+/// What the raw record adds to the counts: both objects, whether they are
+/// ordinary files, and the source name of a move. Object ids can be abbreviated.
+pub struct FileStat<'a> {
+    pub file: ChangedFile,
+    pub old: &'a str,
+    pub new: &'a str,
+    pub regular: bool,
+    pub from: Option<&'a str>,
+}
+
+/// Read `git diff --raw --numstat -z`, including paths with tabs or newlines.
+pub fn file_stats(out: &str) -> Result<Vec<FileStat<'_>>, String> {
     let mut fields = out.split_terminator('\0').peekable();
     let mut files = Vec::new();
     let invalid = "Incomplete git diff statistics";
     while let Some(header) = fields.next_if(|s| s.starts_with(':')) {
+        let mut record = header[1..].split_ascii_whitespace();
+        let mut next = || record.next().ok_or(invalid);
+        let regular = [next()?, next()?].iter().all(|m| matches!(*m, "000000" | "100644" | "100755"));
+        let (old, new, status) = (next()?, next()?, next()?);
         let mut path = fields.next().ok_or(invalid)?;
-        let kind = match header.split_whitespace().last().and_then(|s| s.chars().next()) {
+        let mut from = None;
+        let kind = match status.chars().next() {
             Some('A') => Change::Added,
             Some('D') => Change::Deleted,
             Some('R' | 'C') => {
+                from = Some(path);
                 path = fields.next().ok_or(invalid)?;
                 Change::Modified
             }
             _ => Change::Modified,
         };
-        files.push(ChangedFile { path: path.into(), kind, added: 0, deleted: 0 });
+        let file = ChangedFile { path: path.into(), kind, added: 0, deleted: 0 };
+        files.push(FileStat { file, old, new, regular, from });
     }
-    for file in &mut files {
+    for FileStat { file, .. } in &mut files {
         let mut row = fields.next().ok_or(invalid)?.splitn(3, '\t');
         file.added = row.next().ok_or(invalid)?.parse().unwrap_or(0);
         file.deleted = row.next().ok_or(invalid)?.parse().unwrap_or(0);

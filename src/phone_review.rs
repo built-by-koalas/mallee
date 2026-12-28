@@ -1,6 +1,7 @@
 //! The changes of an open thread's checkout as a phone reads them, and its findings handed to the agent. The stops
 //! are the reading path of the review kept there, else one drafted from it; with no review, the changed files.
-use crate::{alone, serve::Refusal, shut::{moved, shut}};
+use crate::{alone, api::remarks::{CheckoutDiff, DiffFile}, serve::Refusal, shut::{moved, shut}};
+use mallee_branches::{Change, FileStat};
 use mallee_review::{Reviews, Row, Stop, Thread, folds};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -139,9 +140,31 @@ pub(crate) fn kept(folder: &str) -> bool {
     Reviews::at(folder).checkout_state().is_ok_and(|s| s.is_some())
 }
 
+struct DiffBudget { rows: usize, bytes: usize }
+
+impl DiffBudget {
+    fn new() -> Self { Self { rows: 50_000, bytes: 12 << 20 } }
+
+    fn fill(&mut self, file: &mut DiffFile, rows: Option<Vec<Row>>) {
+        file.folded = file.added + file.removed > 1000;
+        file.cut = rows.is_none();
+        for row in rows.into_iter().flatten() {
+            if self.rows == 0 || row.text.len() > self.bytes {
+                file.cut = true;
+                break;
+            }
+            self.rows -= 1;
+            self.bytes -= row.text.len();
+            file.rows.push(row);
+        }
+        if file.rows.len() > 40 {
+            file.folds = folds(&file.rows, &HashSet::new(), false);
+        }
+    }
+}
+
 /// One row set per file, including folded lines for the native and browser find commands.
-pub(crate) fn checkout_diff(root: &Path) -> Result<crate::api::remarks::CheckoutDiff, String> {
-    use crate::api::remarks::{CheckoutDiff, DiffFile};
+pub(crate) fn checkout_diff(root: &Path) -> Result<CheckoutDiff, String> {
     let folder = root.to_string_lossy();
     let Some(tree) = alone::checkout_status(&folder, &folder) else {
         return Ok(CheckoutDiff { git: false, files: vec![] });
@@ -150,26 +173,12 @@ pub(crate) fn checkout_diff(root: &Path) -> Result<crate::api::remarks::Checkout
     let mut metadata = json!({"stops":loaded.files.iter().map(|f|json!({"file":f.path})).collect::<Vec<_>>()});
     says(&mut metadata, &loaded.at, &loaded.base, loaded.head.as_deref());
     let mut files = Vec::new();
-    let mut remaining = 50_000usize;
-    let mut bytes = 12usize << 20;
+    let mut budget = DiffBudget::new();
     for (i, f) in loaded.files.into_iter().enumerate() {
         let mut file: DiffFile = serde_json::from_value(metadata["stops"][i].take()).map_err(|e|e.to_string())?;
         file.added = f.added;
         file.removed = f.removed;
-        file.folded = f.added + f.removed > 1000;
-        file.cut = f.rows.is_none();
-        for row in f.rows.into_iter().flatten() {
-            if remaining == 0 || row.text.len() > bytes {
-                file.cut = true;
-                break;
-            }
-            remaining -= 1;
-            bytes -= row.text.len();
-            file.rows.push(row);
-        }
-        if file.rows.len() > 40 {
-            file.folds = folds(&file.rows, &HashSet::new(), false);
-        }
+        budget.fill(&mut file, f.rows);
         if file.rows.first().is_some_and(|r|r.text.starts_with("binary:") && r.new.is_none()) && !pictured(&file.file) {
             let size = |rev: &str, path: &str| {
                 if rev.starts_with('-') || shut(path) { return None; }
@@ -186,6 +195,100 @@ pub(crate) fn checkout_diff(root: &Path) -> Result<crate::api::remarks::Checkout
     }
     let renamed: HashSet<_> = files.iter().filter_map(|f| f.from.clone()).collect();
     files.retain(|f| f.change.as_deref()!=Some("deleted") || !renamed.contains(&f.file));
+    Ok(CheckoutDiff { git: true, files })
+}
+
+// Run against the object store, even when the project has a checkout. Neither the
+// index nor the checkout's attributes, files or kept review describe this layer.
+fn layer_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut opts = vec!["--bare", "--no-optional-locks", "--no-replace-objects"];
+    opts.extend_from_slice(args);
+    git(dir, &opts)?.ok_or_else(|| "Couldn't read the two commits of this layer.".into())
+}
+
+fn layer_size(dir: &Path, id: &str) -> Option<u64> {
+    let out = layer_git(dir, &["cat-file", "-s", id]).ok()?;
+    String::from_utf8_lossy(&out).trim().parse().ok()
+}
+
+const LAYER_FILE: u64 = 4 << 20;
+
+// As in keep_shut, a move Git missed may appear as a deletion and an addition.
+// When the old text cannot be checked, withhold the new files' lines.
+fn private_sources(dir: &Path, stats: &[FileStat<'_>]) -> Option<Vec<String>> {
+    let mut gone = Vec::new();
+    if !stats.iter().any(|s| s.file.kind == Change::Added) { return Some(gone); }
+    let mut left = DiffBudget::new().bytes as u64;
+    for s in stats {
+        if s.file.kind == Change::Added || !shut(s.from.unwrap_or(s.file.path.to_str()?)) { continue; }
+        if !s.regular { return None; }
+        let size = layer_size(dir, s.old)?;
+        if size > LAYER_FILE || gone.len() >= FILES { return None; }
+        left = left.checked_sub(size)?;
+        gone.push(String::from_utf8_lossy(&layer_git(dir, &["cat-file", "blob", s.old]).ok()?).into_owned());
+    }
+    Some(gone)
+}
+
+fn layer_rows(dir: &Path, s: &FileStat<'_>, file: &mut DiffFile, gone: Option<&[String]>, limit: usize) -> Option<Vec<Row>> {
+    if !s.regular || shut(&file.file) || s.from.is_some_and(shut) { return None; }
+    if s.old == s.new { return Some(vec![]); }
+    if s.file.kind != Change::Added { file.old_size = Some(layer_size(dir, s.old)?); }
+    if s.file.kind != Change::Deleted { file.size = Some(layer_size(dir, s.new)?); }
+    if file.size.max(file.old_size)? > LAYER_FILE { return None; }
+    // Object ids, never pathspecs: a file replaced by a directory would also
+    // match all its children, including files that must be kept shut.
+    let changed = s.file.kind == Change::Modified;
+    let added = s.file.kind == Change::Added;
+    let bytes = if changed {
+        layer_git(dir, &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U4194304", s.old, s.new, "--"])
+    } else {
+        layer_git(dir, &["cat-file", "blob", if added { s.new } else { s.old }])
+    }.ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    if text.lines().any(mallee_review::binary) || changed && text.lines().any(|l| l.starts_with("Binary files ")) {
+        return Some(vec![Row::notice("binary: not shown")]);
+    }
+    if changed { return Some(mallee_review::engine::verbs::patch_rows(&text).take(limit + 1).collect()); }
+    if added && !gone?.is_empty() {
+        let new = text.lines().map(str::trim).collect();
+        if gone?.iter().any(|old| moved(old.lines(), &new)) { return None; }
+    }
+    Some(text.lines().take(limit + 1).enumerate().map(|(i, line)| Row {
+        kind: if added { "add" } else { "del" }.into(), text: line.into(),
+        old: (!added).then_some(i as u64 + 1), new: added.then_some(i as u64 + 1), ..Default::default()
+    }).collect())
+}
+
+/// Just what this layer changed since it left its parent, even when neither is checked out.
+pub(crate) fn layer_diff(root: &Path, parent_tip: &str, tip: &str, summary: bool) -> Result<CheckoutDiff, String> {
+    if ![parent_tip, tip].iter().all(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err("This layer needs both commit ids.".into());
+    }
+    let dir = mallee_branches::common_dir(root).ok_or("Couldn't find this project's Git folder.")?;
+    let raw = layer_git(&dir, &["diff", "--raw", "--numstat", "--no-abbrev", "-z", "-M", "--no-ext-diff", "--no-textconv",
+        "--no-color", "--submodule=short", &format!("{parent_tip}...{tip}"), "--"])?;
+    let stats = mallee_branches::file_stats(std::str::from_utf8(&raw).map_err(|_| "A file name isn't UTF-8.")?)?;
+    let gone = if summary { None } else { private_sources(&dir, &stats) };
+    let mut files = Vec::new();
+    let mut budget = DiffBudget::new();
+    for (i, s) in stats.iter().enumerate() {
+        let mut file = DiffFile { file: s.file.path.to_string_lossy().into_owned(), added: s.file.added, removed: s.file.deleted, ..Default::default() };
+        if !summary {
+            let change = match s.file.kind {
+                Change::Added => "new",
+                Change::Deleted => "deleted",
+                Change::Modified if s.from.is_some() => "renamed",
+                Change::Modified => "changed",
+            };
+            file.change = Some(change.into());
+            file.from = s.from.map(str::to_owned);
+            let rows = if i >= FILES || budget.rows == 0 || budget.bytes == 0 { None }
+                else { layer_rows(&dir, s, &mut file, gone.as_deref(), budget.rows) };
+            budget.fill(&mut file, rows);
+        }
+        files.push(file);
+    }
     Ok(CheckoutDiff { git: true, files })
 }
 
@@ -586,6 +689,91 @@ pub(crate) fn sample() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(root: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").arg("-C").arg(root)
+            .args(["-c", "user.name=a", "-c", "user.email=a@b", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn layer_diff_reads_only_the_commits_from_their_common_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        at(root, &["init", "-b", "main"]);
+        let put = |path: &str, text: &str| std::fs::write(root.join(path), text).unwrap();
+        put("cart", "same\nold\n");
+        put(".env", "token=hidden\n");
+        put(".env.local", "token=also-hidden\n");
+        put("old-file", "removed\n");
+        at(root, &["add", "-f", "."]);
+        at(root, &["commit", "-m", "base"]);
+        at(root, &["switch", "-c", "layer"]);
+        put("cart", "same\nnew\n");
+        at(root, &["mv", ".env", "public"]);
+        at(root, &["rm", ".env.local", "old-file"]);
+        put("report", "token=also-hidden\na large addition to disguise a move from Git\n");
+        std::fs::create_dir(root.join("old-file")).unwrap();
+        put("old-file/.env", "hidden child\n");
+        std::os::unix::fs::symlink("../hidden", root.join("link")).unwrap();
+        put("added", "new line\n");
+        at(root, &["add", "-f", "."]);
+        at(root, &["commit", "-m", "layer"]);
+        let tip = at(root, &["rev-parse", "HEAD"]);
+        at(root, &["switch", "main"]);
+        put("later", "parent only\n");
+        at(root, &["add", "-f", "later"]);
+        at(root, &["commit", "-m", "parent moved"]);
+        let parent = at(root, &["rev-parse", "HEAD"]);
+        put("cart", "staged content\n");
+        at(root, &["add", "cart"]);
+        put("cart", "uncommitted\n");
+        put(".gitattributes", "cart -diff\nadded diff=custom\n");
+        at(root, &["add", "-f", ".gitattributes"]);
+        at(root, &["config", "diff.custom.textconv", "false"]);
+        at(root, &["config", "diff.external", "false"]);
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+        let summary = layer_diff(root, &parent, &tip, true).unwrap();
+        let full = layer_diff(root, &parent, &tip, false).unwrap();
+        assert_eq!(index, std::fs::read(root.join(".git/index")).unwrap());
+        assert!(summary.git && full.git);
+        assert!(summary.files.iter().all(|f| f.rows.is_empty() && f.change.is_none()));
+        let stats = |d: &CheckoutDiff| d.files.iter().map(|f| (f.file.clone(), f.added, f.removed)).collect::<Vec<_>>();
+        assert_eq!(stats(&summary), stats(&full));
+        assert!(!full.files.iter().any(|f| f.file == "later"));
+        let file = |path: &str| full.files.iter().find(|f| f.file == path).unwrap();
+        let cart = file("cart");
+        assert_eq!((cart.added, cart.removed), (1, 1));
+        assert_eq!(cart.rows.iter().map(|r| (r.text.as_str(), r.old, r.new)).collect::<Vec<_>>(),
+            [("same", Some(1), Some(1)), ("old", Some(2), None), ("new", None, Some(2))]);
+        assert_eq!(file("added").rows[0].kind, "add");
+        assert_eq!(file("old-file").rows[0].text, "removed");
+        assert_eq!(file("public").from.as_deref(), Some(".env"));
+        for path in ["public", "report", "old-file/.env", "link"] {
+            assert!(file(path).cut && file(path).rows.is_empty(), "{path}");
+        }
+        assert!(!serde_json::to_string(&full).unwrap().contains("hidden"));
+        assert!(layer_diff(root, "main", &tip, false).is_err());
+    }
+
+    #[test]
+    fn layer_diff_keeps_counts_beyond_the_size_and_row_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        at(root, &["init", "-b", "main"]);
+        at(root, &["commit", "--allow-empty", "-m", "base"]);
+        let parent = at(root, &["rev-parse", "HEAD"]);
+        std::fs::write(root.join("large"), "a".repeat(LAYER_FILE as usize + 1)).unwrap();
+        std::fs::write(root.join("many"), "line\n".repeat(50_001)).unwrap();
+        at(root, &["add", "-f", "."]);
+        at(root, &["commit", "-m", "large"]);
+        let tip = at(root, &["rev-parse", "HEAD"]);
+        let diff = layer_diff(root, &parent, &tip, false).unwrap();
+        assert!(diff.files.iter().all(|f| f.cut));
+        assert_eq!((diff.files[0].added, diff.files[0].rows.len()), (1, 0));
+        assert_eq!((diff.files[1].added, diff.files[1].rows.len()), (50_001, 50_000));
+    }
 
     fn row(kind: &str, old: u64, new: u64) -> Row {
         Row { kind: kind.into(), old: Some(old).filter(|n| *n > 0), new: Some(new).filter(|n| *n > 0), text: format!("{kind} {old} {new}"), threads: vec![] }

@@ -29,11 +29,15 @@ enum Action {
 
 const CHANGED: &str = "The stack changed. Look at it again before trying that.";
 
+impl Seen {
+    fn matches(&self, layer: &SidebarLayer) -> bool {
+        !self.tip.is_empty() && !self.parent_tip.is_empty() && layer.branch == self.branch && layer.parent == self.parent
+            && layer.tip == self.tip && layer.parent_tip == self.parent_tip
+    }
+}
+
 fn matches(rows: &[SidebarLayer], seen: &[Seen]) -> bool {
-    rows.len() == seen.len() && rows.iter().zip(seen).all(|(l, s)| {
-        !s.tip.is_empty() && !s.parent_tip.is_empty() && l.branch == s.branch && l.parent == s.parent
-            && l.tip == s.tip && l.parent_tip == s.parent_tip
-    })
+    rows.len() == seen.len() && rows.iter().zip(seen).all(|(l, s)| s.matches(l))
 }
 
 pub(crate) fn action(root: &str, params: &serde_json::Value) -> Result<String, String> {
@@ -46,8 +50,7 @@ pub(crate) fn action(root: &str, params: &serde_json::Value) -> Result<String, S
     let repo = Repo::open(root_path)?;
     if repo.common != mallee_branches::resolved(&common) { return Err(CHANGED.into()); }
     // Missing objects in partial clones can trigger a network fetch during checkout.
-    let config = super::git(root_path, &["config", "--name-only", "--list"])?;
-    if config.lines().any(|k| k == "extensions.partialclone" || k.starts_with("remote.") && (k.ends_with(".promisor") || k.ends_with(".partialclonefilter"))) {
+    if partial(root_path)? {
         return Err("Use a full local checkout for stack changes. Nothing changed.".into());
     }
     let checkouts = crate::session::project_checkouts(root);
@@ -93,6 +96,24 @@ pub(crate) fn action(root: &str, params: &serde_json::Value) -> Result<String, S
     }
 }
 
+fn partial(dir: &Path) -> Result<bool, String> {
+    let config = super::git(dir, &["config", "--name-only", "--list"])?;
+    Ok(config.lines().any(|k| k == "extensions.partialclone" || k.starts_with("remote.") && (k.ends_with(".promisor") || k.ends_with(".partialclonefilter"))))
+}
+
+/// Compare immutable commits only. The client may select a layer, never supply a revision to Git.
+pub(crate) fn diff(root: &str, params: &serde_json::Value) -> Result<crate::api::remarks::CheckoutDiff, String> {
+    let seen: Seen = serde_json::from_value(params["layer"].clone()).map_err(|_| CHANGED)?;
+    let summary = params.get("summary").map(|v| v.as_bool().ok_or("Choose a summary or the full diff.")).transpose()?.unwrap_or(false);
+    let dir = Path::new(root);
+    if partial(dir)? {
+        return Err("Use a full local checkout to compare layers.".into());
+    }
+    let layers = mallee_branches::stack::stacks(dir)?;
+    let layer = layers.iter().flatten().find(|l| seen.matches(l)).ok_or(CHANGED)?;
+    crate::phone_review::layer_diff(dir, &layer.parent_tip, &layer.tip, summary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +143,27 @@ mod tests {
             g(&["commit", "-qm", name, "--allow-empty"]);
         }
         test(root, &|| json!({"branch":"two","checkout":root,"layers":project_stacks(root).unwrap()[0],"action":{"op":"switch","target":"one"}}));
+    }
+
+    #[test]
+    fn diff_only_for_a_listed_layer_at_both_seen_tips() {
+        with_shop(|root, request| {
+            let dir = Path::new(root);
+            let g = |args: &[&str]| super::super::git(dir, args).unwrap();
+            let old = request();
+            let layer = &old["layers"][0];
+            assert!(layer.get("worktree").is_none());
+            let p = json!({"layer":layer});
+            assert!(diff(root, &p).unwrap().files.is_empty());
+            for key in ["branch", "tip", "parent", "parent_tip"] {
+                let mut changed = p.clone();
+                changed["layer"][key] = "HEAD".into();
+                assert_eq!(diff(root, &changed).unwrap_err(), CHANGED);
+            }
+            g(&["update-ref", "refs/heads/main", "two"]);
+            assert_eq!(diff(root, &p).unwrap_err(), CHANGED);
+            assert_eq!(g(&["branch", "--show-current"]), "two");
+        });
     }
 
     #[test]

@@ -99,6 +99,32 @@ pub fn rules_json(repo: &Repo) -> Value {
     Value::Array(rules(repo).into_iter().map(|(text, scope)| if scope.is_empty() { json!({"text": text}) } else { json!({"text": text, "scope": scope}) }).collect())
 }
 
+/// A single-file patch with full context, without the checkout fallback or review annotations.
+pub fn patch_rows(out: &str) -> impl Iterator<Item = crate::Row> + '_ {
+    let (mut old, mut new, mut body) = (0u64, 0u64, false);
+    out.split('\n').filter_map(move |line| {
+        if !body {
+            if let Some(h) = line.strip_prefix("@@ -") {
+                let num = |s: &str| s.split(',').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(1).saturating_sub(1);
+                let mut parts = h.split(' ');
+                old = num(parts.next().unwrap_or("1"));
+                new = num(parts.next().unwrap_or("+1").trim_start_matches('+'));
+                body = true;
+            }
+            return None;
+        }
+        let kind = match line.as_bytes().first()? {
+            b'-' => "del",
+            b'+' => "add",
+            b' ' => "context",
+            _ => return None,
+        };
+        if kind != "add" { old += 1; }
+        if kind != "del" { new += 1; }
+        Some(crate::Row { kind: kind.into(), old: (kind != "add").then_some(old), new: (kind != "del").then_some(new), text: line[1..].into(), ..Default::default() })
+    })
+}
+
 impl Review {
     // --- gates ---
 
@@ -124,31 +150,7 @@ impl Review {
         }
         args.extend(["--", path]);
         let out = git(&repo.root, &args)?;
-        let mut rows: Vec<(String, i64, i64, String)> = vec![];
-        let (mut old, mut new, mut body) = (0i64, 0i64, false);
-        for line in out.split('\n') {
-            if !body {
-                if let Some(h) = line.strip_prefix("@@ -") {
-                    let num = |s: &str| s.split(',').next().and_then(|n| n.parse::<i64>().ok()).unwrap_or(1);
-                    let mut parts = h.split(' ');
-                    old = num(parts.next().unwrap_or("1")) - 1;
-                    new = num(parts.next().unwrap_or("+1").trim_start_matches('+')) - 1;
-                    body = true;
-                }
-                continue;
-            }
-            if let Some(t) = line.strip_prefix('-') {
-                old += 1;
-                rows.push(("del".into(), old, 0, t.into()));
-            } else if let Some(t) = line.strip_prefix('+') {
-                new += 1;
-                rows.push(("add".into(), 0, new, t.into()));
-            } else if let Some(t) = line.strip_prefix(' ') {
-                old += 1;
-                new += 1;
-                rows.push(("context".into(), old, new, t.into()));
-            }
-        }
+        let mut rows: Vec<_> = patch_rows(&out).map(|r| (r.kind, r.old.unwrap_or(0) as i64, r.new.unwrap_or(0) as i64, r.text)).collect();
         if rows.is_empty() && out.lines().any(|l| l.starts_with("Binary files ")) {
             let status = self.files.get(path).map_or("M".to_string(), |f| f.status.clone());
             return Ok(json!({"file": path, "status": status, "rows": [{"kind": "context", "text": "binary: not shown"}]}));
