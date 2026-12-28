@@ -861,7 +861,7 @@ impl Wire for Acp {
 
     fn last_said(&self, dir: &Path) -> String {
         let s = seen(dir);
-        clean(if s.saying.is_empty() { &s.said } else { &s.saying }, WORDS)
+        clean(if s.saying.is_empty() && !busy(&s) { &s.said } else { &s.saying }, WORDS)
     }
 
     fn terminal(&self, dir: &Path, agent: &str, id: &str) -> Result<Vec<String>, String> {
