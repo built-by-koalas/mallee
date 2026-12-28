@@ -190,6 +190,12 @@ fn refuse_unknown(dir: &Path) {
 
 const WORDS: usize = 1 << 20;
 
+// Keep the question keys exact until their answers are matched. The display escapes the decoded strings.
+fn question_data(value: &Value) -> String {
+    let raw = json!({"questions":value["questions"], "answers":value["answers"]}).to_string();
+    if raw.len() <= WORDS { raw } else { String::new() }
+}
+
 fn events(e: &Value) -> Vec<Event> {
     let text = |v: &Value| clean(v.as_str().unwrap_or(""), WORDS);
     let blocks = |v: &Value| v.as_array().cloned().unwrap_or_default();
@@ -206,15 +212,24 @@ fn events(e: &Value) -> Vec<Event> {
         "assistant" => blocks(&e["message"]["content"]).iter().filter(|b| b["type"] == "tool_use").map(|b| Event::Step {
             id: text(&b["id"]),
             title: text(&b["name"]),
-            detail: clean(&b["input"].to_string(), 4000),
+            detail: if b["name"] == "AskUserQuestion" { question_data(&b["input"]) } else { clean(&b["input"].to_string(), 4000) },
             status: Status::Running,
         }).collect(),
-        "user" => blocks(&e["message"]["content"]).iter().filter(|b| b["type"] == "tool_result").map(|b| Event::Step {
-            id: text(&b["tool_use_id"]),
-            title: String::new(),
-            detail: String::new(),
-            status: if b["is_error"] == true { Status::Failed } else { Status::Done },
-        }).collect(),
+        "user" => {
+            let content = blocks(&e["message"]["content"]);
+            let result = &e["tool_use_result"];
+            // A message-level result cannot safely be attributed to one of several calls.
+            let single = content.iter().filter(|b| b["type"] == "tool_result").count() == 1;
+            content.iter().filter(|b| b["type"] == "tool_result").map(|b| {
+                let status = if b["is_error"] != true { Status::Done }
+                    else if single && result == "User rejected tool use" { Status::Declined }
+                    else { Status::Failed };
+                let detail = if single && status == Status::Done && result["answers"].is_object() {
+                    question_data(result)
+                } else { String::new() };
+                Event::Step { id: text(&b["tool_use_id"]), title: String::new(), detail, status }
+            }).collect()
+        }
         "result" => vec![Event::Ended { failed: (e["is_error"] == true).then(|| text(&e["result"])) }],
         _ => vec![],
     }

@@ -303,6 +303,7 @@ struct Step {
     title: String,
     status: Status,
     command: String,
+    questions: Vec<(String, Option<String>)>,
     before: String,
 }
 
@@ -366,15 +367,25 @@ impl Heard {
                     (self.ended, _) = (false, self.steps.clear());
                 }
                 // the command its input names, where it does (codex says it as it is)
-                let command = serde_json::from_str::<serde_json::Value>(&detail).ok().and_then(|v| v["command"].as_str().map(String::from))
+                let input = serde_json::from_str::<serde_json::Value>(&detail).unwrap_or_default();
+                let command = input["command"].as_str().map(String::from)
                     .or_else(|| (title == "Ran").then_some(detail));
                 let at = self.steps.iter().position(|s| s.id == id).unwrap_or_else(|| {
                     let before = std::mem::take(&mut self.writing);
-                    self.steps.push(Step { id: id.clone(), title: String::new(), status, command: String::new(), before });
+                    self.steps.push(Step { id: id.clone(), title: String::new(), status, command: String::new(), questions: Vec::new(), before });
                     self.steps.len() - 1
                 });
                 let step = &mut self.steps[at];
                 step.status = status;
+                if title == "AskUserQuestion" && !id.is_empty() {
+                    step.questions = crate::readers::claude::questions(&input).map(|(_, q, _)| (q.to_owned(), None)).collect();
+                } else if !step.questions.is_empty() && title.is_empty() && status == Status::Done {
+                    for (i, text, answer) in crate::readers::claude::questions(&input) {
+                        if let Some((q, choice)) = step.questions.get_mut(i) && q == text {
+                            *choice = answer.map(String::from);
+                        }
+                    }
+                }
                 match command.filter(|c| !c.is_empty()) {
                     Some(c) => step.command = mallee_driver::asks::visible(&c),
                     None => if !title.is_empty() { step.title = title.clone(); }
@@ -421,7 +432,20 @@ impl Heard {
             for step in steps {
                 // The current reply already includes its earlier words.
                 if k < current && !step.before.is_empty() { all.push(turn("said", step.before.clone())); }
-                all.extend(drawn(step, k, ended, asking, notes));
+                let Some(t) = drawn(step, k, ended, asking, notes) else { continue };
+                if step.questions.is_empty() {
+                    all.push(t);
+                } else {
+                    for (text, choice) in &step.questions {
+                        let answer = match t.status.as_str() {
+                            "rejected" => "Refused",
+                            "ok" => choice.as_deref().unwrap_or("No answer confirmed"),
+                            _ if ended => "No answer confirmed",
+                            _ => continue,
+                        };
+                        all.push(crate::types::Turn { answer: mallee_driver::asks::visible(answer), ..turn("question", mallee_driver::asks::visible(text)) });
+                    }
+                }
             }
             if !words.is_empty() { all.push(turn("said", words.to_string())); }
         }
@@ -644,6 +668,37 @@ pub(crate) fn screen(pane: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_questions_show_only_the_result_for_that_call_and_turn() {
+        use serde_json::json;
+        let (pane, dir) = fresh().unwrap();
+        let ask = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"q","name":"AskUserQuestion",
+            "input":{"questions":[{"question":"Fruit?"},{"question":"Size?"}],"answers":{"Fruit?":"Unconfirmed"}}}]}});
+        let result = |id, failed, value| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":failed}]},"tool_use_result":value});
+        let chosen = json!({"questions":[{"question":"Fruit?"},{"question":"Size?"}],"answers":{"Fruit?":"Cherry","Size?":"Small"}});
+        let end = json!({"type":"result"});
+        let mut heard = Heard::default();
+        let mut log = String::new();
+        for events in [
+            vec![ask.clone(), result("q", false, chosen.clone()), end.clone()],
+            vec![ask.clone(), result("other", false, chosen.clone()), result("q", true, json!("User rejected tool use")), end.clone()],
+            vec![ask, result("q", true, chosen), end],
+        ] {
+            for e in events { log += &format!("{e}\n"); }
+            std::fs::write(dir.join("out.jsonl"), &log).unwrap();
+            assert!(heard.hear(&pane));
+        }
+        let mut reopened = Heard::default();
+        assert!(reopened.hear(&pane));
+        for h in [heard, reopened] {
+            let turns = h.turns(String::new(), "", None, &[], &[]);
+            let answers: Vec<_> = turns.iter().filter(|t| t.kind == "question").map(|t| (t.text.as_str(), t.answer.as_str())).collect();
+            assert_eq!(answers, [("Fruit?", "Cherry"), ("Size?", "Small"), ("Fruit?", "Refused"), ("Size?", "Refused"),
+                ("Fruit?", "No answer confirmed"), ("Size?", "No answer confirmed")]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn an_id_is_no_multiplexers() {

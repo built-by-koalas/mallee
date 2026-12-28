@@ -9,6 +9,14 @@ use serde_json::Value;
 
 use super::{Conversation, Ctx, Turn, Usage, jsonl, one_line, summary, tool_turn};
 
+/// Only the tool result confirms a choice, keyed by the question as asked.
+pub fn questions(input: &Value) -> impl Iterator<Item = (usize, &str, Option<&str>)> {
+    input["questions"].as_array().into_iter().flatten().enumerate().filter_map(|(i, q)| {
+        let text = q["question"].as_str()?;
+        Some((i, text, input["answers"][text].as_str()))
+    })
+}
+
 /// claude's projects folders: its usual one's and each account's (crate::homes).
 fn projects() -> Vec<PathBuf> {
     crate::homes("claude").into_iter().map(|(_, h)| h.join("projects")).collect()
@@ -403,8 +411,8 @@ fn entry(e: &Value, ctx: &mut Ctx) {
                         let lines: Vec<String> = body.lines().map(|l| format!("+{l}")).collect();
                         ctx.patch(id, &[serde_json::json!({"oldStart": 0, "oldLines": 0, "newStart": 1, "newLines": lines.len(), "lines": lines})]);
                     }
-                    for (i, q) in r["questions"].as_array().into_iter().flatten().enumerate() {
-                        if let Some(answer) = q["question"].as_str().and_then(|q| r["answers"][q].as_str()) {
+                    for (i, _, answer) in questions(r) {
+                        if let Some(answer) = answer {
                             ctx.answer(&format!("{id}#{i}"), answer, &at);
                         }
                     }
