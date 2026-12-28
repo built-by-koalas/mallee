@@ -550,8 +550,12 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
         "mode" => json!({"thread": p["thread"], "target": target(), "from": p["from"], "to": p["to"], "never_asks": p["never_asks"] == true}),
         "keep" => json!({"thread": p["thread"], "id": p["id"], "pane": p["pane"],
             "sides": p["sides"].as_array().into_iter().flatten().take(3).map(|s| json!({"pane": s["pane"], "pid": s["pid"]})).collect::<Vec<_>>()}),
-        "start" => json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
-            "agent": p["agent"], "model": p["model"], "effort": p["effort"], "text": p["text"]}),
+        "start" => {
+            let mut start = json!({"machine": p["machine"], "project": p["project"], "worktree": p["worktree"], "branch": p["branch"],
+                "agent": p["agent"], "model": p["model"], "effort": p["effort"], "text": p["text"]});
+            for k in ["base", "existing"] { if let Some(v) = p.get(k) { start[k] = v.clone(); } }
+            start
+        }
         // each field of the question, missing ones too: one the child would pass over because it isn't there is a difference
         "answer" => {
             let question: serde_json::Map<_, _> = QUESTION.iter().map(|&k| (k.to_owned(), p["question"][k].clone())).collect();
@@ -1388,6 +1392,10 @@ impl Server {
                 stream.ask(method, params, None, false)
             }
             "start" => {
+                if (params.get("base").is_some() || params.get("existing").is_some())
+                    && let Err(e) = self.local_project(&ask.stream, &params, "Choose a local project with New layout on.") {
+                    return refused(&e, "not_started");
+                }
                 // out of the box before it begins, and the new thread's before this is answered (`hear`)
                 let text = p["text"].as_str().unwrap_or("");
                 if text.trim().is_empty() && !files { return refused("There are no words. Nothing was started.", "not_started"); }
@@ -1879,6 +1887,7 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
             let _ = stream.host.set(host.as_str().unwrap_or("").to_owned());
             let mut hello = json!({"event": "hello", "stream": name, "host": host, "version": VERSION, "os": if cfg!(target_os = "macos") { "mac" } else { "linux" }});
             hello["layout"] = current_layout();
+            hello["checked_start"] = json!(!OFF.contains(&"start") && hello["layout"]["new_layout"] == true);
             hello["stacks"] = json!(!OFF.contains(&"stacks"));
             hello["stack_action"] = json!(!OFF.contains(&"stack_action") && !OFF.contains(&"stacks"));
             hello["worktree_name"] = json!(!OFF.contains(&"worktree_name"));
@@ -2745,6 +2754,14 @@ mod tests {
         assert_eq!(passed("switch", &json!({"to": {"agent": "claude", "model": "opus", "effort": "high", "argv": ["-x"]}, "mode": "auto"})).unwrap(),
             json!({"thread": null, "target": null, "from": {"agent": null, "model": null, "effort": null}, "to": to, "ends_programs": false}));
         assert_eq!(passed("names", &json!({"thread": "claude:c1", "typed": "car", "folder": "/"})).unwrap(), json!({"thread": "claude:c1", "typed": "car"}));
+        let seen = json!({"branch":"main","tip":"1".repeat(40)});
+        for field in ["base", "existing"] {
+            let mut p = all.clone();
+            p[field] = seen.clone();
+            let start = passed("start", &p).unwrap();
+            assert_eq!(start[field], seen);
+            assert!(start.get("thread").is_none());
+        }
         assert_eq!(passed("commands", &json!({"thread": "claude:c1", "agent": "pi", "folder": "/"})).unwrap(), json!({"thread": "claude:c1", "agent": "pi"}));
         assert_eq!(passed("take_back", &json!({"id": "s1", "at": 1})).unwrap(), json!({"thread": null, "target": null, "id": "s1"}));
         assert_eq!(passed("fork", &json!({"text": "Go", "from": to, "mode": "auto", "folder": "/x", "never_asks": 1})).unwrap(),

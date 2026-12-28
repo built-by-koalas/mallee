@@ -37,7 +37,41 @@ pub(crate) fn words(p: &Value) -> Result<String, Refusal> {
 
 /// Where a thread starts: the host's own path, or a new worktree of the project there.
 #[derive(Debug, PartialEq)]
-enum Place { Koala, Folder(String), New { root: String, branch: Option<String> } }
+enum Place { Koala, Folder(String), New { root: String, branch: Option<String>, guard: Option<Guard> } }
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Seen { branch: String, tip: String }
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Guard { Base(Seen), Existing(Seen) }
+
+impl Guard {
+    /// Only an attached branch in the project's visible checkouts, or a base
+    /// reported by the stack itself. Never resolve revision syntax from a client.
+    pub(crate) fn check(&self, root: &str, repo: &mallee_branches::Repo) -> Result<mallee_branches::AtTip<'_>, String> {
+        use mallee_branches::AtTip;
+        let (Self::Base(seen) | Self::Existing(seen)) = self;
+        let Seen { branch, tip } = seen;
+        if tip.is_empty() || branch.is_empty() { return Err("Choose a branch with a known commit.".into()); }
+        match self {
+            Self::Base(_) => {
+                let listed = crate::session::checkout_heads(root, Some(repo)).iter().any(|(_, name, head)| name == branch && head == tip);
+                let matches = if listed { repo.at_tip(branch, tip) } else {
+                    crate::stack::project_stacks(root)?.iter().filter_map(|s| s.first()).any(|l| l.parent == *branch && l.parent_tip == *tip)
+                };
+                if matches { return Ok(AtTip::New(tip)); }
+            }
+            Self::Existing(_) => {
+                if let Some(layer) = crate::stack::project_stacks(root)?.iter().flatten().find(|l| l.branch == *branch && l.tip == *tip) {
+                    if layer.open_elsewhere || layer.worktree.is_some() { return Err(format!("{branch} is already open in another worktree.")); }
+                    return Ok(AtTip::Existing(tip));
+                }
+            }
+        }
+        Err("The branch changed. Choose it again before starting.".into())
+    }
+}
 
 impl Home {
     pub(crate) fn ask_places(&mut self, id: &Value, models: bool) -> Result<(), Refusal> {
@@ -64,12 +98,17 @@ impl Home {
     pub(crate) fn places(&self, agents: &[AgentInfo]) -> Value {
         let projects: Vec<Value> = self.sources.roots.iter().map(|root| {
             let name = Path::new(root).file_name().map_or_else(|| root.clone(), |n| n.to_string_lossy().into_owned());
-            let mut trees: Vec<_> = self.checkouts(root).map(|path| (checkout_name(root, path), self.sources.branches.get(path))).collect();
+            let mut trees: Vec<_> = self.checkouts(root).map(|path| (checkout_name(root, path), self.sources.branches.get(path), self.sources.tips.get(path))).collect();
             trees.sort();
-            let trees: Vec<Value> = trees.into_iter().map(|(name, branch)| json!({"name": name, "branch": branch.map_or("", |b| b)})).collect();
+            let trees: Vec<Value> = trees.into_iter().map(|(name, branch, tip)| {
+                let mut tree = json!({"name": name, "branch": branch.map_or("", |b| b)});
+                if self.web && let Some(tip) = tip { tree["tip"] = json!(tip); }
+                tree
+            }).collect();
             json!({"id": root, "name": name, "worktrees": trees})
         }).collect();
-        let listed = if self.peer_models { serve::catalog_agents(agents, &self.host, &[]) } else { serve::told_agents(agents, &self.host) };
+        let mut listed = if self.peer_models { serve::catalog_agents(agents, &self.host, &[]) } else { serve::told_agents(agents, &self.host) };
+        if self.web && let Ok(rules) = crate::models::load() { serve::say_defaults(&mut listed, agents, &rules); }
         let mut machines = vec![json!({"name": self.host, "state": Reach::Ok, "projects": projects, "agents": listed})];
         machines.extend(self.links.iter().map(|l| {
             let mut m = l.places.clone().unwrap_or_else(|| json!({"projects": [], "agents": []}));
@@ -100,6 +139,10 @@ impl Home {
     pub(crate) fn start(&mut self, s: &Session, p: &Value, id: &Value) -> Result<(), Refusal> {
         if !self.watched || !self.read { return Err("Ask for the list of threads first.".into()); }
         let machine = p["machine"].as_str().ok_or("Choose a machine.")?;
+        let checked = p.get("base").is_some() || p.get("existing").is_some();
+        if checked && (!self.web || machine != self.host || !crate::api::side::enabled()) {
+            return Err("Choose a local project with New layout on.".into());
+        }
         if machine != self.host {
             if let (Some(a), Some(m)) = (p["agent"].as_str(), p["model"].as_str()) && !m.is_empty() {
                 let effort = p["effort"].as_str().unwrap_or("");
@@ -125,16 +168,16 @@ impl Home {
         let key = p["key"].as_str().filter(|k| (8..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
             .ok_or("Send a key of its own with each new thread.")?.to_owned();
         let (tx, id, project, pressed) = (s.tx.clone(), id.clone(), self.project.clone(), crate::acts::now());
-        let begin = p["begin"] == true && crate::api::side::enabled();
+        let begin = checked || p["begin"] == true && crate::api::side::enabled();
         self.phone.work.go(move || {
             let mut unsaid = None;
             let made = |new: &mut sub::StartedTree| match &place {
-                Place::New { root, branch: None } if begin => sub::make_tree(root, None, &words, Some(new)),
+                Place::New { root, branch, guard } if checked || begin && branch.is_none() => sub::make_tree(root, branch.as_deref(), &words, Some(new), guard.as_ref()),
                 Place::Koala => Ok(String::new()),
                 Place::Folder(path) => Ok(path.clone()),
-                Place::New { root, branch } => sub::new_worktree(root, branch.as_deref(), &words),
+                Place::New { root, branch, .. } => sub::new_worktree(root, branch.as_deref(), &words),
             };
-            let thread = start_once(&crate::config_file("phone-starts"), &key, made, |cwd| {
+            let thread = start_once(&crate::config_file("phone-starts"), &key, checked, made, |cwd| {
                 let koala = (place == Place::Koala).then_some(project);
                 let typed = std::cell::Cell::new(false);
                 let (pane, said) = delivery::start(delivery::Start { cwd: PathBuf::from(cwd), koala, agent, model, effort, words: words.clone(), pressed, call: Default::default() }, &typed);
@@ -171,6 +214,16 @@ impl Home {
     }
 
     fn place(&self, p: &Value) -> Result<Place, Refusal> {
+        let seen = |v: &Value| serde_json::from_value::<Seen>(v.clone()).map_err(|_| "Choose a branch and its commit.");
+        let guard = match (p.get("base"), p.get("existing")) {
+            (None, None) => None,
+            (Some(base), None) => Some(Guard::Base(seen(base)?)),
+            (None, Some(layer)) if p["branch"].is_null() => Some(Guard::Existing(seen(layer)?)),
+            _ => return Err("Choose a starting branch or an existing layer.".into()),
+        };
+        if guard.is_some() && (p["project"].is_null() || !p["worktree"].is_null()) {
+            return Err("Choose a new worktree in a listed project.".into());
+        }
         if p["project"].is_null() { return Ok(Place::Koala); }
         let root = p["project"].as_str().and_then(|id| self.sources.roots.iter().find(|r| *r == id)).ok_or("Choose a listed project.")?;
         if p["worktree"].is_null() {
@@ -179,7 +232,8 @@ impl Home {
                 Value::String(b) => Some(b.trim().to_owned()).filter(|b| !b.is_empty()),
                 _ => return Err("Invalid branch name.".into()),
             };
-            return Ok(Place::New { root: root.clone(), branch });
+            let branch = if let Some(Guard::Existing(layer)) = &guard { Some(layer.branch.clone()) } else { branch };
+            return Ok(Place::New { root: root.clone(), branch, guard });
         }
         let mut found = self.checkouts(root).filter(|path| p["worktree"] == json!(checkout_name(root, path)));
         match (found.next(), found.next()) {
@@ -219,10 +273,10 @@ pub(crate) fn began(dir: &Path, key: &str) -> bool {
 /// Starts under `key` once: again with it gives the thread it gave. A second one waits for the first. After a
 /// start that failed it is tried again, in the folder made then; never after one that may have begun.
 pub(crate) fn once(dir: &Path, key: &str, place: impl FnOnce() -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, Refusal>) -> Result<String, Refusal> {
-    start_once(dir, key, |_| place(), begin)
+    start_once(dir, key, false, |_| place(), begin)
 }
 
-fn start_once(dir: &Path, key: &str, place: impl FnOnce(&mut sub::StartedTree) -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, Refusal>) -> Result<String, Refusal> {
+fn start_once(dir: &Path, key: &str, checked: bool, place: impl FnOnce(&mut sub::StartedTree) -> Result<String, String>, begin: impl FnOnce(&str) -> Result<String, Refusal>) -> Result<String, Refusal> {
     let failed = |e: std::io::Error| format!("{}: {e}", dir.display());
     std::fs::create_dir_all(dir).map_err(failed)?;
     let path = dir.join(key);
@@ -239,6 +293,7 @@ fn start_once(dir: &Path, key: &str, place: impl FnOnce(&mut sub::StartedTree) -
     if let Some(thread) = kept.thread { return Ok(thread); }
     let maybe = || Refusal::Maybe("This may have started already. Look for it in the list before you send it again.".into());
     if kept.begun { return Err(maybe()); }
+    if checked && kept.cwd.is_some() { return Err("An earlier start kept a worktree. Choose it again before starting.".into()); }
     let keep = |kept: &Kept| -> Result<(), String> {
         use std::io::{Seek, Write};
         let mut f = &file;
@@ -318,7 +373,7 @@ mod tests {
             let make = |new: &mut sub::StartedTree| {
                 repo.fresh(name, name, &mut new.tree).map(|r| r.path.to_string_lossy().into_owned())
             };
-            let failed = start_once(&keys, name, make, |path| {
+            let failed = start_once(&keys, name, false, make, |path| {
                 let edit = Path::new(path).join("edit");
                 match name {
                     "changed" => std::fs::write(edit, "keep").unwrap(),
@@ -338,7 +393,7 @@ mod tests {
             assert_eq!(root.with_extension(name).is_dir(), kept, "{name}");
             assert_eq!(!git(&["branch", "--list", name]).is_empty(), kept, "{name}");
             if kept {
-                assert!(matches!(start_once(&keys, name, |_| unreachable!(), |_| unreachable!()), Err(Refusal::Maybe(_))));
+                assert!(matches!(start_once(&keys, name, false, |_| unreachable!(), |_| unreachable!()), Err(Refusal::Maybe(_))));
             }
         }
         let mut receipt = None;
@@ -374,6 +429,110 @@ mod tests {
     }
 
     #[test]
+    fn checked_start_never_falls_back_to_an_unchecked_place() {
+        let home = crate::home::sample();
+        let root = &home.sources.roots[0];
+        let seen = json!({"branch":"main","tip":"1".repeat(40)});
+        for p in [
+            json!({"base": seen}),
+            json!({"project": root, "worktree": "", "base": seen}),
+            json!({"project": root, "base": seen, "existing": seen}),
+            json!({"project": root, "existing": seen, "branch": "other"}),
+            json!({"project": root, "base": null}),
+            json!({"project": root, "existing": {"branch":"main"}}),
+            json!({"project": root, "base": {"branch":"main","tip":"1".repeat(40),"more":true}}),
+        ] {
+            assert!(home.place(&p).is_err(), "{p}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let keys = dir.path().join("keys");
+        let cwd = dir.path().to_string_lossy().into_owned();
+        assert!(once(&keys, "old-key", || Ok(cwd), |_| Err("no agent".into())).is_err());
+        assert!(start_once(&keys, "old-key", true, |_| unreachable!(), |_| unreachable!()).is_err());
+    }
+
+    #[test]
+    fn checked_start_uses_the_seen_commit_and_never_recreates_a_layer() {
+        let tmp = tempfile::tempdir().unwrap();
+        if std::env::var_os("MALLEE_TEST_CHECKED_START").is_none() {
+            let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+            run.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"]).env("MALLEE_TEST_CHECKED_START", "1");
+            for key in ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] { run.env(key, tmp.path()); }
+            let out = run.output().unwrap();
+            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
+            return;
+        }
+        let path = tmp.path().canonicalize().unwrap().join("shop");
+        std::fs::create_dir(&path).unwrap();
+        let root = path.to_str().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?} {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "--allow-empty", "-qm", "base"]);
+        let base = json!({"branch":"main","tip":git(&["rev-parse","main"])});
+        git(&["switch", "-qc", "cart"]);
+        git(&["commit", "--allow-empty", "-qm", "cart"]);
+        let cart = json!({"branch":"cart","tip":git(&["rev-parse","cart"])});
+        mallee_branches::stack::record(&path.join(".git/mallee/stack.json"), "cart", "main", false).unwrap();
+        std::fs::write(path.join(".mallee.toml"), "prefix = 'team/'\n").unwrap();
+        let mut home = crate::home::sample();
+        home.sources.roots = vec![root.to_owned()];
+        let make = |mut p: Value, new: &mut sub::StartedTree| {
+            p["project"] = json!(root);
+            let Place::New { branch, guard: Some(guard), .. } = home.place(&p).unwrap() else { panic!() };
+            sub::make_tree(root, branch.as_deref(), "order", Some(new), Some(&guard))
+        };
+        let failed_launch = |key: &str, p: Value, branch: &str, tip: &Value| {
+            let result = start_once(&tmp.path().join("keys"), key, true, |new| make(p, new), |cwd| {
+                assert_eq!(git(&["-C", cwd, "branch", "--show-current"]), branch);
+                assert_eq!(git(&["-C", cwd, "rev-parse", "HEAD"]), tip.as_str().unwrap());
+                assert!(File::open(cwd).unwrap().try_lock().is_err());
+                Err("no agent".into())
+            });
+            assert_eq!(result, Err("no agent".into()));
+            assert_eq!(git(&["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
+        };
+        failed_launch("base-key", json!({"base":base,"branch":"orders"}), "team/orders", &base["tip"]);
+        assert!(git(&["branch", "--list", "team/orders"]).is_empty());
+        assert!(make(json!({"existing":cart}), &mut sub::StartedTree::default()).is_err());
+        git(&["switch", "-q", "main"]);
+        let hidden = path.join(".claude/worktrees/agent");
+        let hidden = hidden.to_str().unwrap();
+        git(&["worktree", "add", "-q", hidden, "cart"]);
+        let reason = make(json!({"existing":cart}), &mut sub::StartedTree::default()).unwrap_err();
+        assert!(reason.contains("already open") && !reason.contains(hidden), "{reason}");
+        assert!(make(json!({"base":cart}), &mut sub::StartedTree::default()).is_err());
+        git(&["worktree", "remove", hidden]);
+        git(&["update-ref", "refs/tags/cart", "main"]);
+        git(&["update-ref", "refs/tags/main", "HEAD"]);
+        git(&["update-ref", "refs/tags/team/orders", "HEAD"]);
+        for p in [json!({"base":base}), json!({"existing":cart})] {
+            assert!(make(p, &mut sub::StartedTree::default()).is_err());
+        }
+        git(&["update-ref", "-d", "refs/tags/main"]);
+        git(&["update-ref", "-d", "refs/tags/cart"]);
+        assert!(make(json!({"base":base,"branch":"orders"}), &mut sub::StartedTree::default()).is_err());
+        git(&["update-ref", "-d", "refs/tags/team/orders"]);
+        failed_launch("layer-key", json!({"existing":cart}), "cart", &cart["tip"]);
+        assert_eq!(git(&["rev-parse", "cart"]), cart["tip"].as_str().unwrap());
+        git(&["commit", "--allow-empty", "-qm", "moved"]);
+        git(&["update-ref", "refs/heads/cart", "main"]);
+        for p in [json!({"base":base}), json!({"existing":cart})] {
+            assert!(make(p, &mut sub::StartedTree::default()).is_err());
+        }
+        git(&["update-ref", "refs/remotes/origin/cart", "cart"]);
+        git(&["update-ref", "-d", "refs/heads/cart"]);
+        let before = git(&["show-ref"]);
+        assert!(make(json!({"existing":{"branch":"cart","tip":git(&["rev-parse","origin/cart"])}}), &mut sub::StartedTree::default()).is_err());
+        assert_eq!(git(&["show-ref"]), before);
+        assert_eq!(git(&["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
+    }
+
+    #[test]
     fn a_thread_starts_only_in_a_place_the_host_listed() {
         let mut home = crate::home::sample();
         let root = home.sources.roots[0].clone();
@@ -381,7 +540,7 @@ mod tests {
         assert_eq!(at(json!({"project": null})), Some(Place::Koala));
         assert_eq!(at(json!({"project": root, "worktree": ""})), Some(Place::Folder(root.clone())));
         assert_eq!(at(json!({"project": root, "worktree": "factory"})), Some(Place::Folder(format!("{root}.factory"))));
-        assert_eq!(at(json!({"project": root, "worktree": null, "branch": " fix/it "})), Some(Place::New { root: root.clone(), branch: Some("fix/it".into()) }));
+        assert_eq!(at(json!({"project": root, "worktree": null, "branch": " fix/it "})), Some(Place::New { root: root.clone(), branch: Some("fix/it".into()), guard: None }));
         for p in [json!({"project": "/etc", "worktree": ""}), json!({"project": 1}), json!({"project": format!("{root}/"), "worktree": ""}),
             json!({"project": root, "worktree": "../factory"}), json!({"project": root, "worktree": format!("{root}.factory")}),
             json!({"project": root, "worktree": 0}), json!({"project": root, "worktree": null, "branch": ["x"]})] {
@@ -409,7 +568,7 @@ mod tests {
         for _ in 0..2 { home.just_added(&file); }
         assert_eq!(home.sources.roots, [was, vec![shop.clone()]].concat(), "once, not the whole disk, nor koala's folder, nor one that is gone");
         assert_eq!(home.place(&at(json!(shop))).ok(), Some(Place::Folder(shop.clone())));
-        assert_eq!(home.place(&json!({"project": shop, "worktree": null})).ok(), Some(Place::New { root: shop.clone(), branch: None }));
+        assert_eq!(home.place(&json!({"project": shop, "worktree": null})).ok(), Some(Place::New { root: shop.clone(), branch: None, guard: None }));
         assert!(home.place(&at(json!(other))).is_err(), "only what the file lists");
         let told = home.places(&[]);
         assert_eq!(told["machines"][0]["projects"].as_array().unwrap().last().unwrap(), &json!({"id": shop, "name": "shop", "worktrees": [{"name": "", "branch": ""}]}));
