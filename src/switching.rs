@@ -540,16 +540,26 @@ impl Drop for Tells {
 /// Whether the new agent has the message, by what it says itself: its hook that a turn began (`before`: what it said till
 /// then), or a turn in a conversation there, asked since `began`, with all these words. Typed and gone from its box is not enough.
 /// `stops`: sees meanwhile to a Stop a person presses.
-fn taken(pane: &str, agent: &str, folders: &[String], words: &str, before: &str, began: i64, mut stops: impl FnMut()) -> bool {
+fn taken(pane: &str, over: &Over, stream: bool, words: &str, before: &str, began: i64, mut stops: impl FnMut()) -> bool {
     let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
     // (a short message can stand in another's conversation too: by its time, or with what came before, it is this one)
     let (all, from, since) = (flat(words), readers::rfc3339(began), Instant::now());
     let this = |at: &str| if at.is_empty() { words.contains(crate::handoff::SAID) } else { at >= from.as_str() };
+    let folders = [over.folder.clone(), mux::cwd(pane)];
+    let mut offset = 0;
     loop {
-        let says = mux::tagged(pane, "state");
-        if says != before && ["busy", "asks", "failed"].contains(&says.as_str()) { return true; }
-        let has = |c: readers::Conversation| readers::Follower::new(c).changes().iter().any(|t| t.kind == "asked" && this(&t.at) && flat(&t.text).contains(&all));
-        if readers::list(agent, folders).into_iter().filter(|c| c.active >= began).any(has) { return true; }
+        if stream && crate::wired::is(pane) {
+            // A locally submitted command is not an acknowledgement from the new agent.
+            let dir = crate::wired::dir(pane);
+            let (events, next) = mallee_driver::wire::at(&dir).events(&dir, offset);
+            offset = next;
+            if events.iter().any(|e| matches!(e, mallee_driver::wire::Event::You(t) if flat(t) == all)) { return true; }
+        } else {
+            let says = mux::tagged(pane, "state");
+            if says != before && ["busy", "asks", "failed"].contains(&says.as_str()) { return true; }
+            let has = |c: readers::Conversation| readers::Follower::new(c).changes().iter().any(|t| t.kind == "asked" && this(&t.at) && flat(&t.text).contains(&all));
+            if readers::list(&over.agent, &folders).into_iter().filter(|c| c.active >= began).any(has) { return true; }
+        }
         if since.elapsed() >= TAKEN || !mux::alive(pane) { return false; }
         stops();
         std::thread::sleep(Duration::from_millis(300));
@@ -744,7 +754,7 @@ fn over_to(id: &str, over: &Over, text: &str, shown: Option<crate::session::Hand
         let _run = Run::begins().ok_or_else(|| NotSwitched::Failed("Nothing was sent: mallee is being stopped.".into()))?;
         // (a message that wakes the old one takes the same)
         let _held = crate::open::held(&crate::config_file("phone-resumes"), &format!("{}:{}", over.from, over.conv)).map_err(NotSwitched::Busy)?;
-        let conv = found(find, over)?;
+        let conv = saved(find, over)?;
         mux::try_all_panes().and_then(|panes| mux::can_resume(&conv, &panes)).map_err(NotSwitched::Gone)?;
         return hands(None, over, Some(conv), None, text, pressed);
     }
@@ -758,7 +768,15 @@ fn over_to(id: &str, over: &Over, text: &str, shown: Option<crate::session::Hand
     let job = held.begin(switch, Request::Message)?.ok_or_else(going)?;
     let said = match shown {
         Some(hand) => hands(Some(&job.switch), over, find(&over.from, &over.folder, &over.conv), Some(hand), text, pressed),
-        None => found(find, over).and_then(|conv| hands(Some(&job.switch), over, Some(conv), None, text, pressed)),
+        None => found(find, over).and_then(|source| match source {
+            Source::Saved(conv) => hands(Some(&job.switch), over, Some(conv), None, text, pressed),
+            Source::Stream(told) => {
+                // The private handoff file already contains the words. Do not send them to a recap agent.
+                let hand = crate::session::Hand { from: over.from.clone(), id: over.conv.clone(), turns: vec![],
+                    was: (over.from.clone(), over.was.0.clone(), over.was.1.clone()), fork: false };
+                hands(Some(&job.switch), over, None, Some(hand), &format!("{told}{}{text}", crate::handoff::SAID), pressed)
+            }
+        }),
     };
     finish_hand(&job, said)
 }
@@ -774,7 +792,19 @@ fn finish_hand(job: &Job, said: Result<HandedOver, NotSwitched>) -> Result<Hande
     said
 }
 
-fn found(find: Find, over: &Over) -> Result<readers::Conversation, NotSwitched> {
+enum Source { Saved(readers::Conversation), Stream(String) }
+
+fn found(find: Find, over: &Over) -> Result<Source, NotSwitched> {
+    if over.from != "agy" || over.agent != "codex" || !crate::wired::is(&over.pane) {
+        return saved(find, over).map(Source::Saved);
+    }
+    let turns = crate::wired::handover(over)?;
+    let folder = crate::handoff::dir(&over.folder);
+    let (_, told) = crate::handoff::write(&folder, &over.from, &over.pane, &over.folder, &turns).map_err(NotSwitched::Failed)?;
+    Ok(Source::Stream(format!("{told}\n\nMallee handed over live text only. Codex did not get attachments, tool results or history before this stream. The opening task and long messages may be shortened.")))
+}
+
+fn saved(find: Find, over: &Over) -> Result<readers::Conversation, NotSwitched> {
     find(&over.from, &over.folder, &over.conv).ok_or_else(|| NotSwitched::Gone("Its thread isn't found. Nothing was sent.".into()))
 }
 
@@ -789,6 +819,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
     let mut s = Session::new(over.folder.clone().into(), over.from.clone(), std::sync::Arc::new(std::sync::Mutex::new(target)), tx, rx);
     (s.made_for, s.pressed) = (switch.map_or(String::new(), |s| s.id.clone()), Some(pressed));
     s.koala_project = Some(over.project.clone()).filter(|p| !p.is_empty()).map(Into::into);
+    let stream = switch.is_some_and(|s| s.browser) && conv.is_none() && shown.is_some();
     let mut hand = match shown {
         Some(hand) => hand,
         None => {
@@ -833,6 +864,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
         }
         // (half a minute went by: it can have been spoken to, or be in another conversation)
         if !over.pane.is_empty() { sub::closable_now(&over.pane, Some(&over.conv))?; }
+        if stream { crate::wired::may_hand_over(over)?; }
         Ok(())
     };
     ready().inspect_err(|_| mux::close(&new))?;
@@ -875,7 +907,7 @@ fn hands(switch: Option<&Switch>, over: &Over, conv: Option<readers::Conversatio
         (Some(_), Err(why)) if why.contains("Nothing was sent") && !sub::maybe_sent(&why) => return back(why),
         (Some(old), told) => {
             stops();
-            let has = taken(&new, &over.agent, &[over.folder.clone(), mux::cwd(&new)], &all, &before, began, &mut stops);
+            let has = taken(&new, over, stream, &all, &before, began, &mut stops);
             // (spoken to meanwhile, the old one isn't closed: both stand, and a person chooses)
             let placed = has && match sub::replace(&over.folder, old, &new, &over.model, None, since) {
                 Ok(()) => { for k in [MADE_FOR, TOLD] { mux::untag(&new, k); } true }
@@ -1052,6 +1084,45 @@ pub(crate) fn seen(pane: &str) {
 mod tests {
     use super::*;
     use crate::models::{may_start_effort_in, parse_rules};
+
+    #[test]
+    fn a_live_helium_handoff_needs_only_its_own_stream() {
+        use crate::wired;
+        use std::fs;
+        let (pane, dir) = wired::fresh().unwrap();
+        let held = fs::File::create(dir.join("held")).unwrap();
+        held.lock().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().to_str().unwrap();
+        wired::open(&pane, &[("mallee_agent", "agy"), ("mallee_cwd", folder), ("mallee_mode", "ask"), ("mallee_task", "Count fruit")]).unwrap();
+        for (file, text) in [("agent", "agy"), ("wire", "acp"), ("mode", "ask"), ("mode.id", "default"),
+            ("session", "shop"), ("pid", "42"), ("session.json", r#"{"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Ask"}]}}"#)] {
+            fs::write(dir.join(file), text).unwrap();
+        }
+        fs::write(dir.join("in.jsonl"), "{\"method\":\"session/prompt\",\"id\":1}\n").unwrap();
+        fs::write(dir.join("out.jsonl"), concat!(
+            "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"other\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"foreign\"}}}}\n",
+            "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"shop\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"Five pears\"}}}}\n",
+            "{\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}\n"
+        )).unwrap();
+        let over = Over { pane, pid: 42, conv: "shop".into(), folder: folder.into(), project: String::new(), from: "agy".into(),
+            was: ("gemini-helium".into(), "low".into()), agent: "codex".into(), model: String::new(), effort: String::new() };
+        let Source::Stream(told) = found(|_, _, _| panic!("looked in the provider home"), &over).unwrap() else { panic!() };
+        let file = crate::handoff::dir(folder).join(format!("agy-{}.md", over.pane));
+        let body = fs::read_to_string(file).unwrap();
+        assert!(body.contains("Count fruit") && body.contains("Five pears") && !body.contains("foreign"), "{body}");
+        assert!(told.contains("attachments"));
+        let missing = |o: Over| found(|_, _, _| None, &o).is_err();
+        assert!(missing(Over { conv: "other".into(), ..over.clone() }));
+        assert!(missing(Over { pid: 43, ..over.clone() }));
+        assert!(missing(Over { folder: "/other".into(), ..over.clone() }));
+        wired::unlabel(&over.pane, "mallee_task").unwrap();
+        assert!(missing(over.clone()), "no readable request");
+        wired::label(&over.pane, "mallee_task", "Count fruit");
+        fs::write(dir.join("mode"), "plan").unwrap();
+        assert!(missing(over));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn opus(effort: &str) -> Chosen { Chosen { agent: "claude".into(), conv: "c1".into(), model: "opus".into(), effort: effort.into(), at: 100, effort_at: 100 } }
 

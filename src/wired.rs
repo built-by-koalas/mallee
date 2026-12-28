@@ -250,6 +250,34 @@ fn live_agent(pane: &str, cwd: &str, id: &str) -> Option<&'static str> {
     mallee_driver::agents::AGENTS.iter().copied().find(|a| a == agent)
 }
 
+pub(crate) fn may_hand_over(over: &crate::switching::Over) -> Result<(), crate::session::NotSwitched> {
+    use crate::session::NotSwitched;
+    let pane = &over.pane;
+    if !is(pane) || over.pid == 0 || pid(pane) != Some(over.pid) || live_agent(pane, &over.folder, &over.conv) != Some("agy") {
+        return Err(NotSwitched::Gone("The live thread changed. Nothing was sent.".into()));
+    }
+    let dir = dir(pane);
+    if wire::at(&dir).name() != "acp" || wire::at(&dir).mode(&dir).as_deref() != Ok("ask") || labelled(pane, "mallee_mode") != "ask" {
+        return Err(NotSwitched::Unsupported("Switch to Ask mode before handing this thread to Codex. Nothing was sent.".into()));
+    }
+    if !rests(pane) { return Err(NotSwitched::Busy("Wait for the current reply. Nothing was sent.".into())); }
+    Ok(())
+}
+
+/// Only this stream. The first raw prompt can include private startup instructions.
+pub(crate) fn handover(over: &crate::switching::Over) -> Result<Vec<crate::types::Turn>, crate::session::NotSwitched> {
+    may_hand_over(over)?;
+    let dir = dir(&over.pane);
+    let mut heard = Heard::default();
+    heard.hear(&over.pane);
+    let mut turns = heard.turns(labelled(&over.pane, "mallee_task"), &wire::at(&dir).last_said(&dir), None, &[], &said(&dir));
+    turns.retain(|t| matches!(t.kind.as_str(), "asked" | "said") && !t.text.trim().is_empty());
+    if !turns.iter().any(|t| t.kind == "asked") {
+        return Err(crate::session::NotSwitched::Failed("No readable task to hand over. Nothing was sent.".into()));
+    }
+    Ok(turns)
+}
+
 pub(crate) fn running_thread(thread: &crate::api::ThreadKey) -> bool {
     all().into_iter().any(|pane| live_agent(&pane, &thread.cwd, &thread.id) == Some(thread.agent.as_str()))
 }
