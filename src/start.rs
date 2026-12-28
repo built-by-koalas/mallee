@@ -40,10 +40,10 @@ pub(crate) fn words(p: &Value) -> Result<String, Refusal> {
 enum Place { Koala, Folder(String), New { root: String, branch: Option<String> } }
 
 impl Home {
-    pub(crate) fn ask_places(&mut self, id: &Value) -> Result<(), Refusal> {
+    pub(crate) fn ask_places(&mut self, id: &Value, models: bool) -> Result<(), Refusal> {
         if !self.watched { return Err("Ask for the list of threads first.".into()); }
         let up: Vec<String> = self.links.iter().filter(|l| l.state == Reach::Ok).map(|l| l.name.clone()).collect();
-        for name in up { let _ = self.pass(&name, "places", json!({}), &json!(PLACES)); }
+        for name in up { let _ = self.pass(&name, "places", json!({"models":models}), &json!(PLACES)); }
         // another machine's host waits less than the one that asks it
         let wait = Duration::from_secs(if self.only_here { 3 } else { 4 });
         self.phone.places.push((id.clone(), Instant::now() + wait));

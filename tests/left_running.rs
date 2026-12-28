@@ -1399,6 +1399,26 @@ fn opencode_answers_every_mallee_at_once_and_its_errors_are_not_kept() {
 }
 
 #[test]
+fn a_stalled_opencode_does_not_delay_start_or_another_agents_models() {
+    let lab = Lab::new();
+    for name in ["opencode", "pi"] {
+        std::fs::remove_file(lab.root.join(format!("home/.cache/mallee/driver/models-{name}.json"))).unwrap();
+    }
+    lab.program("opencode", r#"#!/bin/sh
+test "$1" = models || exit 1
+touch "$HOME/waiting"
+while test -d "$HOME" && ! test -e "$HOME/finish"; do sleep .1; done
+"#);
+    lab.program("pi", "#!/bin/sh\necho shop kumquat\n");
+    lab.open("--here");
+    until("OpenCode waiting", || lab.root.join("home/waiting").exists().then_some(()));
+    lab.sees("shop");
+    lab.keys(&["C-p", "kumq"]);
+    lab.sees("kumquat");
+    std::fs::write(lab.root.join("home/finish"), "").unwrap();
+}
+
+#[test]
 fn two_windows_share_one_busy_opencode_until_the_models_are_requested() {
     let lab = Lab::new();
     let log = lab.root.join("started");

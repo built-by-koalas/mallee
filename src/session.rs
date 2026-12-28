@@ -2452,10 +2452,10 @@ impl Session {
     /// An explicit model request or message can retry a failed lookup without waiting on the provider.
     pub fn retry_opencode(&self) {
         // Another window may have recovered and filled the shared cache already.
-        if mallee_threads::opencode::Discovery::retry()
-            || self.agents.iter().any(|a| a.name == "opencode" && a.installed && a.models.is_empty()) {
+        let retry = mallee_threads::opencode::Discovery::retry();
+        if retry.is_some() || self.agents.iter().any(|a| a.name == "opencode" && a.installed && a.models.is_empty()) {
             let tx = self.tx.clone();
-            thread::spawn(move || { let _ = tx.send(Msg::Agents(agents::all())); });
+            thread::spawn(move || { let _ = tx.send(Msg::Agents(agents::requested(retry))); });
         }
     }
 
@@ -7370,9 +7370,7 @@ impl Session {
         if pickers {
             let tx = tx.clone();
             thread::spawn(move || {
-                // what is known at once (the picker shows models from the start), then what every agent says
-                let _ = tx.send(Msg::Agents(agents::known()));
-                let _ = tx.send(Msg::Agents(agents::all()));
+                agents::discover(|list| { let _ = tx.send(Msg::Agents(list)); });
             });
         }
         let root = PathBuf::from(root);

@@ -549,7 +549,7 @@ impl Home {
             }
             "places" => {
                 if p["models"] == true { s.retry_opencode(); }
-                return self.ask_places(id).err().map(Err);
+                return self.ask_places(id, p["models"] == true).err().map(Err);
             }
             "thread_ends" | "thread_end" | "thread_delete" => return self.ends(s, method, p, id).err().map(Err),
             "older" | "search" | "rename" | "mark" => return self.finds(s, method, p, id),
@@ -879,8 +879,8 @@ impl Home {
             // a list of models can take its agent some seconds, or hang: not `work`, which a phone that left would wait for,
             // the thread still held
             std::thread::spawn(move || {
-                mallee_threads::opencode::Discovery::retry();
-                let told = crate::serve::composer(&crate::agents::all(), &host, Path::new(&folder));
+                let agents = crate::agents::requested(mallee_threads::opencode::Discovery::retry());
+                let told = crate::serve::composer(&agents, &host, Path::new(&folder));
                 let _ = tx.send(Msg::Home(News::Reviewed(id, Ok(told))));
             });
             return None;
@@ -1013,6 +1013,7 @@ impl Home {
         let key = o.t.row.thread.clone();
         o.starting = Some(words.clone());
         o.chosen.clone_from(&chosen);
+        if head.agent == "opencode" { s.retry_opencode(); }
         self.phone.resuming.insert(key.clone(), words.clone());
         s.dirty = true;
         let (tx, project, pressed) = (s.tx.clone(), s.koala_project.clone(), crate::acts::now());

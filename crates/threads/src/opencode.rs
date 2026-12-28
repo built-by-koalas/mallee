@@ -244,14 +244,21 @@ impl Discovery {
         Some(self)
     }
 
+    pub fn list_models(&self) -> Option<String> {
+        ask(&["models"])
+    }
+
     pub fn failed(&self) {
         let _ = self.0.write_all_at(&now_ms().to_le_bytes(), 0);
     }
 
     /// A person asked again. Leave an in-flight lookup and successful caches alone.
-    pub fn retry() -> bool {
-        Self::open(false).is_some_and(|lock| lock.0.try_lock().is_ok()
-            && lock.0.metadata().is_ok_and(|m| m.len() == 8) && lock.0.set_len(0).is_ok())
+    pub fn retry() -> Option<Self> {
+        let lock = Self::open(false)?;
+        lock.0.try_lock().ok()?;
+        if lock.0.metadata().ok()?.len() != 8 { return None; }
+        lock.0.set_len(0).ok()?;
+        Some(lock) // a session poll must not take the model request's turn
     }
 }
 

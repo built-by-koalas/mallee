@@ -1240,8 +1240,9 @@ pub fn format_catalog(agents: &[CatalogAgent], only: Option<&str>, words: &str, 
 pub fn run_cli(args: &[String]) -> Result<(), String> {
     let json_out = args.iter().any(|a| a == "--json");
     let only = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
-    if only.is_none_or(|a| a == "opencode") { mallee_threads::opencode::Discovery::retry(); }
-    let all = crate::agents::all();
+    let all = if only.is_none_or(|a| a == "opencode") {
+        crate::agents::requested(mallee_threads::opencode::Discovery::retry())
+    } else { crate::agents::all() };
     let rules = load()?;
     let mut entries = catalog(&all, &rules, &[]);
     mark_limits(&mut entries);
