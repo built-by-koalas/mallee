@@ -87,7 +87,7 @@ impl Panel {
             path.is_absolute()
                 .then_some((state["thread"].as_str()?.to_owned(), path))
         })();
-        self.target = here.as_ref().and_then(|_| {
+        self.target = here.as_ref().filter(|_| state["agent_terminal"] == true).and_then(|_| {
             let target = &state["target"];
             let pane = target["pane"].as_str()?;
             (pane.starts_with('%') || (crate::wired::is(pane) && target["agent"] == "codex"))
@@ -299,6 +299,11 @@ mod tests {
         let host = "here".to_string();
         let target = json!({"agent":"claude","pid":23,"pane":"%5","conv":""});
         let mut state = json!({"thread":"shop","machine":host,"cwd":"/shop","target":target});
+        // A headless Claude can have a tmux pane just to hold its stream.
+        state["agent_terminal"] = json!(false);
+        panel.state(&state, Some(&host), Weak::new());
+        assert!(!panel.agent("shop", &target));
+        state["agent_terminal"] = json!(true);
         panel.state(&state, Some(&host), Weak::new());
         assert!(panel.agent("shop", &target));
         assert!(!panel.agent("other", &target));
