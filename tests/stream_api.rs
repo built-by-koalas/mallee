@@ -455,7 +455,7 @@ fn standalone_agent_prompt_points_to_live_tab() {
     use std::os::unix::fs::PermissionsExt;
     let h = Host::new("--ws");
     let script = h.root.join("codex");
-    std::fs::write(&script,"#!/bin/sh\nprintf '  Which colour?\\n\\n› 1. Red\\n  2. Blue\\n\\n  Press enter to confirm or esc to cancel\\n'\nexec sleep 10\n").unwrap();
+    std::fs::write(&script, include_str!("standalone_codex.py")).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
     let info = h.next();
     let mut observer = Peer::open(&info);

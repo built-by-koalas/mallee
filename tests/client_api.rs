@@ -872,7 +872,7 @@ fn every_web_method_reaches_the_desk_dispatcher() {
             count += 1;
         }
     }
-    assert_eq!(count, 98);
+    assert_eq!(count, 100);
 }
 
 #[test]
@@ -886,11 +886,12 @@ fn all_driver_providers_get_a_named_standalone_tab() {
     let mut c = Client::new(&root);
     for &provider in mallee::agents::AGENTS {
         let script = root.join(provider);
-        std::fs::write(
-            &script,
-            "#!/bin/sh\necho \"$0 $* $OPENCODE_CONFIG_CONTENT\"\nexec /bin/sleep 15\n",
-        )
-        .unwrap();
+        let program = if provider == "codex" {
+            include_str!("standalone_codex.py")
+        } else {
+            "#!/bin/sh\necho \"$0 $* $OPENCODE_CONFIG_CONTENT\"\nexec /bin/sleep 15\n"
+        };
+        std::fs::write(&script, program).unwrap();
         std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
         let tab = c.call(json!({"op":"agent","provider":provider,"model":"test-model"}));
         let mut screen = String::new();
@@ -905,7 +906,7 @@ fn all_driver_providers_get_a_named_standalone_tab() {
         assert_eq!(tab["provider"], provider);
         assert!(screen.contains("test-model"), "{provider}: {screen}");
         if provider == "codex" {
-            assert!(screen.contains("--no-daemon -m test-model"), "{screen}");
+            assert!(screen.contains(r#"-c model=\"test-model\""#), "{screen}");
         }
     }
     assert!(
@@ -2698,7 +2699,7 @@ esac
         .map(|r| r["note"].as_str().unwrap()).collect();
     assert_eq!(trees, ["main", "demo"]);
     let sample=side.as_array().unwrap().iter().find(|r| r["name"]=="Sample").unwrap();
-    assert_eq!(sample["remote"],json!({"target":"@fast","pane":"%1","offline":false}));
+    assert_eq!(sample["remote"],json!({"address":null,"target":"@fast","pane":"%1","offline":false}));
     let tree=side.as_array().unwrap().iter().find(|r| r["kind"]=="worktree" && r["machine"]=="fast").unwrap();
     assert_eq!(tree["note"],"fast · main");
     let grouped=c.call(json!({"op":"side","group":"state"}));

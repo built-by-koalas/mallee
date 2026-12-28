@@ -162,6 +162,9 @@ impl Lab {
 
 impl Drop for Lab {
     fn drop(&mut self) {
+        if self.root.join("home/.cache/mallee/streams").is_dir() {
+            self.run(env!("CARGO_BIN_EXE_mallee"), &["stop"]);
+        }
         let hosts = self.hosts();
         for s in hosts.iter().chain([&self.root.join("agents"), &self.root.join("back"), &self.root.join("own"), &self.terminal()]) { self.tmux(s, &["kill-server"]); }
     }
@@ -302,11 +305,10 @@ fn a_thread_whose_agent_ended_has_one_row_when_it_goes_on() {
 fn a_home_keeps_its_agent_when_another_tab_is_closed() {
     let mut lab = Lab::new();
     lab.grace = 600;
+    lab.program("codex", include_str!("../crates/driver/src/wire/codex/stand_in.py"));
     // all six are here, so agy is the fifth in the menu
     for agent in ["pi", "opencode", "grok"] { lab.program(agent, "#!/bin/sh\nexit 1\n"); }
-    for agent in ["codex", "agy"] {
-        lab.program(agent, &format!("#!/bin/sh\nprintf '? for shortcuts\\n› \\n'\nwhile read -r said; do printf '%s\\n' \"$said\" >> \"$HOME/{agent}-was-told\"; done\n"));
-    }
+    lab.program("agy", "#!/bin/sh\nprintf '? for shortcuts\\n› \\n'\nwhile read -r said; do printf '%s\\n' \"$said\" >> \"$HOME/agy-was-told\"; done\n");
     std::fs::write(lab.root.join("home/config/mallee/last"), "codex\n\n").unwrap();
     let host = lab.open("--here");
     lab.sees("What should codex work on?");
@@ -336,9 +338,9 @@ fn a_home_keeps_its_agent_when_another_tab_is_closed() {
     lab.tmux(&host, &["kill-window"]);
     lab.settles("");
     lab.keys(&["meant for the first tab", "Enter"]);
-    let told = |agent: &str| std::fs::read_to_string(lab.root.join(format!("home/{agent}-was-told"))).unwrap_or_default();
-    until("the line at codex", || { LAST.set(lab.screen()); (told("codex") == "meant for the first tab\n").then_some(()) });
-    assert_eq!(told("agy"), "", "another tab's agent was told");
+    // Only the app-server replies with the words it received.
+    lab.sees("done: meant for the first tab");
+    assert!(!lab.root.join("home/agy-was-told").exists(), "another tab's agent was told");
 }
 
 const TAKE_UP: &str = "claude --here --thread a1b2c3d4-0000-4000-8000-000000000001";
