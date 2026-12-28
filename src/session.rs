@@ -4495,7 +4495,9 @@ impl Session {
     fn allowed(&self, model: &str, effort: Option<&str>) -> Result<(String, String), NotSwitched> {
         // (agy's own is in the model's name)
         let asked = effort.unwrap_or(if self.agent == "agy" { "" } else { &self.effort });
-        let started = crate::models::may_start_session(&self.agents, &self.agent, model, asked, Some(&self.model), None).map_err(NotSwitched::NotOffered)?;
+        let live = crate::wired::live_codex(&self.agent, &self.pane());
+        let agents = if live.is_some() { live.as_slice() } else { &self.agents };
+        let started = crate::models::may_start_session(agents, &self.agent, model, asked, Some(&self.model), None).map_err(NotSwitched::NotOffered)?;
         let model = if started.model.is_empty() { model.to_string() } else { started.model };
         let effort = switch_effort_now(&self.agent, &model, effort, &self.effort);
         Ok((model, effort))

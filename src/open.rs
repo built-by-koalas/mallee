@@ -112,6 +112,9 @@ impl Opened {
             state["final_screen"] = json!(screen);
         }
         state["helpers"] = json!(self.helpers);
+        if let Some(live) = crate::wired::live_codex(&s.agent, &s.pane()) {
+            state["models"] = json!(live.models);
+        }
         let modes = self.modes(s);
         if !modes.is_empty() {
             state["modes"] = modes.iter().map(|(id, does)| json!({"id": id, "does": does, "free": crate::live::free(id)})).collect();
@@ -396,11 +399,19 @@ impl Phone {
 /// The model and effort the browser chose, where the list and the person's rules allow them. The one the thread runs on may be
 /// one that no list has any more, and only its effort changes: just a "never" refuses that.
 fn wanted(s: &Session, to: &Value) -> Result<(String, String), Refusal> {
+    let mut live = crate::wired::live_codex(&s.agent, &s.pane());
+    let agents = if let Some(info) = live.as_mut() && to["agent"] == info.name
+        && let Some(known) = s.agents.iter().find(|a| a.name == info.name)
+    {
+        info.installed = known.installed;
+        info.efforts.clone_from(&known.efforts);
+        std::slice::from_ref(info)
+    } else { &s.agents };
     let own = !s.model.is_empty() && to["agent"] == json!(s.agent) && to["model"] == json!(s.model);
     let effort = to["effort"].as_str().filter(|e| own && (e.is_empty() || s.agents.iter().any(|a| a.name == s.agent && a.installed && a.efforts.iter().any(|known| known == e))));
     match effort {
-        Some(effort) => crate::models::may_start_session(&s.agents, &s.agent, &s.model, effort, Some(&s.model), None).map(|started| (started.model, effort.into())),
-        None => crate::serve::choice_no(&s.agents, to).map(|(_, model, effort)| (model, effort)),
+        Some(effort) => crate::models::may_start_session(agents, &s.agent, &s.model, effort, Some(&s.model), None).map(|started| (started.model, effort.into())),
+        None => crate::serve::choice_no(agents, to).map(|(_, model, effort)| (model, effort)),
     }.map_err(crate::serve::not_offered)
 }
 
@@ -1644,6 +1655,42 @@ mod tests {
         let was = std::mem::replace(&mut s.target.lock().unwrap().pane, "%2".into());
         assert_eq!([stop("%2", 8), stop("%1", 7)].map(|p| other(&home, &s, &p)), [None, Some("%1".into())], "the open one goes the usual way");
         s.target.lock().unwrap().pane = was;
+    }
+
+    #[test]
+    fn codex_offers_only_this_streams_models_and_refuses_a_pair_together() {
+        let (id, dir) = crate::wired::fresh().unwrap();
+        crate::wired::open(&id, &[("mallee_agent", "codex")]).unwrap();
+        std::fs::write(dir.join("wire"), "codex").unwrap();
+        let offered = json!({"id":"models-1","result":{"data":[
+            {"model":"old","displayName":"Old","supportedReasoningEfforts":[{"reasoningEffort":"high"}]},
+            {"model":"new","displayName":"New","supportedReasoningEfforts":[{"reasoningEffort":"low"}]},
+            {"model":"private","hidden":true}
+        ]}});
+        std::fs::write(dir.join("out.jsonl"), format!("{offered}\n")).unwrap();
+        let mut s = session();
+        s.agent = "codex".into();
+        s.model = "old".into();
+        s.target.lock().unwrap().pane = id.clone();
+        s.agents = vec![crate::agents::AgentInfo { name: "codex".into(), installed: true, efforts: vec!["low".into(), "high".into()],
+            models: vec![crate::agents::Model { id: "stale".into(), ..Default::default() }], ..Default::default() }];
+        let mut state = json!({});
+        let opened = Opened { asked: "codex:a".into(), t: at_rest("a", &dir), helpers: vec![], jobs: None, starting: None, chosen: None, review: Default::default() };
+        opened.tell(&s, &mut state);
+        assert_eq!(state["models"].as_array().unwrap().len(), 2);
+        assert_eq!(state["models"][1]["id"], "new");
+        let choose = |id: &str| wanted(&s, &json!({"agent":"codex","model":id,"effort":"low"}));
+        assert!(choose("new").is_ok());
+        assert!(choose("stale").is_err() && choose("private").is_err());
+        let before = r#"{"model":"old","effort":"high"}"#;
+        std::fs::write(dir.join("settings.json"), before).unwrap();
+        assert!(matches!(crate::wired::set_model(&id, "new", "high"), Err(crate::wired::SetError::Unchanged(_))));
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), before);
+        crate::wired::set_model(&id, "new", "low").unwrap();
+        assert_eq!(crate::wired::labelled(&id, "mallee_model"), "new");
+        s.target.lock().unwrap().pane.clear();
+        assert!(choose("stale").is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Only what stands in the list, for the agent and the model the window was shown. (No name goes from here to a command line)
