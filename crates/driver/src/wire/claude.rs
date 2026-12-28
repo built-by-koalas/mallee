@@ -39,7 +39,7 @@ impl Wire for Claude {
         // the folder it runs in, for its requests to say (claude's own words about it are not asked)
         std::fs::write(s.dir.join("cwd"), s.cwd.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         if let Some(id) = s.resume.as_deref().filter(|_| !s.fork) {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
             loop {
                 let (lines, _) = read(&s.dir.join("out.jsonl"), 0);
                 if let Some(start) = lines.iter().find(|e| e["type"] == "system" && e["subtype"] == "hook_started" && e["hook_name"] == "SessionStart:resume") {
