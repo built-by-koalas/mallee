@@ -370,18 +370,19 @@ pub fn hold(dir: &Path, argv: &[String], cwd: &Path, env: &[(String, String)]) -
     let mut tail = shells(format!("exec {}", crate::headless::follow(dir)))
         .stdin(held.try_clone().map_err(|e| e.to_string())?).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().map_err(|e| e.to_string())?;
     let id = tail.id();
-    let lines = tail.stdout.take().ok_or("no pipe from tail")?;
-    let shell = shells(run).stdin(lines).stdout(Stdio::null()).stderr(held).process_group(id as i32).spawn();
+    // Save the leader's identity before letting the agent start. Only our own unreaped child exists so far.
+    let mut child = (|| {
+        let leader = crate::headless::members(id, true)?.pop().ok_or("the holder didn't start")?;
+        std::fs::write(dir.join("held"), leader).and_then(|()| std::fs::write(dir.join("pid"), id.to_string())).map_err(|e| e.to_string())?;
+        let lines = tail.stdout.take().ok_or("no pipe from tail")?;
+        shells(run).stdin(lines).stdout(Stdio::null()).stderr(held).process_group(id as i32).spawn().map_err(|e| e.to_string())
+    })().inspect_err(|_| {
+        let _ = tail.kill();
+        let _ = tail.wait();
+    })?;
     // reaped when they end, or the group would seem to be there for as long as this mallee
     std::thread::spawn(move || tail.wait());
-    match shell {
-        Ok(mut child) => std::thread::spawn(move || child.wait()),
-        Err(e) => {
-            let _ = Command::new("kill").args(["--", &format!("-{id}")]).status();
-            return Err(e.to_string());
-        }
-    };
-    std::fs::write(dir.join("pid"), id.to_string()).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || child.wait());
     Ok(id)
 }
 

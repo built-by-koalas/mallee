@@ -276,9 +276,17 @@ pub(crate) fn pid(pane: &str) -> Option<u32> {
 
 /// Ends its process and it is a thread no more; what it said stays in the folder.
 pub(crate) fn close(pane: &str) {
-    if !there(pane) { return; }
-    let _ = headless::stop(&dir(pane));
-    let _ = std::fs::rename(dir(pane).join(LABELS), dir(pane).join(CLOSED));
+    if let Err(e) = try_close(pane) { crate::session::log(format!("not closed: {e}")); }
+}
+
+pub(crate) fn try_close(pane: &str) -> Result<(), String> {
+    if !there(pane) { return Ok(()); }
+    let dir = dir(pane);
+    // A failed start can leave labels with no process.
+    if dir.join("pid").try_exists().map_err(|e| e.to_string())? || wire::alive(&dir) {
+        headless::stop(&dir)?;
+    }
+    std::fs::rename(dir.join(LABELS), dir.join(CLOSED)).map_err(|e| e.to_string())
 }
 
 #[derive(Clone)]
@@ -677,6 +685,29 @@ mod tests {
             ("model", "gemini-4-neon"), ("level", "high"),
             ("model", "gemini-helium"), ("level", "medium"),
         ]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stop_keeps_the_live_thread_for_retry_when_the_start_time_does_not_match() {
+        let (id, dir) = fresh().unwrap();
+        open(&id, &[("mallee_started", "1"), ("mallee_agent", "claude")]).unwrap();
+        let group = wire::hold(&dir, &["sleep".into(), "15".into()], &dir, &[]).unwrap();
+        let pane = crate::mux::Pane { id: id.clone(), pid: group, ..Default::default() };
+        let held = dir.join("held");
+        let identity = std::fs::read(&held).unwrap();
+        std::fs::write(&held, format!("{group} a different start time")).unwrap();
+        let result = crate::sub::end_agent(&pane);
+        let kept = alive(&id) && pid(&id) == Some(group) && !dir.join(CLOSED).exists();
+        std::fs::write(held, identity).unwrap();
+        // An absent group is not proof either while the holder still runs.
+        std::fs::write(dir.join("pid"), i32::MAX.to_string()).unwrap();
+        let stale = crate::sub::end_agent(&pane);
+        std::fs::write(dir.join("pid"), group.to_string()).unwrap();
+        crate::sub::end_agent(&pane).unwrap();
+        assert!(result.is_err() && kept, "stop returned {result:?}, kept for retry: {kept}");
+        assert!(stale.is_err(), "a live holder was put away");
+        assert!(!there(&id) && !dir.join("pid").exists() && dir.join(CLOSED).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

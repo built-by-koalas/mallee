@@ -44,30 +44,50 @@ pub fn start(dir: &Path, argv: &[String], cwd: &Path, task: &str) -> Result<u32,
     crate::wire::hold(dir, &argv, cwd, &[])
 }
 
-/// Ends what start started on a stream folder: its process group.
+/// The group's members by pid and start time. At launch only the leader is needed.
+pub(crate) fn members(group: u32, leader: bool) -> Result<Vec<String>, String> {
+    let mut ps = Command::new("ps");
+    if leader { ps.args(["-p", &group.to_string()]); } else { ps.arg("-A"); }
+    let out = ps.env("LC_ALL", "C").env("TZ", "UTC0").args(["-o", "pgid=", "-o", "pid=", "-o", "lstart="]).output().map_err(|e| e.to_string())?;
+    if !out.status.success() { return Err("Couldn't check the agent's processes".into()); }
+    Ok(String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        if fields.next()?.parse::<u32>().ok()? != group { return None; }
+        let identity: Vec<_> = fields.collect();
+        (identity.len() == 6).then(|| identity.join(" "))
+    }).collect())
+}
+
+/// Ends what start started on a stream folder. Only an absent group is proof that it stopped.
 pub fn stop(dir: &Path) -> Result<(), String> {
-    let pid = std::fs::read_to_string(dir.join("pid")).map_err(|_| format!("{}: nothing started there", dir.display()))?;
-    // one that ended took its group with it: its id may be another's by now
-    if crate::wire::ended(dir) {
-        let _ = std::fs::remove_file(dir.join("pid"));
-        return Err(format!("{}: it had ended", dir.display()));
+    use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+    let pid = dir.join("pid");
+    let id = std::fs::read_to_string(&pid).map_err(|e| e.to_string())?;
+    let id = id.trim().parse::<i32>().ok().filter(|id| *id > 1).and_then(Pid::from_raw).ok_or("Invalid agent pid")?;
+    let gone = || test_kill_process_group(id) == Err(rustix::io::Errno::SRCH);
+    if !gone() {
+        let owner = std::fs::read_to_string(dir.join("held")).map_err(|e| e.to_string())?;
+        let group = id.as_raw_pid() as u32;
+        let before = members(group, false)?;
+        if crate::wire::ended(dir) || !before.contains(&owner) {
+            return Err("Couldn't verify the agent's process and start time. Nothing was sent.".into());
+        }
+        for signal in [Signal::TERM, Signal::KILL] {
+            // The leader can die on TERM while the agent ignores it. Recheck a surviving member before escalating.
+            if signal == Signal::KILL {
+                let remaining = members(group, false)?;
+                if remaining.is_empty() || !remaining.iter().all(|p| before.contains(p)) { break; }
+            }
+            if let Err(e) = kill_process_group(id, signal) {
+                if gone() { break; }
+                return Err(format!("Couldn't stop the agent: {e}"));
+            }
+            if (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); gone() }) { break; }
+        }
+        if !gone() { return Err("The agent may still be running. Try stopping it again.".into()); }
     }
-    // here: the group is this computer's, the prefix (ssh) among it
-    let group = format!("-{}", pid.trim());
-    let signal = |s: &str| Command::new("kill").args([s, "--", &group]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
-    let gone = || (0..100).any(|_| {
-        let there = signal("-0");
-        if there { std::thread::sleep(std::time::Duration::from_millis(20)); }
-        !there
-    });
-    let ok = signal("-TERM");
-    // one that doesn't heed it is killed; its id is kept until it is gone
-    if ok && !gone() {
-        signal("-KILL");
-        if !gone() { return Err(format!("{}: it can't be stopped", dir.display())); }
-    }
-    let _ = std::fs::remove_file(dir.join("pid"));
-    if ok { Ok(()) } else { Err(format!("{}: it had ended", dir.display())) }
+    if crate::wire::alive(dir) { return Err("The agent's holder is still running".into()); }
+    std::fs::remove_file(pid).map_err(|e| e.to_string())
 }
 
 /// A request not yet answered: its id, the tool, its input, and the answers given so far.

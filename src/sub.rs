@@ -508,7 +508,10 @@ pub(crate) fn replace(root: &str, old: &str, new: &str, model: &str, conv: Optio
     // (before the old one goes, or for a moment nobody has the conversation, and another agent could be started on it)
     if let Some(conv) = conv { mux::tag(new, "conv", conv); }
     // (its place is taken by now: not closed after all, it is no reason to close the new one)
-    if let Err(e) = end_agent(p) { crate::session::log(format!("replaced, and still there: {e}")); }
+    if let Err(e) = end_agent(p) {
+        if tag(old, "parent") == mux::SWITCHING { mux::left_from_switch(old); }
+        crate::session::log(format!("replaced, and still there: {e}"));
+    }
     Ok(())
 }
 
@@ -1226,7 +1229,7 @@ fn end_held(p: &mux::Pane) -> Result<(), String> {
 
 /// Ended with its pane, which mallee opened, or gone already; false: it runs in a shell of the person's.
 fn closed(p: &mux::Pane) -> Result<bool, String> {
-    if mux::try_tagged(&p.id, "started")? == "1" { mux::close(&p.id); return Ok(true); }
+    if mux::try_tagged(&p.id, "started")? == "1" { mux::try_close(&p.id)?; return Ok(true); }
     if !mux::there(&p.id) { return Ok(true); }
     if p.alive == Some(false) { mux::left(&p.id); return Ok(true); }
     Ok(false)
