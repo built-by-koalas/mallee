@@ -537,11 +537,39 @@ impl Repo {
         if git(&on.path, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
             return Err(format!("{branch} already exists"));
         }
-        match own {
-            true => git(&on.path, &["branch", &branch, &parent])?,
-            false => git(&on.path, &["checkout", "-b", &branch])?,
+        let current = || git(&on.path, &["branch", "--show-current"]);
+        if current()? != parent || git(&on.path, &["rev-parse", "--verify", "HEAD"])? != on.head {
+            return Err(format!("{} changed. Check its branch and try again.", on.name));
+        }
+        // A checkout hook can fail after switching, or add a commit of its own.
+        git(&on.path, &["branch", &branch, &on.head])?;
+        let record = || {
+            if !own { stack::switch(&on.path, &branch)?; }
+            stack::record(&self.mallee_dir().join("stack.json"), &branch, &parent, insert)
         };
-        stack::record(&self.mallee_dir().join("stack.json"), &branch, &parent, insert)?;
+        if let Err(save) = record() {
+            let undo = || {
+                if !own && current()? == branch {
+                    stack::switch(&on.path, &parent)?;
+                }
+                if current()? != parent {
+                    return Err("The checkout changed.".into());
+                }
+                if let Some((_, at)) = self.held(&on.path)?.into_iter().find(|(b, _)| b == &branch) {
+                    return Err(format!("{branch} is in use in {}.", at.display()));
+                }
+                git(&on.path, &["update-ref", "--no-deref", "-d", &format!("refs/heads/{branch}"), &on.head]).map(drop)
+            };
+            if let Err(reason) = undo() {
+                let state = match current() {
+                    Ok(b) if b.is_empty() => "HEAD is detached.".into(),
+                    Ok(b) => format!("{} is on {b}.", on.name),
+                    Err(_) => format!("Couldn't check the branch in {}.", on.name),
+                };
+                return Err(format!("Couldn't save the stack: {save}\n{state} Couldn't undo {branch}: {reason}\nSave any edits, return to {parent} and check {branch} for commits before removing it."));
+            }
+            return Err(format!("Couldn't save the stack: {save}\n{} is on {parent}. Removed the empty branch {branch}.", on.name));
+        }
         let made = if own { Some(self.create(&branch, None, None)?) } else { None };
         Ok((branch, made))
     }
@@ -561,6 +589,73 @@ mod tests {
             git(&repo, args).unwrap();
         }
         (repo, top.join("mallee"))
+    }
+
+    fn unsavable_stack(tag: &str) -> (Repo, Worktree) {
+        let (dir, home) = temp_repo(tag);
+        let repo = Repo::at(&dir, home).unwrap();
+        let on = repo.here(&dir).unwrap();
+        let path = repo.mallee_dir();
+        stack::record(&path.join("stack.json"), "above", "main", false).unwrap();
+        // Block the temporary write even as root. The old stack must still be readable.
+        std::fs::create_dir(path.join(format!(".stack.json-{}", std::process::id()))).unwrap();
+        (repo, on)
+    }
+
+    #[test]
+    fn failed_layer_record_undoes_only_the_new_branch() {
+        let (repo, on) = unsavable_stack("layer");
+        let file = on.path.join("cart");
+        std::fs::write(&file, "staged").unwrap();
+        git(&on.path, &["add", "cart"]).unwrap();
+        std::fs::write(&file, "edited").unwrap();
+        let refs = git(&on.path, &["for-each-ref"]).unwrap();
+        for own in [false, true] {
+            let err = repo.layer(&on, "price", own, true).unwrap_err();
+            assert!(err.contains("stack.json"), "{err}");
+            assert_eq!(git(&on.path, &["symbolic-ref", "HEAD"]).unwrap(), "refs/heads/main");
+            assert_eq!(git(&on.path, &["for-each-ref"]).unwrap(), refs);
+            assert_eq!(git(&on.path, &["show", ":cart"]).unwrap(), "staged");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited");
+            assert_eq!(repo.parent_of("above").as_deref(), Some("main"));
+            assert_eq!(repo.parent_of("price"), None);
+        }
+        let _ = std::fs::remove_dir_all(on.path.parent().unwrap());
+    }
+
+    #[test]
+    fn failed_layer_record_keeps_a_commit_and_reports_a_blocked_return() {
+        use std::os::unix::fs::PermissionsExt;
+        let (repo, on) = unsavable_stack("layer-commit");
+        let hooks = repo.common.join("test-hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        git(&on.path, &["config", "core.hooksPath", hooks.to_str().unwrap()]).unwrap();
+        let hook = hooks.join("post-checkout");
+        std::fs::write(&hook, r#"#!/bin/sh
+set -e
+branch=$(git branch --show-current)
+if [ "$branch" = blocked ]; then exit 1; fi
+if [ "$branch" != main ]; then
+    echo saved > cart
+    git add cart
+    git -c user.name=t -c user.email=t@t commit -qm saved
+    if [ "$branch" = busy ]; then echo edited > cart; fi
+fi
+"#).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let refs = git(&on.path, &["for-each-ref"]).unwrap();
+        repo.layer(&on, "blocked", false, false).unwrap_err();
+        assert_eq!(git(&on.path, &["branch", "--show-current"]).unwrap(), "main");
+        assert_eq!(git(&on.path, &["for-each-ref"]).unwrap(), refs);
+        for (branch, checkout) in [("price", "main"), ("busy", "busy")] {
+            let err = repo.layer(&on, branch, false, false).unwrap_err();
+            assert!(err.contains("stack.json") && err.contains(branch) && err.contains(checkout), "{err}");
+            assert_eq!(git(&on.path, &["branch", "--show-current"]).unwrap(), checkout);
+            assert_eq!(git(&on.path, &["show", &format!("{branch}:cart")]).unwrap(), "saved");
+            assert_eq!(repo.parent_of(branch), None);
+        }
+        assert_eq!(std::fs::read_to_string(on.path.join("cart")).unwrap(), "edited\n");
+        let _ = std::fs::remove_dir_all(on.path.parent().unwrap());
     }
 
     #[test]
