@@ -16,15 +16,25 @@ pub fn attach_command(session: &str) -> std::process::Command {
 
 /// A temporary view keeps the agent in its original window, even across tmux servers.
 pub fn agent_screen(pane: &str, beside: bool) -> Result<std::process::Command, String> {
+    screen_command(pane, beside, None)
+}
+
+pub(crate) fn screen_command(pane: &str, beside: bool, desktop: Option<u32>) -> Result<std::process::Command, String> {
     if pane.is_empty() { return Err("Start an agent first".into()); }
     if crate::wired::is(pane) { return Err("This thread has no screen of its own · ⌃\\ on it opens it in its own terminal".into()); }
-    let target = run(&["display-message", "-p", "-t", pane, "#{socket_path}\t#{window_id}\t#{pane_id}"])?;
-    let mut fields = target.trim_end().rsplitn(3, '\t');
+    let target = run(&["display-message", "-p", "-t", pane, "#{socket_path}\t#{window_id}\t#{pane_id}\t#{pane_pid}:#{window_panes}:#{pane_dead}"])?;
+    let mut fields = target.trim_end().rsplitn(4, '\t');
+    if let Some(pid) = desktop {
+        if fields.next() != Some(format!("{pid}:1:0").as_str()) { return Err("The agent changed or shares a window.".into()); }
+    } else { fields.next(); }
     let (Some(id), Some(window), Some(socket)) = (fields.next(), fields.next(), fields.next()) else {
         return Err("The agent's terminal is no longer open".into());
     };
     if id != pane || window.is_empty() { return Err("The agent's terminal changed".into()); }
-    let view = format!("mallee-native-{}-{}", std::process::id(), if beside { "split" } else { "full" });
+    let view = match desktop {
+        Some(pid) => format!("mallee-native-{}-{}", std::process::id(), pid),
+        None => format!("mallee-native-{}-{}", std::process::id(), if beside { "split" } else { "full" }),
+    };
     if beside && run(&["has-session", "-t", &format!("={view}")]).is_ok() {
         return Err("Agent terminal already open · Open in Chat closes its view".into());
     }
@@ -33,7 +43,7 @@ pub fn agent_screen(pane: &str, beside: bool) -> Result<std::process::Command, S
     // Link only the agent's window. Grouping the chat window too recursively shrinks a nested tmux.
     cmd.env_remove("TMUX").env_remove("TMUX_PANE")
         .args(["-u", "-S", socket, "new-session", "-s", &view, "-n", "mallee-screen", "/bin/cat",
-            ";", "set-option", "-t", &view, "status", "on",
+            ";", "set-option", "-t", &view, "status", if desktop.is_some() { "off" } else { "on" },
             ";", "set-option", "-t", &view, "status-style", "default",
             ";", "set-option", "-t", &view, "status-format[0]", &format!("#[range=left,bold,fg=cyan]  ‹ {back}  F12 · Ctrl+\\#[norange,default] "),
             ";", "set-option", "-t", &view, "mouse", "on",

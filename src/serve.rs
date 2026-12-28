@@ -430,6 +430,7 @@ fn stream(s: &mut Session, mut out: Output, hello: Option<Value>, fresh: bool, m
                 s.watch(false);
                 watching = true;
             }
+            said.web = home.as_ref().is_some_and(|h| h.web);
             said.tell(s, &mut out)?;
         }
         match next.take() {
@@ -900,6 +901,7 @@ pub(crate) fn state(s: &Session) -> Value {
 /// What was last told, so only what changed is told again.
 #[derive(Default)]
 struct Said {
+    web: bool,
     /// the conversation followed and what came before it, as told
     conv: String,
     before: Option<u64>,
@@ -947,7 +949,11 @@ impl Said {
         }
         self.previous.clear();
         self.sent = !s.live.is_empty() || !s.before.is_empty();
-        let now = state(s);
+        let mut now = state(s);
+        if self.web && let Some(p) = s.target().opened {
+            now["agent_terminal"] = json!(p.managed && p.machine.is_empty() && p.terminal.is_none()
+                && (p.stream.is_empty() || (crate::wired::is(&p.id) && p.agent == "codex")));
+        }
         if now != self.state {
             say(out, &now)?;
             self.state = now;
@@ -1117,6 +1123,22 @@ mod tests {
             std::fs::write(fixture, &out).unwrap();
         }
         assert_eq!(String::from_utf8(out).unwrap(), std::fs::read_to_string(fixture).unwrap());
+    }
+
+    #[test]
+    fn headless_pane_has_no_agent_terminal() {
+        let (tx, rx) = mpsc::channel();
+        let mut s = Session::new("/shop".into(), "claude".into(), Default::default(), tx, rx);
+        s.sessions = true;
+        for (stream, expected) in [("", true), ("stream", false)] {
+            let p = crate::mux::Pane { id: "%5".into(), pid: 7, agent: "claude".into(), managed: true, stream: stream.into(), ..Default::default() };
+            *s.target.lock().unwrap() = crate::session::Target {
+                pane: p.id.clone(), observing: Some((p.pid, String::new())), agent: p.agent.clone(), opened: Some(std::sync::Arc::new(p)), ..Default::default()
+            };
+            let mut said = Said { web: true, ..Default::default() };
+            said.tell(&s, &mut Vec::new()).unwrap();
+            assert_eq!(said.state["agent_terminal"], expected);
+        }
     }
 
     /// One of every line of the list of threads and what follows from it, in made-up words, for the phone's own

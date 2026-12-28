@@ -485,10 +485,13 @@ pub fn attach_command(cwd: &Path, tab: &str) -> Result<CommandBuilder, String> {
 
 impl Attachment {
     pub fn open(cwd: &Path, tab: &str, cols: u16, rows: u16) -> Result<Self, String> {
+        Self::spawn(attach_command(cwd, tab)?, tab, cols, rows)
+    }
+
+    pub(crate) fn spawn(c: CommandBuilder, tab: &str, cols: u16, rows: u16) -> Result<Self, String> {
         let pair = native_pty_system()
             .openpty(size(cols, rows))
             .map_err(|e| e.to_string())?;
-        let c = attach_command(cwd, tab)?;
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let child = pair.slave.spawn_command(c).map_err(|e| e.to_string())?;

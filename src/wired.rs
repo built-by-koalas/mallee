@@ -368,6 +368,8 @@ pub(crate) struct Heard {
     steps: Vec<Step>,
     /// each ended turn's steps and its last words
     done: Vec<(Vec<Step>, String)>,
+    /// Follow-ups typed in the attached Codex client don't pass through note_said.
+    echoes: Vec<(usize, String)>,
     ended: bool,
     /// the turns it has ended: what is noted of a command is of its turn
     turn: usize,
@@ -388,10 +390,17 @@ impl Heard {
     /// Takes in what came since; whether anything did.
     pub fn hear(&mut self, pane: &str) -> bool {
         let dir = dir(pane);
-        let (events, at) = wire::at(&dir).events(&dir, self.from);
+        let driver = wire::at(&dir);
+        let (events, at) = driver.events(&dir, self.from);
         let news = at != self.from;
         self.from = at;
-        events.into_iter().for_each(|e| self.take(e));
+        for e in events {
+            // Never show the raw opening prompt. It can include private startup instructions.
+            if self.turn > 0 && driver.name() == "codex" && let Event::You(text) = &e && !text.is_empty() {
+                self.echoes.push((self.turn, text.clone()));
+            }
+            self.take(e);
+        }
         news
     }
 
@@ -479,7 +488,8 @@ impl Heard {
         for k in 0..=current {
             if k == 0 && !task.is_empty() { all.push(turn("asked", task.clone())); }
             // ponytail: one said while a turn works heads that turn, as a steer does; a queued one only early
-            all.extend(said.iter().filter(|s| s.0 == k).map(|s| turn("asked", s.1.clone())));
+            let prompts = if said.iter().any(|s| s.0 == k) { said } else { &self.echoes };
+            all.extend(prompts.iter().filter(|s| s.0 == k).map(|s| turn("asked", s.1.clone())));
             let (steps, ended, asking, words) = if k < current {
                 let Some((steps, words)) = self.done.get(k) else { continue };
                 (steps, true, None, words.as_str())
@@ -1192,6 +1202,27 @@ mod tests {
         h.take(Event::Ended { failed: None });
         let told = h.turns("One?".into(), "Two.", None, &[(0, "t".into(), Some(false))], &[(1, "Two?".into())]);
         assert_eq!(told.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["One?", "You refused pwd", "Two?", "Two."]);
+    }
+
+    #[test]
+    fn codex_terminal_follow_up_is_shown_once_without_the_private_opening() {
+        use serde_json::json;
+        let (pane, dir) = fresh().unwrap();
+        std::fs::write(dir.join("wire"), "codex").unwrap();
+        let user = |text| json!({"method":"item/started","params":{"item":{"type":"userMessage","content":[{"type":"text","text":text}]}}});
+        let lines = [user("Private instructions. Count pears."),
+            json!({"method":"item/agentMessage/delta","params":{"delta":"Two."}}),
+            json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}),
+            user("And plums?")];
+        std::fs::write(dir.join("out.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let mut h = Heard::default();
+        assert!(h.hear(&pane));
+        assert!(!h.hear(&pane));
+        for said in [vec![], vec![(1, "And plums?".into())]] {
+            let shown = h.turns("Count pears.".into(), "Three.", None, &[], &said);
+            assert_eq!(shown.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Count pears.", "Two.", "And plums?", "Three."]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -140,7 +140,7 @@ pub enum News {
     /// a thread at rest that was said something: its agent's pane, if it started, and how saying it went
     Resumed(String, Option<Arc<mux::Pane>>, Result<(), (String, bool)>),
     /// a phone's `start`, by its request: the thread, and why its words were not said
-    Began(Value, Result<String, crate::serve::Refusal>, Option<(String, bool)>),
+    Began(Value, Result<String, crate::serve::Refusal>, Option<(String, bool, Option<crate::koala::Target>)>),
     /// what a phone asked for that is read off the session's thread (changes, agents), by its request
     Reviewed(Value, Result<Value, String>),
     /// what was asked was done beside, or refused: the answer as it goes out

@@ -457,7 +457,7 @@ fn ask_usage(p: &Value) -> Result<Value, String> {
 /// Every call the page can make, by its name in `wire.ts` (and `find/calls.ts`, a part of it). One that isn't here is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Call { Settings, Set, UndoSetting, Find, Suggest, Apply, Installing, Graph, GraphAnswer, GraphStart, GraphControl, Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Looks, News, Popups, Popup, Inbox, Tasks, Task, Side, SideSet, Terminals, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, Used, Limits, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
+pub enum Call { Settings, Set, UndoSetting, Find, Suggest, Apply, Installing, Graph, GraphAnswer, GraphStart, GraphControl, Documents, Note, Design, CheckoutDiff, ResolveFinding, Findings, Remarks, Remark, Offers, OpenOffer, Editor, Story, Actions, Do, Panes, SavePanes, PaneAction, Looks, News, Popups, Popup, Inbox, Tasks, Task, Side, SideSet, Terminals, AgentReady, TerminalTab, Terminal, TerminalIo, Open, Home, Places, Read, Say, Begin, Kept, Draft, Queue, Unqueue, Interrupt, Start, Folders, Add, Visible, Stop, Plan, Review, Usage, Used, Limits, UsageDecisions, Apps, AppRead, AppAct, AppDraft, AppEdit, FactoryRuns, FactoryAnswer, UsageAsk, Answer, Switch, SwitchMarked, Fork, TakeBack, Keep,
     Commands, Names, Unadd, Older, Search, Rename, Mark, ThreadEnds, ThreadEnd, ThreadDelete, Mode, PlanStart, PlanComment,
     StopLook, StopWork, StopClose, Lift, BackLook, BackAnswer, Picture, File, CodexHooks, CodexHookApprove }
 
@@ -477,7 +477,7 @@ impl Call {
     /// (no `_` here: a new call must say it. In doubt it acts)
     fn does(self) -> Does {
         match self {
-            Call::Settings | Call::Find | Call::Installing | Call::Graph | Call::Documents | Call::CheckoutDiff | Call::Findings | Call::Remarks | Call::Offers | Call::Editor | Call::Story | Call::Actions | Call::Panes | Call::News | Call::Popups | Call::Inbox | Call::Tasks | Call::Side | Call::Terminals | Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::Used | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
+            Call::Settings | Call::Find | Call::Installing | Call::Graph | Call::Documents | Call::CheckoutDiff | Call::Findings | Call::Remarks | Call::Offers | Call::Editor | Call::Story | Call::Actions | Call::Panes | Call::News | Call::Popups | Call::Inbox | Call::Tasks | Call::Side | Call::Terminals | Call::AgentReady | Call::Places | Call::Read | Call::Folders | Call::Plan | Call::Review | Call::Picture | Call::File | Call::Usage | Call::Used | Call::UsageDecisions | Call::Apps | Call::AppDraft | Call::AppRead | Call::FactoryRuns
             | Call::Commands | Call::Names | Call::Older | Call::Search | Call::ThreadEnds | Call::StopLook | Call::BackLook | Call::CodexHooks => Does::Reads,
             Call::Set | Call::UndoSetting | Call::Apply | Call::Note | Call::Design | Call::ResolveFinding | Call::Remark | Call::Do | Call::SavePanes | Call::PaneAction | Call::Looks | Call::SideSet | Call::TerminalIo | Call::Open | Call::Home | Call::Kept | Call::Draft | Call::Unqueue | Call::Add | Call::Visible | Call::Stop
             | Call::Unadd => Does::Keeps,
@@ -524,6 +524,7 @@ fn passed(method: &str, p: &Value) -> Option<Value> {
             // (for a thread at rest: the model its agent is started with, and what the window showed as it was chosen)
             for k in ["from", "with"] { if let Some(c) = p.get(k).filter(|c| !c.is_null()) { say[k] = json!({"agent": c["agent"], "model": c["model"], "effort": c["effort"]}); } }
             for k in ["never_asks", "ends_programs"] { if p[k] == true { say[k] = json!(true); } }
+            if p["startup"].is_string() { say["waited"] = json!(true); }
             for k in ["goes_on", "again"] { if let Some(v) = p.get(k) { say[k] = v.clone(); } }
             say
         }
@@ -1166,8 +1167,12 @@ impl Server {
             return run().map_or_else(|e|refused(&e,"changed"), |v|json!({"result":v}));
         }
         // Input is ordered by the PTY's own sequence. Never cache keystrokes in the server's action log.
-        if matches!(method, "terminals" | "terminal_tab" | "terminal" | "terminal_io") {
+        if matches!(method, "terminals" | "agent_ready" | "terminal_tab" | "terminal" | "terminal_io") {
             let Some(stream) = self.streams.lock().unwrap().get(&ask.stream).cloned() else { return lost() };
+            if method == "agent_ready" {
+                if !stream.terminal.lock().unwrap().agent(thread, &p["target"]) { return refused("The thread changed.", "changed"); }
+                return json!({"result": terminal::ready(&p["target"])});
+            }
             let mut panel = stream.terminal.lock().unwrap();
             if matches!(method, "terminals" | "terminal_tab") {
                 return match panel.tabs(p, key) {
@@ -1516,7 +1521,7 @@ impl Server {
         // If the new agent started but didn't take the message, keep it in its own thread.
         if let Some((words, why, sure)) = unsaid {
             if self.words.leaves(&next, &json!({}), key, &words, stream, &|_| Ok(())).is_err() { return maybe(); }
-            if sure { let _ = self.words.failed(&next, key, &why); }
+            if sure { let _ = self.words.failed(&next, key, &why, &Value::Null); }
         } else {
             // The echo will only appear in the new thread.
             let _ = self.words.sent_elsewhere(thread, &next, key);
@@ -1876,7 +1881,7 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
             (Some("send_failed"), _) => {
                 let mut told: Value = serde_json::from_str(&line).unwrap_or_default();
                 if let Some(thread) = &head.thread && let Some(key) = rests.remove(thread) {
-                    if told["typed"] != true { let _ = words.failed(thread, &key, told["error"].as_str().unwrap_or("")); }
+                    if told["typed"] != true { let _ = words.failed(thread, &key, told["error"].as_str().unwrap_or(""), &told["startup"]); }
                     told["key"] = json!(key);
                 }
                 told.to_string()
@@ -1885,7 +1890,9 @@ fn hear_with(stream: &Stream, out: impl Read, name: &str, words: &Words, send: m
             // (whether files can go to this agent, or why not: the page shows its button by this)
             (Some("state"), _) => {
                 let mut told: Value = serde_json::from_str(&line).unwrap_or_default();
-                stream.terminal.lock().unwrap().state(&told, stream.host.get(), Arc::downgrade(&send));
+                let mut panel = stream.terminal.lock().unwrap();
+                panel.state(&told, stream.host.get(), Arc::downgrade(&send));
+                told["agent_terminal"] = json!(panel.agent(told["thread"].as_str().unwrap_or(""), &told["target"]));
                 told["adds"] = no_files_for(stream.takes, head.agent.as_deref().unwrap_or(""), head.pane.as_deref()).map_or(json!(true), |why| json!(why));
                 told.to_string()
             }
@@ -2709,7 +2716,7 @@ mod tests {
         let those = |does: Does| all.iter().filter(|c| c.1 == does).map(|c| c.0).collect::<Vec<_>>();
         let acts = those(Does::Acts);
         assert_eq!(acts, ["codex_hook_approve", "graph_answer", "graph_control", "graph_start", "open_offer", "popup", "task", "terminal_tab", "terminal", "say", "begin", "queue", "interrupt", "switch_marked", "switch", "fork", "take_back", "keep", "mode", "start", "plan_start", "plan_comment", "suggest", "app_edit", "app_act", "factory_answer", "limits", "usage_ask", "answer", "rename", "mark", "thread_end", "thread_delete", "stop_work", "stop_close", "lift", "back_answer"]);
-        assert_eq!(those(Does::Reads), ["codex_hooks", "settings", "find", "graph", "documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "news", "popups", "inbox", "tasks", "side", "terminals", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "installing", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "used", "older", "search", "thread_ends", "stop_look", "back_look"]);
+        assert_eq!(those(Does::Reads), ["codex_hooks", "settings", "find", "graph", "documents", "checkout_diff", "findings", "remarks", "offers", "editor", "story", "actions", "panes", "news", "popups", "inbox", "tasks", "side", "terminals", "agent_ready", "places", "read", "folders", "plan", "commands", "names", "review", "picture", "file", "apps", "installing", "app_draft", "app_read", "factory_runs", "usage_decisions", "usage", "used", "older", "search", "thread_ends", "stop_look", "back_look"]);
         assert_eq!(those(Does::Keeps), ["set", "undo_setting", "note", "design", "resolve_finding", "remark", "do", "pane_action", "save_panes", "looks", "side_set", "terminal_io", "open", "home", "kept", "draft", "unqueue", "add", "visible", "stop", "unadd", "apply"]);
         // off, a call is refused whatever comes with it; and one the page has can't be off
         assert!(OFF.iter().all(|off| !all.iter().any(|(n, _)| n == off)));

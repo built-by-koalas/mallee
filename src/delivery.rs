@@ -88,6 +88,8 @@ pub fn finish(s: &mut Session) -> Result<(), String> {
     }
 }
 
+pub(crate) const STARTUP: &str = "The agent wasn’t ready. Nothing was sent. Answer any startup question, then send again.";
+
 /// `tell` says the person's words, once the agent that took the conversation up is ready for them.
 pub fn resume<T>(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc<Pane>>, tell: impl FnOnce(&mut Session, &Pane) -> Result<T, String>) -> Result<T, String> {
     if head.conv.file.as_os_str().is_empty() || head.conv.id.is_empty() || head.agent.is_empty() {
@@ -123,8 +125,8 @@ pub fn resume<T>(s: &mut Session, head: &ConversationHead, pane: &mut Option<Arc
         // Keep following this exact pane even if the first delivery needs a retry.
         let p = pane.insert(Arc::new(p));
         s.target.lock().unwrap().recipient = Some(p.clone());
-        if sub::observe(p).0 == State::Waiting {
-            return Err("Answer the startup question first. Your message is still in the composer.".into());
+        if sub::observe(p).0 == State::Waiting || (!crate::wired::is(&id) && !mux::tagged(&id, mux::BOXLESS).is_empty()) {
+            return Err(STARTUP.into());
         }
         tell(s, p)
     })();
@@ -181,6 +183,9 @@ pub fn start(new: Start, typed: &std::cell::Cell<bool>) -> (Option<String>, Resu
     };
     let result = (|| {
         new.call.goes(&id)?;
+        if !mux::tagged(&id, mux::BOXLESS).is_empty() {
+            return Err(mux::NO_BOX.into());
+        }
         if let (State::Waiting, question) = sub::observe(&p) {
             let prompt = question.map(|q| q.asks.text).filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "Startup question".into());
